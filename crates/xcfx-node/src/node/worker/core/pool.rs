@@ -110,8 +110,4 @@ impl NodeCall<'_, '_> {
 
     Ok((content, network(runtime.network_id())))
   }
-
-  pub(crate) fn drop_all_transactions(self) {
-    self.worker.node.runtime_mut().drop_all_transactions();
-  }
 }

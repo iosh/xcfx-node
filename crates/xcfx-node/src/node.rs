@@ -2,6 +2,7 @@
 
 mod event;
 mod filter;
+mod info;
 mod lifecycle;
 mod mining;
 mod request;
@@ -9,14 +10,16 @@ mod service;
 mod worker;
 
 pub(crate) use event::{NodeEvent, Observation, ObservationRequest};
+pub(crate) use info::{NodeInfo, NodeMetadata};
 pub(crate) use lifecycle::NodeStatus;
 pub(crate) use mining::{MineRequest, MineTiming, MiningCause, MiningError, MiningOutcome};
 pub(crate) use request::{BatchResult, CallId, Cancellation, MessageId, NodeTask, RequestError};
 pub(crate) use service::{NodeEvents, NodeHandle, NodeRequest, NodeService};
 pub(crate) use worker::{
-  CoreBlock, CoreBlockQueryError, CoreDebugTransactions, CoreEpochReceipts, CoreEpochReceiptsError,
-  CoreOperationError, CoreReceipt, CoreStateQueryError, CoreTransaction, EspaceBlock,
-  EspaceBlockReceipts, EspaceReceipt, EspaceTransaction, NativeNonceError, NodeCall,
+  AccountAddress, AccountControlError, CoreBlock, CoreBlockQueryError, CoreDebugTransactions,
+  CoreEpochReceipts, CoreEpochReceiptsError, CoreOperationError, CoreReceipt, CoreStateQueryError,
+  CoreTransaction, EspaceBlock, EspaceBlockReceipts, EspaceReceipt, EspaceTransaction,
+  NativeNonceError, NodeCall,
 };
 
 use std::{
@@ -27,7 +30,7 @@ use std::{
 };
 
 use cfx_parameters::genesis::GENESIS_ACCOUNT_ADDRESS;
-use cfx_types::{AddressSpaceUtil, AddressWithSpace, Space, U256};
+use cfx_types::{AddressSpaceUtil, AddressWithSpace, H256, Space, U256};
 use thiserror::Error;
 use tokio::{runtime::Handle, task::JoinError};
 
@@ -39,7 +42,7 @@ use crate::{
   pos::GenesisPosDefinition,
   production_environment::{ProductionDefaults, ProductionTimeError},
   rpc_client::ConfluxRpcClient,
-  runtime::{NodeRuntime, RuntimeConfig},
+  runtime::{ChainChange, NodeRuntime, RuntimeConfig},
   signing::AccountConfigError,
   state::balance::BalanceChangeError,
   transaction_pool::TransactionPoolPolicy,
@@ -92,7 +95,7 @@ pub(crate) enum NodeStartError {
     /// Cleanup is always awaited; retain its failure alongside the funding error.
     cleanup_error: Option<JoinError>,
   },
-  #[error("fork timestamp_increment: {0}")]
+  #[error("fork block timestamp: {0}")]
   ForkTimestamp(#[from] ProductionTimeError),
   #[error("unsupported fork execution configuration: {0}")]
   UnsupportedConfiguration(&'static str),
@@ -152,6 +155,7 @@ struct Node {
   io: Handle,
   runtime: NodeRuntime,
   read_task: Option<ForkReadTask>,
+  instance_id: H256,
 }
 
 impl Node {
@@ -182,7 +186,7 @@ impl Node {
     let make_runtime_config = |chain_ids| RuntimeConfig {
       chain_spec: Arc::new(ChainSpec::new(chain_ids)),
       signing_keys,
-      production_defaults: ProductionDefaults::new(config.timestamp_increment),
+      production_defaults: ProductionDefaults::default(),
       transaction_pool_policy: TransactionPoolPolicy::new(config.max_transactions),
       max_state_controls: config.max_state_controls,
       confirmed_depth: config.confirmed_depth,
@@ -236,6 +240,7 @@ impl Node {
     allocations: BTreeMap<AddressWithSpace, U256>,
     pos_definition: GenesisPosDefinition,
   ) -> Result<Self, NodeStartError> {
+    let instance_id = H256::random();
     let params = config.chain_spec.machine().params();
     let header = GenesisHeaderInput {
       author: GENESIS_ACCOUNT_ADDRESS,
@@ -251,6 +256,7 @@ impl Node {
       io,
       runtime,
       read_task: None,
+      instance_id,
     })
   }
 
@@ -267,6 +273,7 @@ impl Node {
     allocations: BTreeMap<AddressWithSpace, U256>,
   ) -> Result<Self, NodeStartError> {
     validate_execution_config(&runtime_config, rpc.base())?;
+    let instance_id = H256::random();
     let globals = io.block_on(rpc.global_parameters())?;
     let (client, mut read_task) = ForkReadTask::spawn(rpc, &io, cache);
     let runtime = match NodeRuntime::from_fork(runtime_config, client, globals, allocations) {
@@ -284,6 +291,7 @@ impl Node {
       io,
       runtime,
       read_task: Some(read_task),
+      instance_id,
     })
   }
 
@@ -294,6 +302,14 @@ impl Node {
 
   fn runtime_mut(&mut self) -> &mut NodeRuntime {
     &mut self.runtime
+  }
+
+  fn reset(&mut self) -> ChainChange {
+    // Prepare the session identity before changing recoverable Runtime state.
+    let instance_id = H256::random();
+    let change = self.runtime.reset();
+    self.instance_id = instance_id;
+    change
   }
 
   fn check_read_service(&self) -> Result<(), NodeError> {
@@ -315,6 +331,7 @@ impl Node {
       io,
       runtime,
       read_task,
+      ..
     } = self;
     let read_result = catch_unwind(AssertUnwindSafe(|| match read_task {
       Some(mut task) => io
@@ -353,13 +370,7 @@ fn validate_execution_config(
   config
     .production_defaults
     .build_environment(base.timestamp)
-    .prepare_next_block(
-      &config.production_defaults,
-      base.timestamp,
-      base.header_gas_limit,
-      next_height,
-      params,
-    )?;
+    .prepare_next_block(base.timestamp, base.header_gas_limit, next_height, params)?;
 
   Ok(())
 }

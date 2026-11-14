@@ -1,24 +1,29 @@
+mod convert;
+mod error;
+mod params;
+
 use std::time::Duration;
 
-use serde::{Deserialize, Deserializer, de};
+use cfx_types::{H256, Space, U256};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
   config::MiningMode,
-  node::{MineRequest, MineTiming, MiningError, MiningOutcome},
-  runtime::{BlockPreparationError, RuntimeBlockProductionError},
+  node::{AccountAddress, MineRequest, MineTiming},
 };
 
-use super::{operation::Operation, protocol, protocol::RpcError};
+use super::{error::state_error, operation::Operation, protocol, protocol::RpcError};
+use params::{EvmMineInput, NumericU64, NumericU256, ResetOptions};
 
 #[derive(Deserialize)]
-pub(super) enum DevRequest {
+pub(super) enum DevRequest<A> {
   #[serde(rename = "xcfx_mine", alias = "anvil_mine", alias = "hardhat_mine")]
   Mine(
     /// Number of blocks; defaults to one.
     #[serde(default)]
     Option<NumericU64>,
-    /// Logical timestamp increment in seconds, scoped to this request.
+    /// Time offset added before each block in this request.
     #[serde(default)]
     Option<NumericU64>,
   ),
@@ -49,17 +54,136 @@ pub(super) enum DevRequest {
   SetIntervalMining(NumericU64),
   #[serde(rename = "xcfx_getIntervalMining", alias = "anvil_getIntervalMining")]
   GetIntervalMining,
+  #[serde(
+    rename = "xcfx_snapshot",
+    alias = "anvil_snapshot",
+    alias = "evm_snapshot"
+  )]
+  Snapshot,
+  #[serde(
+    rename = "xcfx_revert",
+    alias = "anvil_revert",
+    alias = "evm_revert",
+    deserialize_with = "protocol::deserialize_single"
+  )]
+  Revert(U256),
+  #[serde(
+    rename = "xcfx_reset",
+    alias = "anvil_reset",
+    alias = "hardhat_reset",
+    deserialize_with = "protocol::deserialize_optional"
+  )]
+  Reset(Option<ResetOptions>),
+  #[serde(
+    rename = "xcfx_increaseTime",
+    alias = "anvil_increaseTime",
+    alias = "evm_increaseTime",
+    deserialize_with = "protocol::deserialize_single"
+  )]
+  IncreaseTime(NumericU64),
+  #[serde(
+    rename = "xcfx_setNextBlockTimestamp",
+    alias = "anvil_setNextBlockTimestamp",
+    alias = "evm_setNextBlockTimestamp",
+    deserialize_with = "protocol::deserialize_single"
+  )]
+  SetNextBlockTimestamp(NumericU64),
+  #[serde(
+    rename = "xcfx_setBlockTimestampInterval",
+    alias = "anvil_setBlockTimestampInterval",
+    deserialize_with = "protocol::deserialize_single"
+  )]
+  SetBlockTimestampInterval(NumericU64),
+  #[serde(
+    rename = "xcfx_removeBlockTimestampInterval",
+    alias = "anvil_removeBlockTimestampInterval"
+  )]
+  RemoveBlockTimestampInterval,
+  #[serde(
+    rename = "xcfx_setBalance",
+    alias = "anvil_setBalance",
+    alias = "hardhat_setBalance"
+  )]
+  SetBalance(A, NumericU256),
+  #[serde(
+    rename = "xcfx_addBalance",
+    alias = "anvil_addBalance",
+    alias = "hardhat_addBalance"
+  )]
+  AddBalance(A, NumericU256),
+  #[serde(
+    rename = "xcfx_setNonce",
+    alias = "anvil_setNonce",
+    alias = "hardhat_setNonce",
+    alias = "evm_setAccountNonce"
+  )]
+  SetNonce(A, NumericU256),
+  #[serde(
+    rename = "xcfx_impersonateAccount",
+    alias = "anvil_impersonateAccount",
+    alias = "hardhat_impersonateAccount",
+    deserialize_with = "protocol::deserialize_single"
+  )]
+  ImpersonateAccount(A),
+  #[serde(
+    rename = "xcfx_stopImpersonatingAccount",
+    alias = "anvil_stopImpersonatingAccount",
+    alias = "hardhat_stopImpersonatingAccount",
+    deserialize_with = "protocol::deserialize_single"
+  )]
+  StopImpersonatingAccount(A),
+  #[serde(
+    rename = "xcfx_autoImpersonateAccount",
+    alias = "anvil_autoImpersonateAccount",
+    alias = "hardhat_autoImpersonateAccount",
+    deserialize_with = "protocol::deserialize_single"
+  )]
+  AutoImpersonateAccount(bool),
+  #[serde(rename = "xcfx_nodeInfo")]
+  NodeInfo,
+  #[serde(
+    rename = "xcfx_metadata",
+    alias = "anvil_metadata",
+    alias = "hardhat_metadata"
+  )]
+  Metadata,
+  #[serde(
+    rename = "xcfx_dropTransaction",
+    alias = "anvil_dropTransaction",
+    alias = "hardhat_dropTransaction",
+    deserialize_with = "protocol::deserialize_single"
+  )]
+  DropTransaction(H256),
+  #[serde(
+    rename = "xcfx_dropAllTransactions",
+    alias = "anvil_dropAllTransactions",
+    alias = "hardhat_dropAllTransactions"
+  )]
+  DropAllTransactions,
+  #[serde(
+    rename = "xcfx_removePoolTransactions",
+    alias = "anvil_removePoolTransactions",
+    deserialize_with = "protocol::deserialize_single"
+  )]
+  RemovePoolTransactions(A),
+  #[serde(
+    rename = "xcfx_setCoinbase",
+    alias = "anvil_setCoinbase",
+    alias = "hardhat_setCoinbase",
+    deserialize_with = "protocol::deserialize_single"
+  )]
+  SetCoinbase(A),
 }
 
-impl DevRequest {
-  pub(super) fn into_operation(self) -> Operation {
+impl<A: Into<AccountAddress>> DevRequest<A> {
+  pub(super) fn into_operation(self, space: Space) -> Operation {
     match self {
       Self::Mine(blocks, interval) => {
         let blocks = blocks.map_or(1, |value| value.0);
         let timing = interval.map_or(MineTiming::Default, |value| MineTiming::Interval(value.0));
         Operation::on_node(
           move |node| node.mine(MineRequest { blocks, timing }),
-          |outcome| mining_result(outcome).map(|()| Value::Null),
+          |outcome| error::mining_result(outcome).map(|()| Value::Null),
         )
       }
       Self::EvmMine(input) => {
@@ -73,7 +197,7 @@ impl DevRequest {
         let timing = timestamp.map_or(MineTiming::Default, MineTiming::Timestamp);
         Operation::on_node(
           move |node| node.mine(MineRequest { blocks, timing }),
-          |outcome| mining_result(outcome).map(|()| json!("0x0")),
+          |outcome| error::mining_result(outcome).map(|()| json!("0x0")),
         )
       }
       Self::SetAutomine(enabled) => {
@@ -100,77 +224,121 @@ impl DevRequest {
           })
         },
       ),
-    }
-  }
-}
+      Self::Snapshot => Operation::on_node(
+        |node| node.create_checkpoint().sequence(),
+        |sequence| Ok(json!(U256::from(sequence))),
+      ),
+      Self::Revert(id) => Operation::on_node(
+        move |node| {
+          if id > U256::from(u64::MAX) {
+            return false;
+          }
 
-fn mining_result(outcome: MiningOutcome) -> Result<(), RpcError> {
-  match outcome {
-    MiningOutcome::Complete(_) => Ok(()),
-    MiningOutcome::Interrupted { hashes, reason } => {
-      let mut error = mining_error(&reason);
-      error.data = Some(json!({"hashes": hashes}));
-      Err(error)
-    }
-  }
-}
-
-fn mining_error(error: &MiningError) -> RpcError {
-  match error {
-    MiningError::Request(error) => RpcError::from(error),
-    MiningError::Interval(_)
-    | MiningError::Production(RuntimeBlockProductionError::Preparation(
-      BlockPreparationError::Time(_),
-    )) => RpcError::invalid_params(),
-    MiningError::Production(_) => RpcError {
-      code: -32000,
-      message: "Block production failed".into(),
-      data: None,
-    },
-  }
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-pub(super) enum EvmMineInput {
-  Options {
-    timestamp: Option<NumericU64>,
-    blocks: Option<u64>,
-  },
-  Timestamp(NumericU64),
-}
-
-/// Development controls accept JSON integers and hex/decimal strings, without truncation.
-pub(super) struct NumericU64(u64);
-
-impl<'de> Deserialize<'de> for NumericU64 {
-  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Input {
-      Integer(u64),
-      String(String),
-    }
-    match Input::deserialize(deserializer)? {
-      Input::Integer(value) => Ok(Self(value)),
-      Input::String(value) => {
-        let (digits, radix) = value
-          .strip_prefix("0x")
-          .map_or((value.as_str(), 10), |s| (s, 16));
-        if digits.is_empty()
-          || !digits.bytes().all(|b| {
-            if radix == 16 {
-              b.is_ascii_hexdigit()
-            } else {
-              b.is_ascii_digit()
-            }
-          })
-        {
-          return Err(de::Error::custom("expected an unsigned quantity"));
-        }
-        u64::from_str_radix(digits, radix)
-          .map(Self)
-          .map_err(|_| de::Error::custom("quantity exceeds u64"))
+          node.revert_to_checkpoint_sequence(id.as_u64()).is_some()
+        },
+        |reverted| Ok(json!(reverted)),
+      ),
+      Self::Reset(_options) => Operation::on_node(
+        |node| {
+          node.reset();
+        },
+        |()| Ok(Value::Null),
+      ),
+      Self::IncreaseTime(increment) => Operation::on_node(
+        move |node| node.increase_time(increment.0),
+        |result| {
+          result
+            .map(|offset| json!(offset))
+            .map_err(|_| RpcError::invalid_params())
+        },
+      ),
+      Self::SetNextBlockTimestamp(timestamp) => Operation::on_node(
+        move |node| node.set_next_block_timestamp(timestamp.0),
+        |result| {
+          result
+            .map(|()| Value::Null)
+            .map_err(|_| RpcError::invalid_params())
+        },
+      ),
+      Self::SetBlockTimestampInterval(interval) => Operation::on_node(
+        move |node| node.set_block_timestamp_interval(interval.0),
+        |()| Ok(Value::Null),
+      ),
+      Self::RemoveBlockTimestampInterval => Operation::on_node(
+        |node| node.remove_block_timestamp_interval(),
+        |removed| Ok(json!(removed)),
+      ),
+      Self::SetBalance(address, balance) => {
+        let address = address.into();
+        Operation::on_node(
+          move |node| node.set_balance(address, balance.0),
+          |result| result.map(|()| Value::Null).map_err(error::state_control),
+        )
+      }
+      Self::AddBalance(address, amount) => {
+        let address = address.into();
+        Operation::on_node(
+          move |node| node.add_balance(address, amount.0),
+          |result| result.map(|()| Value::Null).map_err(error::state_control),
+        )
+      }
+      Self::SetNonce(address, nonce) => {
+        let address = address.into();
+        Operation::on_node(
+          move |node| node.set_nonce(address, nonce.0),
+          |result| result.map(|()| Value::Null).map_err(error::state_control),
+        )
+      }
+      Self::ImpersonateAccount(address) => {
+        let address = address.into();
+        Operation::on_node(
+          move |node| node.impersonate_account(address),
+          |result| result.map(|()| Value::Null).map_err(error::invalid),
+        )
+      }
+      Self::StopImpersonatingAccount(address) => {
+        let address = address.into();
+        Operation::on_node(
+          move |node| node.stop_impersonating_account(address),
+          |result| result.map(|()| Value::Null).map_err(error::invalid),
+        )
+      }
+      Self::AutoImpersonateAccount(enabled) => Operation::on_node(
+        move |node| node.set_auto_impersonation(enabled),
+        |()| Ok(Value::Null),
+      ),
+      Self::NodeInfo => Operation::on_node(
+        |node| node.info(),
+        |info| Ok(json!(convert::node_info(info))),
+      ),
+      Self::Metadata => Operation::on_node(
+        |node| node.metadata(),
+        move |info| Ok(json!(convert::metadata(info, space))),
+      ),
+      Self::DropTransaction(hash) => Operation::on_node(
+        move |node| node.drop_transaction(hash),
+        |result| {
+          result
+            .map(|hash| json!(hash))
+            .map_err(|error| state_error(error.into()))
+        },
+      ),
+      Self::DropAllTransactions => {
+        Operation::on_node(|node| node.drop_all_transactions(), |()| Ok(Value::Null))
+      }
+      Self::RemovePoolTransactions(address) => {
+        let address = address.into();
+        Operation::on_node(
+          move |node| node.drop_account_transactions(address),
+          |result| result.map(|()| Value::Null).map_err(error::invalid),
+        )
+      }
+      Self::SetCoinbase(address) => {
+        let address = address.into();
+        Operation::on_node(
+          move |node| node.set_author(address),
+          |result| result.map(|()| Value::Null).map_err(error::invalid),
+        )
       }
     }
   }

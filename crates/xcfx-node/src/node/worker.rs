@@ -1,10 +1,12 @@
 //! Owns the Runtime and executes complete messages without interleaving.
 
 mod core;
+mod dev;
 pub(crate) use core::{
   CoreBlock, CoreBlockQueryError, CoreDebugTransactions, CoreEpochReceipts, CoreEpochReceiptsError,
   CoreOperationError, CoreReceipt, CoreStateQueryError, CoreTransaction,
 };
+pub(crate) use dev::{AccountAddress, AccountControlError};
 
 use std::{
   panic::{AssertUnwindSafe, catch_unwind},
@@ -33,7 +35,7 @@ use crate::{
   fee_history::{FeeHistory, RewardPercentiles},
   fork::ForkReadError,
   logs::{FilterChanges, LogFilterInput, LogQueryError, PendingTransactionFilter, network},
-  production_environment::BlockTimestamp,
+  production_environment::{BlockTimestamp, ProductionTimeError},
   rpc_client::EthereumBlock,
   runtime::{
     AccountPoolTransactions, ChainChange, CheckpointId, CoreEpochQueryError, EpochSelector,
@@ -44,13 +46,13 @@ use crate::{
   },
   runtime_transaction::RuntimeTransaction,
   signing::MessageSigningError,
-  state_overlay::{StateControlBatch, StateControlPreparationError},
   transaction_request::TransactionRequest,
   virtual_execution::{AccessListResult, TransactionEstimate, VirtualExecutionOverrides},
 };
 
 use super::{
-  Node, NodeError, NodeEvent, NodeStartError, Observation, ObservationRequest,
+  Node, NodeError, NodeEvent, NodeInfo, NodeMetadata, NodeStartError, Observation,
+  ObservationRequest,
   filter::Filters,
   lifecycle::{Lifecycle, NodeStatus},
   mining::{
@@ -496,8 +498,16 @@ pub(crate) struct NodeCall<'call, 'worker> {
 }
 
 impl NodeCall<'_, '_> {
-  pub(crate) fn signing_accounts(self, space: Space) -> Vec<Address> {
-    self.worker.node.runtime().signing_accounts(space)
+  pub(crate) fn info(self) -> NodeInfo {
+    self.worker.node.info(self.worker.scheduler.mode())
+  }
+
+  pub(crate) fn metadata(self) -> NodeMetadata {
+    self.worker.node.metadata()
+  }
+
+  pub(crate) fn accounts(self, space: Space) -> Vec<Address> {
+    self.worker.node.runtime().accounts(space).collect()
   }
 
   pub(crate) fn sign_message(
@@ -599,6 +609,11 @@ impl NodeCall<'_, '_> {
     self.worker.node.runtime_mut().create_checkpoint()
   }
 
+  pub(crate) fn revert_to_checkpoint_sequence(self, sequence: u64) -> Option<Arc<ChainChange>> {
+    let id = self.worker.node.runtime().checkpoint_id(sequence);
+    self.revert_to_checkpoint(id)
+  }
+
   pub(crate) fn revert_to_checkpoint(self, id: CheckpointId) -> Option<Arc<ChainChange>> {
     let old = self
       .worker
@@ -620,8 +635,36 @@ impl NodeCall<'_, '_> {
   }
 
   pub(crate) fn reset(self) -> Arc<ChainChange> {
-    let change = self.worker.node.runtime_mut().reset();
+    let change = self.worker.node.reset();
     self.worker.history_changed(self.id, change, Vec::new())
+  }
+
+  pub(crate) fn increase_time(self, increment: u64) -> Result<i64, ProductionTimeError> {
+    self.worker.node.runtime_mut().increase_time(increment)
+  }
+
+  pub(crate) fn set_next_block_timestamp(self, timestamp: u64) -> Result<(), ProductionTimeError> {
+    self
+      .worker
+      .node
+      .runtime_mut()
+      .set_next_block_timestamp(timestamp)
+  }
+
+  pub(crate) fn set_block_timestamp_interval(self, interval: u64) {
+    self
+      .worker
+      .node
+      .runtime_mut()
+      .set_block_timestamp_interval(interval);
+  }
+
+  pub(crate) fn remove_block_timestamp_interval(self) -> bool {
+    self
+      .worker
+      .node
+      .runtime_mut()
+      .remove_block_timestamp_interval()
   }
 
   pub(crate) fn switch_pivot(self, pivot: H256) -> Result<Arc<ChainChange>, ReorgError> {
@@ -981,19 +1024,6 @@ impl NodeCall<'_, '_> {
       .node
       .runtime()
       .espace_create_access_list(request, selector, overrides)
-  }
-
-  pub(crate) fn apply_state_controls(
-    self,
-    batch: &StateControlBatch,
-  ) -> Result<(), StateControlPreparationError> {
-    self
-      .worker
-      .node
-      .runtime_mut()
-      .apply_state_control_batch(batch)?;
-    *self.auto_mine |= !batch.is_empty();
-    Ok(())
   }
 
   pub(crate) fn mine(self, request: MineRequest) -> MiningOutcome {

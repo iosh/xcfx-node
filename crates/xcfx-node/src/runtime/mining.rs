@@ -50,8 +50,28 @@ pub(crate) enum RuntimeBlockProductionError {
 }
 
 pub(super) struct PreparedBlock {
-  pub(super) block: RuntimeBlock,
+  block: RuntimeBlock,
+  next_environment: ProductionEnvironment,
   transactions_to_drop: Vec<RuntimeTransaction>,
+}
+
+impl PreparedBlock {
+  pub(super) fn from_existing(block: RuntimeBlock, environment: &ProductionEnvironment) -> Self {
+    let next_environment = environment.at_timestamp(block.header().timestamp());
+    Self {
+      block,
+      next_environment,
+      transactions_to_drop: Vec::new(),
+    }
+  }
+
+  pub(super) fn into_parts(self) -> (RuntimeBlock, ProductionEnvironment, Vec<RuntimeTransaction>) {
+    (self.block, self.next_environment, self.transactions_to_drop)
+  }
+
+  pub(super) fn into_block(self) -> RuntimeBlock {
+    self.block
+  }
 }
 
 struct BlockInputs {
@@ -82,8 +102,8 @@ impl NodeRuntime {
     Ok(*inputs.selection.into_block_selection().base_price())
   }
 
-  /// Commits one block using candidate-local time input. On failure, pending
-  /// controls and logical time are unchanged.
+  /// Commits one block using candidate-local time input. On failure, active
+  /// time controls and offsets are unchanged.
   pub(crate) fn produce_and_commit_block(
     &mut self,
     timestamp: BlockTimestamp,
@@ -102,10 +122,7 @@ impl NodeRuntime {
       U256::zero(),
       1,
     )?;
-    self.execute_and_commit_single_block_epoch_with_pool_drops(
-      prepared.block,
-      prepared.transactions_to_drop,
-    )
+    self.execute_and_commit_prepared_block(prepared)
   }
 
   /// Mines selectable transactions and pending state controls until their results
@@ -172,7 +189,6 @@ impl NodeRuntime {
 
     let params = self.chain_spec.machine().params();
     let prepared_environment = environment.prepare_next_block(
-      &self.production_defaults,
       parent_block.timestamp,
       parent_block.gas_limit,
       epoch_height,
@@ -216,6 +232,7 @@ impl NodeRuntime {
     let deferred_commitment =
       history.deferred_commitment_for_header_height(block_selection.epoch_height())?;
 
+    let next_environment = environment.next_environment();
     let runtime_block = produce_block(
       &parent_block,
       block_selection,
@@ -228,6 +245,7 @@ impl NodeRuntime {
 
     Ok(PreparedBlock {
       block: runtime_block,
+      next_environment,
       transactions_to_drop,
     })
   }
@@ -269,10 +287,7 @@ impl AutoMining<'_> {
       Vec::new(),
       U256::zero(),
     )?;
-    let outcome = runtime.execute_and_commit_single_block_epoch_with_pool_drops(
-      prepared.block,
-      prepared.transactions_to_drop,
-    )?;
+    let outcome = runtime.execute_and_commit_prepared_block(prepared)?;
 
     // With exclusive access, a commit can only remove pool entries. Unchanged
     // size means the selected work made no pool progress. Earlier results must

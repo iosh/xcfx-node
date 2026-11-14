@@ -12,6 +12,8 @@ mod signing;
 mod simulation;
 mod transactions;
 
+use mining::PreparedBlock;
+
 use crate::{
   block_producer::RuntimeBlock,
   chain::{BlockGraph, ChainHistory, EpochView},
@@ -47,12 +49,12 @@ pub(crate) use pool::{
   PoolTransactionCounts, PoolTransactionInfo, PoolTransactionStatus, QueuedReason,
 };
 pub(crate) use query::{
-  ChainStatus, CoreBlockSelectionError, CoreBlockSelector, CoreBlockSource,
+  ChainStatus, CheckpointInfo, CoreBlockSelectionError, CoreBlockSelector, CoreBlockSource,
   CoreBlockWithPivotSource, CoreDebugTransactionsSource, CoreEpochQueryError,
   CoreEpochReceiptsSource, CoreReceiptSource, CoreStorageRootError, CoreTransactionSource,
   EpochSelector, EspaceBlockSelector, EspaceBlockSource, EspaceReceiptSource,
-  EspaceTransactionSource, LocalEspaceTransactionSource, StateQueryError, StateSelectionError,
-  StateSelector,
+  EspaceTransactionSource, LocalEspaceTransactionSource, RuntimeLimits, StateQueryError,
+  StateSelectionError, StateSelector,
 };
 pub(crate) use reorg::PoolDropReason;
 pub(crate) use reorg::{ChainChange, ChainChangeReason, ReorgError};
@@ -86,6 +88,13 @@ fn allocate_runtime_instance_id() -> RuntimeInstanceId {
 pub(crate) struct CheckpointId {
   runtime_instance_id: RuntimeInstanceId,
   sequence: u64,
+}
+
+impl CheckpointId {
+  /// Returns the sequence in the originating Runtime's namespace.
+  pub(crate) const fn sequence(self) -> u64 {
+    self.sequence
+  }
 }
 
 pub(crate) struct TransactionPoolUpdates {
@@ -316,6 +325,15 @@ impl NodeRuntime {
     }
   }
 
+  /// Creates a handle in this Runtime's namespace without checking availability.
+  /// Availability is checked by `revert_to_checkpoint`.
+  pub(crate) fn checkpoint_id(&self, sequence: u64) -> CheckpointId {
+    CheckpointId {
+      runtime_instance_id: self.runtime_instance_id,
+      sequence,
+    }
+  }
+
   /// Captures the recoverable Runtime state and returns an instance-local handle.
   /// Creating a checkpoint does not evict earlier checkpoints.
   ///
@@ -328,10 +346,7 @@ impl NodeRuntime {
       .checked_add(1)
       .expect("checkpoint ID space exhausted");
 
-    let checkpoint_id = CheckpointId {
-      runtime_instance_id: self.runtime_instance_id,
-      sequence: self.next_checkpoint_sequence,
-    };
+    let checkpoint_id = self.checkpoint_id(self.next_checkpoint_sequence);
     let checkpoint = Checkpoint::capture(&self.runtime_state);
 
     let _ = self.checkpoints.insert(checkpoint_id.sequence, checkpoint);
@@ -476,7 +491,7 @@ impl NodeRuntime {
       .set_difficulty(difficulty)
   }
 
-  pub(crate) fn increase_time(&mut self, increment: u64) -> Result<u64, ProductionTimeError> {
+  pub(crate) fn increase_time(&mut self, increment: u64) -> Result<i64, ProductionTimeError> {
     self
       .runtime_state
       .production_environment
@@ -486,13 +501,27 @@ impl NodeRuntime {
   pub(crate) fn set_next_block_timestamp(
     &mut self,
     timestamp: u64,
-  ) -> Result<u64, ProductionTimeError> {
+  ) -> Result<(), ProductionTimeError> {
     let parent_timestamp = self.optimistic_head_timestamp();
 
     self
       .runtime_state
       .production_environment
       .set_next_block_timestamp(timestamp, parent_timestamp)
+  }
+
+  pub(crate) fn set_block_timestamp_interval(&mut self, interval: u64) {
+    self
+      .runtime_state
+      .production_environment
+      .set_block_timestamp_interval(interval);
+  }
+
+  pub(crate) fn remove_block_timestamp_interval(&mut self) -> bool {
+    self
+      .runtime_state
+      .production_environment
+      .remove_block_timestamp_interval()
   }
 
   fn optimistic_head_timestamp(&self) -> u64 {
@@ -524,6 +553,10 @@ impl NodeRuntime {
     self.impersonation.revoke(address)
   }
 
+  pub(crate) fn set_auto_impersonation(&mut self, enabled: bool) {
+    self.impersonation.set_auto_impersonation(enabled);
+  }
+
   pub(crate) fn is_impersonated(&self, address: AddressWithSpace) -> bool {
     self.impersonation.is_authorized(address)
   }
@@ -544,14 +577,16 @@ impl NodeRuntime {
     &mut self,
     runtime_block: RuntimeBlock,
   ) -> Result<RuntimeCommitOutcome, RuntimeBlockProductionError> {
-    self.execute_and_commit_single_block_epoch_with_pool_drops(runtime_block, Vec::new())
+    let prepared =
+      PreparedBlock::from_existing(runtime_block, &self.runtime_state.production_environment);
+    self.execute_and_commit_prepared_block(prepared)
   }
 
-  fn execute_and_commit_single_block_epoch_with_pool_drops(
+  fn execute_and_commit_prepared_block(
     &mut self,
-    runtime_block: RuntimeBlock,
-    transactions_to_drop: Vec<RuntimeTransaction>,
+    prepared: PreparedBlock,
   ) -> Result<RuntimeCommitOutcome, RuntimeBlockProductionError> {
+    let (runtime_block, next_environment, transactions_to_drop) = prepared.into_parts();
     let parent = Arc::clone(self.runtime_state.history.optimistic_head());
     let parent_block = parent.execution_parent();
     let block_timestamp = runtime_block.header().timestamp();
@@ -652,10 +687,7 @@ impl NodeRuntime {
       .transaction_pool
       .apply_reconciliation(pool_reconciliation);
 
-    self
-      .runtime_state
-      .production_environment
-      .synchronize_committed_timestamp(block_timestamp);
+    self.runtime_state.production_environment = next_environment;
 
     self.runtime_state.state_overlay = StateOverlay::empty();
     self.runtime_state.effective_state = EffectiveState::from_committed(next_head.state());

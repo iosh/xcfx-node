@@ -253,8 +253,9 @@ impl NodeRuntime {
     let mut environment = self.runtime_state.production_environment;
     if let Some(timestamp) = timestamp {
       environment.set_next_block_timestamp(timestamp, head.execution_parent().timestamp)?;
+    } else {
+      environment.validate_next_block_timestamp(head.execution_parent().timestamp)?;
     }
-    environment = environment.rebase(head.execution_parent().timestamp)?;
     let mut pool = TransactionPool::new(self.transaction_pool_policy);
     let spec = self
       .chain_spec
@@ -288,8 +289,9 @@ impl NodeRuntime {
       nonce,
       count,
     )?;
-    let hash = prepared.block.hash();
-    self.register_block(prepared.block)?;
+    let block = prepared.into_block();
+    let hash = block.hash();
+    self.register_block(block)?;
     Ok(hash)
   }
 
@@ -438,10 +440,11 @@ impl NodeRuntime {
     let effective_state = EffectiveState::prepare(new_head.state(), &state_overlay)?;
     let mut production_environment = self.runtime_state.production_environment;
     if advanced {
-      production_environment.synchronize_committed_timestamp(new_head.execution_parent().timestamp);
-    } else {
       production_environment =
-        production_environment.rebase(new_head.execution_parent().timestamp)?;
+        production_environment.at_timestamp(new_head.execution_parent().timestamp);
+    } else {
+      production_environment
+        .validate_next_block_timestamp(new_head.execution_parent().timestamp)?;
     }
     let epoch_positions = derive_epoch_positions(
       &self.reset_state.initial_view,

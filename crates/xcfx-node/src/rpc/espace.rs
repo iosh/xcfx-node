@@ -320,7 +320,7 @@ impl EspaceRequest {
       Self::Unsubscribe(id) => return subscription::unsubscribe(id),
       Self::Accounts => {
         return Operation::on_node(
-          |node| node.signing_accounts(Space::Ethereum),
+          |node| node.accounts(Space::Ethereum),
           |accounts| Ok(json!(accounts)),
         );
       }

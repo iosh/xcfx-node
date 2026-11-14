@@ -1,4 +1,7 @@
-//! Owns deterministic, checkpointable inputs for local block production.
+//! Owns checkpointable inputs for local block production.
+
+mod time;
+pub(crate) use time::{BlockTimestamp, ProductionTimeError};
 
 use std::cmp::{max, min};
 
@@ -13,35 +16,25 @@ use thiserror::Error;
 
 const DEFAULT_LOCAL_BLOCK_DIFFICULTY: u64 = 4;
 
-/// A single candidate's timestamp input. It never changes persistent settings.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum BlockTimestamp {
-  #[default]
-  Default,
-  Exact(u64),
-  /// Replaces the default increment, while preserving a pending exact timestamp.
-  Increment(u64),
-}
-
 /// Stable production settings used when constructing or resetting a Runtime.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ProductionDefaults {
-  timestamp_increment: u64,
   author: Address,
   block_gas_target: u64,
   difficulty: U256,
 }
 
-impl ProductionDefaults {
-  pub(crate) fn new(timestamp_increment: u64) -> Self {
+impl Default for ProductionDefaults {
+  fn default() -> Self {
     Self {
-      timestamp_increment,
       author: GENESIS_ACCOUNT_ADDRESS,
       block_gas_target: DEFAULT_TARGET_BLOCK_GAS_LIMIT,
       difficulty: U256::from(DEFAULT_LOCAL_BLOCK_DIFFICULTY),
     }
   }
+}
 
+impl ProductionDefaults {
   pub(crate) const fn with_author(mut self, author: Address) -> Self {
     self.author = author;
     self
@@ -52,10 +45,11 @@ impl ProductionDefaults {
     self
   }
 
-  pub(crate) const fn build_environment(&self, reset_base_timestamp: u64) -> ProductionEnvironment {
+  pub(crate) fn build_environment(&self, reset_base_timestamp: u64) -> ProductionEnvironment {
     ProductionEnvironment {
-      logical_timestamp: reset_base_timestamp,
+      time_offset: time::offset_at_timestamp(reset_base_timestamp),
       next_block_timestamp: None,
+      block_timestamp_interval: None,
       author: self.author,
       block_gas_target: self.block_gas_target,
       difficulty: self.difficulty,
@@ -65,19 +59,19 @@ impl ProductionDefaults {
 /// Recoverable production state owned by `RuntimeState`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ProductionEnvironment {
-  logical_timestamp: u64,
+  time_offset: i128,
   next_block_timestamp: Option<u64>,
+  block_timestamp_interval: Option<u64>,
   author: Address,
   block_gas_target: u64,
   difficulty: U256,
 }
-/// Immutable production input prepared for one block candidate.
+/// Frozen Header inputs and the environment to publish if this candidate commits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct PreparedProductionEnvironment {
   timestamp: u64,
-  author: Address,
   block_gas_limit: U256,
-  difficulty: U256,
+  next_environment: ProductionEnvironment,
 }
 
 impl PreparedProductionEnvironment {
@@ -86,7 +80,7 @@ impl PreparedProductionEnvironment {
   }
 
   pub(crate) const fn author(&self) -> Address {
-    self.author
+    self.next_environment.author
   }
 
   pub(crate) const fn block_gas_limit(&self) -> U256 {
@@ -94,16 +88,12 @@ impl PreparedProductionEnvironment {
   }
 
   pub(crate) const fn difficulty(&self) -> U256 {
-    self.difficulty
+    self.next_environment.difficulty
   }
-}
-#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
-pub(crate) enum ProductionTimeError {
-  #[error("next block timestamp {proposed} is lower than parent timestamp {parent}")]
-  TimestampBeforeParent { proposed: u64, parent: u64 },
 
-  #[error("timestamp {current} cannot be increased by {increment} without overflowing")]
-  TimestampOverflow { current: u64, increment: u64 },
+  pub(crate) const fn next_environment(&self) -> ProductionEnvironment {
+    self.next_environment
+  }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
@@ -111,30 +101,28 @@ pub(crate) enum ProductionTimeError {
 pub(crate) struct InvalidBlockDifficulty;
 
 impl ProductionEnvironment {
-  /// Prepares temporary time controls without consuming the active environment.
-  pub(crate) fn for_block(
-    &self,
-    timestamp: BlockTimestamp,
-    parent_timestamp: u64,
-  ) -> Result<Self, ProductionTimeError> {
-    let proposed = match timestamp {
-      BlockTimestamp::Default => return Ok(*self),
-      BlockTimestamp::Exact(timestamp) => timestamp,
-      BlockTimestamp::Increment(increment) => {
-        if self.next_block_timestamp.is_some() {
-          return Ok(*self);
-        }
-        self.logical_timestamp.checked_add(increment).ok_or(
-          ProductionTimeError::TimestampOverflow {
-            current: self.logical_timestamp,
-            increment,
-          },
-        )?
-      }
-    };
-    let mut environment = *self;
-    environment.set_next_block_timestamp(proposed, parent_timestamp)?;
-    Ok(environment)
+  pub(crate) const fn time_offset(&self) -> i128 {
+    self.time_offset
+  }
+
+  pub(crate) const fn next_block_timestamp(&self) -> Option<u64> {
+    self.next_block_timestamp
+  }
+
+  pub(crate) const fn block_timestamp_interval(&self) -> Option<u64> {
+    self.block_timestamp_interval
+  }
+
+  pub(crate) const fn author(&self) -> Address {
+    self.author
+  }
+
+  pub(crate) const fn block_gas_target(&self) -> u64 {
+    self.block_gas_target
+  }
+
+  pub(crate) const fn difficulty(&self) -> U256 {
+    self.difficulty
   }
 
   pub(crate) fn set_author(&mut self, author: Address) -> Address {
@@ -160,54 +148,14 @@ impl ProductionEnvironment {
     Ok(self.difficulty)
   }
 
-  pub(crate) fn increase_time(&mut self, increment: u64) -> Result<u64, ProductionTimeError> {
-    let timestamp = self.logical_timestamp.checked_add(increment).ok_or(
-      ProductionTimeError::TimestampOverflow {
-        current: self.logical_timestamp,
-        increment,
-      },
-    )?;
-
-    self.logical_timestamp = timestamp;
-
-    Ok(timestamp)
-  }
-
-  pub(crate) fn set_next_block_timestamp(
-    &mut self,
-    timestamp: u64,
-    parent_timestamp: u64,
-  ) -> Result<u64, ProductionTimeError> {
-    if timestamp < parent_timestamp {
-      return Err(ProductionTimeError::TimestampBeforeParent {
-        proposed: timestamp,
-        parent: parent_timestamp,
-      });
-    }
-
-    self.next_block_timestamp = Some(timestamp);
-
-    Ok(timestamp)
-  }
-
   pub(crate) fn prepare_next_block(
     &self,
-    defaults: &ProductionDefaults,
     parent_timestamp: u64,
     parent_gas_limit: U256,
     epoch_height: BlockHeight,
     params: &CommonParams,
   ) -> Result<PreparedProductionEnvironment, ProductionTimeError> {
-    let timestamp = match self.next_block_timestamp {
-      Some(timestamp) => timestamp,
-      None => self
-        .logical_timestamp
-        .checked_add(defaults.timestamp_increment)
-        .ok_or(ProductionTimeError::TimestampOverflow {
-          current: self.logical_timestamp,
-          increment: defaults.timestamp_increment,
-        })?,
-    };
+    let (timestamp, next_environment) = self.prepare_timestamp(parent_timestamp)?;
 
     assert!(
       timestamp >= parent_timestamp,
@@ -228,31 +176,9 @@ impl ProductionEnvironment {
 
     Ok(PreparedProductionEnvironment {
       timestamp,
-      author: self.author,
       block_gas_limit,
-      difficulty: self.difficulty,
+      next_environment,
     })
-  }
-
-  /// Preserves pending controls when the execution parent changes.
-  pub(crate) fn rebase(&self, parent_timestamp: u64) -> Result<Self, ProductionTimeError> {
-    if let Some(proposed) = self.next_block_timestamp {
-      if proposed < parent_timestamp {
-        return Err(ProductionTimeError::TimestampBeforeParent {
-          proposed,
-          parent: parent_timestamp,
-        });
-      }
-    }
-    let mut next = *self;
-    next.logical_timestamp = next.logical_timestamp.max(parent_timestamp);
-    Ok(next)
-  }
-
-  /// Records a committed block's timestamp and clears the next-block timestamp override.
-  pub(crate) fn synchronize_committed_timestamp(&mut self, committed_timestamp: u64) {
-    self.logical_timestamp = committed_timestamp;
-    self.next_block_timestamp = None;
   }
 }
 

@@ -15,7 +15,7 @@ pub(crate) use espace::{
 use std::sync::Arc;
 
 use cfx_parameters::rpc::GAS_PRICE_DEFAULT_VALUE;
-use cfx_types::{Address, H256, Space, U256};
+use cfx_types::{Address, AddressSpaceUtil, H256, Space, U256};
 use primitives::{BlockNumber, block::BlockHeight};
 use thiserror::Error;
 
@@ -26,10 +26,11 @@ use crate::{
   },
   chain_spec::{ChainIds, ChainSpec},
   fork::{ForkBase, ForkClient, ForkReadError},
+  production_environment::ProductionEnvironment,
   state::{StateReadError, state_version::StateVersion},
 };
 
-use super::{EpochPositions, NodeRuntime};
+use super::{CheckpointId, EpochPositions, NodeRuntime};
 
 /// Chain identity, positions and pool count captured during one Runtime operation.
 pub(crate) struct ChainStatus {
@@ -53,6 +54,14 @@ impl ChainStatus {
     self.head.next_epoch_start_block_number()
   }
 
+  pub(crate) fn pivot_block_number(&self) -> BlockNumber {
+    self.head.pivot_block_number()
+  }
+
+  pub(crate) fn timestamp(&self) -> u64 {
+    self.head.execution_parent().timestamp
+  }
+
   pub(crate) fn chain_ids(&self) -> &ChainIds {
     &self.chain_ids
   }
@@ -68,6 +77,19 @@ impl ChainStatus {
   pub(crate) fn pending_transactions(&self) -> usize {
     self.pending_transactions
   }
+}
+
+pub(crate) struct RuntimeLimits {
+  pub(crate) max_transactions: usize,
+  pub(crate) max_state_controls: usize,
+}
+
+/// Describes a live checkpoint without retaining its recoverable state.
+pub(crate) struct CheckpointInfo {
+  pub(crate) id: CheckpointId,
+  pub(crate) epoch_height: BlockHeight,
+  pub(crate) core_block_number: BlockNumber,
+  pub(crate) hash: H256,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -138,6 +160,29 @@ pub(crate) enum EspaceReceiptSource<'a> {
 }
 
 impl NodeRuntime {
+  pub(crate) fn limits(&self) -> RuntimeLimits {
+    RuntimeLimits {
+      max_transactions: self.transaction_pool_policy.max_transactions,
+      max_state_controls: self.max_state_controls,
+    }
+  }
+
+  pub(crate) fn production_environment(&self) -> ProductionEnvironment {
+    self.runtime_state.production_environment
+  }
+
+  pub(crate) fn checkpoints(&self) -> impl Iterator<Item = CheckpointInfo> + '_ {
+    self.checkpoints.iter().map(|(&sequence, checkpoint)| {
+      let head = &checkpoint.history_head;
+      CheckpointInfo {
+        id: self.checkpoint_id(sequence),
+        epoch_height: head.epoch_height(),
+        core_block_number: head.pivot_block_number(),
+        hash: head.state().epoch_id,
+      }
+    })
+  }
+
   pub(crate) fn chain_status(&self) -> ChainStatus {
     let head = Arc::clone(self.runtime_state.history.optimistic_head());
     let params = self.chain_spec.machine().params();
@@ -309,9 +354,15 @@ impl NodeRuntime {
     self.chain_spec.as_ref()
   }
 
-  /// Lists key-backed accounts; impersonation does not add entries.
-  pub(crate) fn signing_accounts(&self, space: Space) -> Vec<Address> {
-    self.signing_keys.addresses(space).collect()
+  /// Lists keys in registration order, then other explicit grants in address order.
+  /// Automatic impersonation does not register a default sender.
+  pub(crate) fn accounts(&self, space: Space) -> impl Iterator<Item = Address> + '_ {
+    self.signing_keys.addresses(space).chain(
+      self
+        .impersonation
+        .explicit_addresses(space)
+        .filter(move |address| !self.signing_keys.contains(address.with_space(space))),
+    )
   }
 
   /// Resolves a position without checking whether its history or state is available.

@@ -139,9 +139,4 @@ impl NodeRuntime {
       balance_enough: U512::from(balance) > required,
     }))
   }
-
-  /// Removes both Spaces without publishing a chain change or scheduling a block.
-  pub(crate) fn drop_all_transactions(&mut self) {
-    self.runtime_state.transaction_pool.clear();
-  }
 }

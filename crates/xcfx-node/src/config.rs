@@ -12,7 +12,7 @@ use crate::{
   signing::AccountSource,
 };
 
-/// Scheduling uses monotonic time; block timestamps use `timestamp_increment`.
+/// Scheduling uses monotonic time, independently of block timestamp controls.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum MiningMode {
   #[default]
@@ -84,7 +84,6 @@ pub(crate) struct NodeConfig {
   pub(crate) network_id: Option<u64>,
   pub(crate) accounts: AccountConfig,
   pub(crate) mining: MiningMode,
-  pub(crate) timestamp_increment: u64,
   /// Epochs behind `latest_state` for local confirmation, independent of consensus risk.
   /// Zero adds no confirmation delay; the initial baseline still applies.
   pub(crate) confirmed_depth: u64,
@@ -106,7 +105,6 @@ impl Default for NodeConfig {
       network_id: None,
       accounts: AccountConfig::default(),
       mining: MiningMode::default(),
-      timestamp_increment: 1,
       confirmed_depth: 32,
       finalized_depth: 64,
       fork: None,

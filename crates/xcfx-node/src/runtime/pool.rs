@@ -1,4 +1,4 @@
-//! Pool queries and block candidates evaluated under one Runtime state version.
+//! Pool operations and block candidates evaluated under one Runtime state version.
 
 mod core;
 
@@ -249,6 +249,44 @@ pub(super) fn prepare_pool_transactions<'pool>(
 }
 
 impl NodeRuntime {
+  /// Drops the target and its connected nonce successors, returning only the target hash.
+  /// A target beyond the first nonce gap has no ready successors to remove.
+  ///
+  /// # Errors
+  /// Propagates effective nonce reads before changing the pool.
+  pub(crate) fn drop_transaction(&mut self, hash: H256) -> StateResult<Option<H256>> {
+    let Some(transaction) = self.pool_transaction_by_hash(hash) else {
+      return Ok(None);
+    };
+    let address = transaction.sender_with_space();
+    let nonce = *transaction.nonce();
+
+    // Nonce dependencies do not depend on balance, sponsorship, or packing readiness.
+    let next_nonce = self.pending_nonce(address)?;
+    let last_nonce = if nonce < next_nonce {
+      next_nonce - U256::one()
+    } else {
+      nonce
+    };
+    self
+      .runtime_state
+      .transaction_pool
+      .remove_in_nonce_range(address, nonce..=last_nonce);
+    Ok(Some(hash))
+  }
+
+  pub(crate) fn drop_account_transactions(&mut self, address: AddressWithSpace) {
+    self
+      .runtime_state
+      .transaction_pool
+      .remove_in_nonce_range(address, U256::zero()..=U256::max_value());
+  }
+
+  /// Removes both Spaces without publishing a chain change or scheduling a block.
+  pub(crate) fn drop_all_transactions(&mut self) {
+    self.runtime_state.transaction_pool.clear();
+  }
+
   /// Classifies retained transactions under the effective state without copying them.
   /// A blocked account still contributes every remaining transaction to the queued count.
   ///
