@@ -3,7 +3,8 @@ use std::{
   panic::{AssertUnwindSafe, catch_unwind},
 };
 
-use cfx_types::Space;
+use cfx_rpc_cfx_types::RpcAddress;
+use cfx_types::{Address, Space};
 use serde_json::{Value, value::RawValue};
 use tokio::sync::oneshot;
 
@@ -247,16 +248,19 @@ impl MessageDispatch {
 }
 
 fn prepare_method(space: Space, name: &str, raw: Option<&RawValue>) -> Result<Operation, RpcError> {
-  if let Some(request) = deserialize_request::<DevRequest>(name, raw)? {
-    return Ok(request.into_operation());
-  }
   match space {
     Space::Native => {
+      if let Some(request) = deserialize_request::<DevRequest<RpcAddress>>(name, raw)? {
+        return Ok(request.into_operation(space));
+      }
       let request =
         deserialize_request::<CoreRequest>(name, raw)?.ok_or_else(RpcError::method_not_found)?;
       Ok(request.into_operation())
     }
     Space::Ethereum => {
+      if let Some(request) = deserialize_request::<DevRequest<Address>>(name, raw)? {
+        return Ok(request.into_operation(space));
+      }
       let request =
         deserialize_request::<EspaceRequest>(name, raw)?.ok_or_else(RpcError::method_not_found)?;
       Ok(request.into_operation())

@@ -47,7 +47,7 @@ pub(super) fn transaction_error(error: RuntimeTransactionError) -> RpcError {
     RuntimeTransactionError::Transaction(error) => invalid_transaction(error),
     RuntimeTransactionError::State(_) => processing_error("Transaction state access failed"),
     error @ (RuntimeTransactionError::SigningKeyNotFound { .. }
-    | RuntimeTransactionError::NoSigningAccounts { .. }
+    | RuntimeTransactionError::NoAccounts { .. }
     | RuntimeTransactionError::RawSpaceMismatch { .. }) => RpcError {
       code: -32602,
       message: error.to_string(),

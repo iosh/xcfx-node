@@ -72,6 +72,10 @@ impl SigningKeys {
     })
   }
 
+  pub(crate) fn contains(&self, address: AddressWithSpace) -> bool {
+    self.by_address.contains_key(&address)
+  }
+
   fn key_pair(&self, address: AddressWithSpace) -> Option<&KeyPair> {
     self
       .by_address
@@ -110,11 +114,12 @@ impl TransactionSigner<'_> {
 
 /// Ephemeral authorization for impersonated senders.
 ///
-/// This set intentionally has no relationship to signing keys and is not part
-/// of Runtime checkpoints. `reset` clears it; `revert` leaves it as-is.
+/// Authorization is independent of signing keys and Runtime checkpoints.
+/// `reset` clears manual and automatic authorization; `revert` preserves both.
 #[derive(Default)]
 pub(crate) struct ImpersonationState {
   authorized: BTreeSet<AddressWithSpace>,
+  auto_impersonation: bool,
 }
 
 impl ImpersonationState {
@@ -127,10 +132,23 @@ impl ImpersonationState {
   }
 
   pub(crate) fn is_authorized(&self, address: AddressWithSpace) -> bool {
-    self.authorized.contains(&address)
+    self.auto_impersonation || self.authorized.contains(&address)
+  }
+
+  pub(crate) fn set_auto_impersonation(&mut self, enabled: bool) {
+    self.auto_impersonation = enabled;
+  }
+
+  /// Lists explicit grants in address order, independently of the automatic mode.
+  pub(crate) fn explicit_addresses(&self, space: Space) -> impl Iterator<Item = Address> + '_ {
+    self
+      .authorized
+      .iter()
+      .filter_map(move |address| (address.space == space).then_some(address.address))
   }
 
   pub(crate) fn clear(&mut self) {
     self.authorized.clear();
+    self.auto_impersonation = false;
   }
 }

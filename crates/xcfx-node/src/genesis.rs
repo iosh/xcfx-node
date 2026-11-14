@@ -876,7 +876,7 @@ mod tests {
     let mut runtime = NodeRuntime::from_genesis(
       RuntimeConfig {
         chain_spec: Arc::clone(&chain_spec),
-        production_defaults: ProductionDefaults::new(1),
+        production_defaults: ProductionDefaults::default(),
         signing_keys: Default::default(),
         transaction_pool_policy: TransactionPoolPolicy::new(1_024),
         max_state_controls: 0,

@@ -542,7 +542,7 @@ impl NodeCall<'_, '_> {
   pub(crate) fn core_accounts(self) -> (Vec<Address>, Network) {
     let runtime = self.worker.node.runtime();
     (
-      runtime.signing_accounts(Space::Native),
+      runtime.accounts(Space::Native).collect(),
       network(runtime.network_id()),
     )
   }

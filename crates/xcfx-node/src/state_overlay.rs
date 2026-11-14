@@ -37,7 +37,7 @@ pub(crate) enum StateControl {
     balance: U256,
   },
 
-  /// Sets a nonce within the account's `u64` range without decreasing it.
+  /// Sets a nonce in the account's `u64` range without rewinding committed state.
   SetNonce {
     address: AddressWithSpace,
     nonce: U256,
@@ -137,10 +137,12 @@ pub(crate) enum StateControlPreparationError {
     limit: usize,
   },
 
-  #[error("nonce cannot decrease for {address:?}: current={current}, requested={requested}")]
-  NonceDecrease {
+  #[error(
+    "nonce is below committed state for {address:?}: committed={committed}, requested={requested}"
+  )]
+  NonceBelowCommitted {
     address: AddressWithSpace,
-    current: U256,
+    committed: U256,
     requested: U256,
   },
 }
@@ -217,6 +219,22 @@ impl StateOverlay {
     let mut candidate = StateCandidate::new(Arc::clone(&committed_base.version));
     let mut state = candidate.open_state()?;
 
+    // Read every nonce floor before replay changes the candidate. An earlier
+    // uncommitted setting must not constrain a later setting for the same account.
+    for control in &self.controls {
+      let StateControl::SetNonce { address, nonce } = control else {
+        continue;
+      };
+      let committed = state.nonce(address)?;
+      if *nonce < committed {
+        return Err(StateControlPreparationError::NonceBelowCommitted {
+          address: *address,
+          committed,
+          requested: *nonce,
+        });
+      }
+    }
+
     for control in &self.controls {
       apply_control(&mut state, control)?;
     }
@@ -290,17 +308,7 @@ fn apply_control(
     }
 
     StateControl::SetNonce { address, nonce } => {
-      let current = state.nonce(address)?;
-
-      if *nonce < current {
-        return Err(StateControlPreparationError::NonceDecrease {
-          address: *address,
-          current,
-          requested: *nonce,
-        });
-      }
-
-      if *nonce == current {
+      if *nonce == state.nonce(address)? {
         return Ok(());
       }
 

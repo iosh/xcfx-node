@@ -314,6 +314,24 @@ impl TransactionPool {
     Some(entry.transaction)
   }
 
+  /// Removes one account's inclusive nonce range through the shared index update.
+  pub(crate) fn remove_in_nonce_range(
+    &mut self,
+    address: AddressWithSpace,
+    nonces: RangeInclusive<U256>,
+  ) {
+    let hashes = self
+      .transactions_in_nonce_range(address, nonces)
+      .map(|pooled| pooled.transaction().hash())
+      .collect::<Vec<_>>();
+
+    for hash in hashes {
+      self
+        .remove_by_hash(hash)
+        .expect("a selected pool transaction must remain in both indexes");
+    }
+  }
+
   pub(crate) fn prepare_nonce_reconciliation(
     &self,
     transactions_to_remove: impl IntoIterator<Item = H256>,

@@ -29,8 +29,8 @@ pub(crate) enum RuntimeTransactionError {
   State(#[from] cfx_statedb::Error),
   #[error("no signing key is configured for address {address:?}")]
   SigningKeyNotFound { address: AddressWithSpace },
-  #[error("no signing accounts are configured for {space:?}")]
-  NoSigningAccounts { space: Space },
+  #[error("no accounts are available for {space:?}")]
+  NoAccounts { space: Space },
   #[error("raw transaction uses {got:?}; this endpoint requires {expected:?}")]
   RawSpaceMismatch { expected: Space, got: Space },
 }
@@ -45,11 +45,10 @@ impl NodeRuntime {
     }
     let space = request.space();
     self
-      .signing_keys
-      .addresses(space)
+      .accounts(space)
       .next()
       .map(|address| address.with_space(space))
-      .ok_or(RuntimeTransactionError::NoSigningAccounts { space })
+      .ok_or(RuntimeTransactionError::NoAccounts { space })
   }
 
   fn submission_fees(
@@ -171,16 +170,23 @@ impl NodeRuntime {
     Ok(RuntimeTransaction::from_recovered_signature(signer.sign(transaction)).query_raw())
   }
 
-  /// Chooses key signing before impersonation, then admits only the completed transaction.
+  /// Uses impersonation when authorized, otherwise requires a registered signing key.
+  /// Only the completed transaction is admitted to the pool.
   pub(crate) fn submit_transaction_request(
     &mut self,
     request: TransactionRequest,
   ) -> Result<H256, RuntimeTransactionError> {
     let sender = self.node_transaction_sender(&request)?;
-    let signer = self.signing_keys.transaction_signer(sender);
-    if signer.is_none() && !self.impersonation.is_authorized(sender) {
-      return Err(RuntimeTransactionError::SigningKeyNotFound { address: sender });
-    }
+    let signer = if self.is_impersonated(sender) {
+      None
+    } else {
+      Some(
+        self
+          .signing_keys
+          .transaction_signer(sender)
+          .ok_or(RuntimeTransactionError::SigningKeyNotFound { address: sender })?,
+      )
+    };
     let transaction = self.prepare_node_transaction(sender, request)?;
     let transaction = match signer {
       Some(signer) => RuntimeTransaction::from_recovered_signature(signer.sign(transaction)),

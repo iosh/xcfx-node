@@ -22,7 +22,7 @@ use super::{
 pub(crate) enum MineTiming {
   #[default]
   Default,
-  /// A logical timestamp increment for each block, not a wall-clock delay.
+  /// Adds a time offset before each block in this request.
   Interval(u64),
   /// Overrides the first block's timestamp only.
   Timestamp(u64),
