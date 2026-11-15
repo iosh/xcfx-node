@@ -13,7 +13,7 @@ use crate::node::{NodeTask, Observation as NodeObservation, RequestError};
 use super::{
   connection::ConnectionCall,
   core::CoreRequest,
-  dev::DevRequest,
+  dev::{DevRequest, EspaceDevRequest},
   espace::EspaceRequest,
   operation::{
     ConnectionTask, Operation, PendingResponse, ResponseCompletion, ResponseConversion, RpcResult,
@@ -266,6 +266,9 @@ fn prepare_method(space: Space, name: &str, raw: Option<&RawValue>) -> Result<Op
       >(name, raw)?
       {
         return Ok(request.into_operation(space));
+      }
+      if let Some(request) = deserialize_request::<EspaceDevRequest>(name, raw)? {
+        return Ok(request.into_operation());
       }
       let request =
         deserialize_request::<EspaceRequest>(name, raw)?.ok_or_else(RpcError::method_not_found)?;

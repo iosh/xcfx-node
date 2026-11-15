@@ -382,10 +382,6 @@ impl Database for ForkStateCandidate {
     Ok(())
   }
 
-  fn record_contract_creation(&mut self, address: &AddressWithSpace) {
-    self.clear_account(address);
-  }
-
   fn set_account(
     &mut self,
     account: &Account,

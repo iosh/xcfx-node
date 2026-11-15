@@ -199,8 +199,14 @@ impl NodeRuntime {
   ) -> Result<H256, StateQueryError> {
     match self.state_source(selector)? {
       StateSource::Local(epoch) => {
-        let value = State::from_database(epoch.state().version.open_database())?
-          .storage_at(&address.with_evm_space(), position.as_bytes())?;
+        // A development write can leave a slot after default account fields
+        // have been omitted from storage. Read the slot independently.
+        let value = epoch
+          .state()
+          .version
+          .open_database()
+          .get_storage_entry(&address.with_evm_space(), position.as_bytes())?
+          .map_or(U256::zero(), |entry| entry.value());
         Ok(H256::from_uint(&value))
       }
       StateSource::Fork {

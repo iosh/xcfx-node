@@ -62,6 +62,15 @@ impl OverlayAccount {
     self.code = Some(CodeEntry::new(Arc::new(code), owner));
   }
 
+  pub(in crate::state) fn set_espace_code(&mut self, code: Arc<Bytes>) {
+    self.address.assert_ethereum();
+    if !code.is_empty() {
+      self.storage_layout_change = Some(STORAGE_LAYOUT_REGULAR_V0);
+    }
+    self.code_hash = keccak(code.as_slice());
+    self.code = Some(CodeEntry::new(code, Address::zero()));
+  }
+
   pub fn set_authorization(&mut self, address: &Address) {
     self.address.assert_ethereum();
 

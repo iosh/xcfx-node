@@ -172,6 +172,21 @@ impl State<'_> {
     Ok(())
   }
 
+  /// Replaces eSpace code without creating a contract or changing its nonce.
+  ///
+  /// Empty code clears the code. Balance, storage and any existing creation
+  /// marker are preserved. Changes use the normal checkpoint and writeback path.
+  ///
+  /// # Errors
+  ///
+  /// Returns a database error if the account cannot be loaded.
+  pub fn set_espace_code(&mut self, address: Address, code: Arc<Bytes>) -> DbResult<()> {
+    self
+      .write_account_or_new_lock(&address.with_evm_space())?
+      .set_espace_code(code);
+    Ok(())
+  }
+
   pub fn created_at_transaction(
     &self,
     address: &AddressWithSpace,

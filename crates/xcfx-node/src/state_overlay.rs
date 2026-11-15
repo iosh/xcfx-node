@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
-use cfx_types::{AddressWithSpace, Space, U256, address_util::AddressUtil};
+use cfx_types::{Address, AddressWithSpace, H256, Space, U256, address_util::AddressUtil};
 use thiserror::Error;
 use xcfx_state::State;
 
@@ -42,6 +42,19 @@ pub(crate) enum StateControl {
     address: AddressWithSpace,
     nonce: U256,
   },
+
+  /// Replaces eSpace code while preserving account fields and storage.
+  SetEspaceCode {
+    address: Address,
+    code: Arc<Vec<u8>>,
+  },
+
+  /// Replaces one eSpace slot; zero hides any inherited value.
+  SetEspaceStorage {
+    address: Address,
+    slot: H256,
+    value: U256,
+  },
 }
 
 impl StateControl {
@@ -77,6 +90,7 @@ impl StateControl {
 
         Ok(())
       }
+      Self::SetEspaceCode { .. } | Self::SetEspaceStorage { .. } => Ok(()),
     }
   }
 
@@ -160,6 +174,25 @@ impl StateControlBatch {
     }
 
     Ok(Self { controls })
+  }
+
+  pub(crate) fn set_espace_code(address: Address, code: Vec<u8>) -> Self {
+    Self {
+      controls: vec![StateControl::SetEspaceCode {
+        address,
+        code: Arc::new(code),
+      }],
+    }
+  }
+
+  pub(crate) fn set_espace_storage(address: Address, slot: H256, value: U256) -> Self {
+    Self {
+      controls: vec![StateControl::SetEspaceStorage {
+        address,
+        slot,
+        value,
+      }],
+    }
   }
 
   pub(crate) fn is_empty(&self) -> bool {
@@ -313,6 +346,18 @@ fn apply_control(
       }
 
       state.set_nonce(address, nonce)?;
+    }
+
+    StateControl::SetEspaceCode { address, code } => {
+      state.set_espace_code(*address, Arc::clone(code))?;
+    }
+
+    StateControl::SetEspaceStorage {
+      address,
+      slot,
+      value,
+    } => {
+      state.set_espace_storage(*address, *slot, *value)?;
     }
   }
 

@@ -1,5 +1,6 @@
 mod convert;
 mod error;
+mod espace;
 mod params;
 
 use std::time::Duration;
@@ -14,6 +15,7 @@ use crate::{
 };
 
 use super::{error::state_error, operation::Operation, protocol, protocol::RpcError};
+pub(super) use espace::EspaceDevRequest;
 use params::{
   BlockTransaction, CreateBlockParams, EvmMineInput, NumericU64, NumericU256, ResetOptions,
 };
