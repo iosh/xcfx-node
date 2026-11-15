@@ -12,6 +12,49 @@ use super::super::{client_version, core::convert::address};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub(super) struct ChainChange {
+  common_ancestor: EpochSummary,
+  old_head: EpochSummary,
+  new_head: EpochSummary,
+  removed: Vec<EpochSummary>,
+  added: Vec<EpochSummary>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EpochSummary {
+  hash: H256,
+  epoch_number: U256,
+}
+
+fn epoch_summary(view: &crate::chain::EpochView) -> EpochSummary {
+  EpochSummary {
+    hash: view.state().epoch_id,
+    epoch_number: U256::from(view.epoch_height()),
+  }
+}
+
+pub(super) fn chain_change(change: &crate::runtime::ChainChange) -> ChainChange {
+  let history = change.history();
+  ChainChange {
+    common_ancestor: epoch_summary(history.common_ancestor()),
+    old_head: epoch_summary(history.old_head()),
+    new_head: epoch_summary(history.new_head()),
+    removed: history
+      .removed()
+      .iter()
+      .map(|view| epoch_summary(view))
+      .collect(),
+    added: history
+      .added()
+      .iter()
+      .map(|view| epoch_summary(view))
+      .collect(),
+  }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct NodeInfo {
   client_version: String,
   instance_id: H256,

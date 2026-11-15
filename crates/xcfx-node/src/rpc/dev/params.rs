@@ -1,6 +1,73 @@
-use cfx_types::U256;
-use serde::{Deserialize, Deserializer, de};
+use cfx_rpc_cfx_types::Bytes;
+use cfx_types::{H256, U256};
+use serde::{
+  Deserialize, Deserializer,
+  de::{self, DeserializeOwned},
+};
 use serde_json::{Value, value::RawValue};
+
+use super::super::{core::CoreTransactionRequest, espace::EspaceTransactionRequest};
+use crate::node::TransactionInput;
+
+/// Decode directly from the retained JSON text so nested wide quantities do not
+/// pass through Serde's untagged intermediate representation.
+pub(super) enum BlockTransaction<T> {
+  Raw(Bytes),
+  Request(T),
+}
+
+impl<'de, T: DeserializeOwned> Deserialize<'de> for BlockTransaction<T> {
+  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    let raw = Box::<RawValue>::deserialize(deserializer)?;
+    match raw.get().as_bytes().first() {
+      Some(b'"') => serde_json::from_str(raw.get())
+        .map(Self::Raw)
+        .map_err(de::Error::custom),
+      Some(b'{') => serde_json::from_str(raw.get())
+        .map(Self::Request)
+        .map_err(de::Error::custom),
+      _ => Err(de::Error::custom(
+        "expected raw transaction bytes or a transaction request",
+      )),
+    }
+  }
+}
+
+impl<T: Into<TransactionInput>> BlockTransaction<T> {
+  pub(super) fn into_node(self) -> TransactionInput {
+    match self {
+      Self::Raw(raw) => TransactionInput::Raw(raw.into_vec()),
+      Self::Request(request) => request.into(),
+    }
+  }
+}
+
+impl From<CoreTransactionRequest> for TransactionInput {
+  fn from(request: CoreTransactionRequest) -> Self {
+    Self::Native(request.into())
+  }
+}
+
+impl From<EspaceTransactionRequest> for TransactionInput {
+  fn from(request: EspaceTransactionRequest) -> Self {
+    Self::Ethereum(request.into())
+  }
+}
+
+#[derive(Deserialize)]
+#[serde(
+  rename_all = "camelCase",
+  deny_unknown_fields,
+  bound(deserialize = "T: DeserializeOwned")
+)]
+pub(super) struct CreateBlockParams<T> {
+  pub(super) parent: H256,
+  #[serde(default)]
+  pub(super) referees: Vec<H256>,
+  #[serde(default)]
+  pub(super) transactions: Vec<BlockTransaction<T>>,
+  pub(super) timestamp: Option<NumericU64>,
+}
 
 /// Reset retains the startup base, so configuration objects must be empty.
 #[derive(Deserialize)]

@@ -124,7 +124,7 @@ impl RuntimeBlock {
   }
 }
 
-/// Constructs one linear block without executing or committing it.
+/// Constructs one local block without executing or committing it.
 pub(crate) fn produce_block(
   parent: &BlockParent,
   selection: BlockTransactionSelection,

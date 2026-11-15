@@ -16,10 +16,10 @@ pub(crate) use mining::{MineRequest, MineTiming, MiningCause, MiningError, Minin
 pub(crate) use request::{BatchResult, CallId, Cancellation, MessageId, NodeTask, RequestError};
 pub(crate) use service::{NodeEvents, NodeHandle, NodeRequest, NodeService};
 pub(crate) use worker::{
-  AccountAddress, AccountControlError, CoreBlock, CoreBlockQueryError, CoreDebugTransactions,
-  CoreEpochReceipts, CoreEpochReceiptsError, CoreOperationError, CoreReceipt, CoreStateQueryError,
-  CoreTransaction, EspaceBlock, EspaceBlockReceipts, EspaceReceipt, EspaceTransaction,
-  NativeNonceError, NodeCall,
+  AccountAddress, AccountControlError, ChainControlError, CoreBlock, CoreBlockQueryError,
+  CoreDebugTransactions, CoreEpochReceipts, CoreEpochReceiptsError, CoreOperationError,
+  CoreReceipt, CoreStateQueryError, CoreTransaction, EspaceBlock, EspaceBlockReceipts,
+  EspaceReceipt, EspaceTransaction, NativeNonceError, NodeCall, TransactionInput,
 };
 
 use std::{

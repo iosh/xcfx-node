@@ -40,7 +40,7 @@ fn invalid_transaction(error: TransactionError) -> RpcError {
   }
 }
 
-pub(super) fn transaction_error(error: RuntimeTransactionError) -> RpcError {
+pub(in crate::rpc) fn transaction_error(error: RuntimeTransactionError) -> RpcError {
   match error {
     RuntimeTransactionError::Fork(error) => fork_error(error),
     RuntimeTransactionError::Simulation(error) => virtual_execution_error(error),

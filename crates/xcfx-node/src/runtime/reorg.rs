@@ -1,14 +1,21 @@
 //! Prepares a complete alternative execution view before publishing it.
 
-use std::collections::{BTreeSet, HashSet};
+use std::{
+  collections::{BTreeSet, HashMap, HashSet},
+  iter::FusedIterator,
+};
 
+use cfx_types::Space;
 use primitives::transaction::TransactionError;
 
 use super::*;
-use crate::chain::{EpochHistoryView, GraphError, OrderedEpoch};
-use crate::production_environment::ProductionTimeError;
+use super::{mining::next_block_position, transactions::TransactionPreparation};
+use crate::chain::{EpochHistoryView, GraphError, MinedBlockView, OrderedEpoch};
+use crate::production_environment::{BlockTimestamp, ProductionTimeError};
 use crate::transaction_ingress::TransactionValidationContext;
 use crate::transaction_pool::TransactionPoolInsertOutcome;
+use crate::transaction_request::TransactionRequest;
+use crate::transaction_selector::{BlockTransactionSelection, TransactionSelectionLimits};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ChainChangeReason {
@@ -111,6 +118,7 @@ pub(crate) struct ChainChange {
   new_epoch_positions: EpochPositions,
   reinserted: Vec<H256>,
   dropped: Vec<PoolDrop>,
+  accepted_blocks: Vec<MinedBlockView>,
 }
 
 /// Pins only the old endpoints needed across one in-place history append.
@@ -124,7 +132,7 @@ pub(super) struct BeforeAppend {
 
 impl BeforeAppend {
   /// Called after the same Runtime has completed one successful ordinary commit.
-  pub(super) fn finish(self, new: &RuntimeState) -> ChainChange {
+  pub(super) fn finish(self, new: &RuntimeState, block_is_new: bool) -> ChainChange {
     ChainChange {
       reason: ChainChangeReason::Advance,
       history: EpochHistoryChange::after_append(self.head, new.history.views()),
@@ -138,6 +146,16 @@ impl BeforeAppend {
       new_epoch_positions: new.epoch_positions,
       reinserted: Vec::new(),
       dropped: Vec::new(),
+      accepted_blocks: if block_is_new {
+        vec![
+          new
+            .history
+            .mined_block_by_hash(&new.history.optimistic_head().state().epoch_id)
+            .expect("a newly committed block has an indexed execution view"),
+        ]
+      } else {
+        Vec::new()
+      },
     }
   }
 }
@@ -166,6 +184,7 @@ impl ChainChange {
       new_epoch_positions: new.epoch_positions,
       reinserted: Vec::new(),
       dropped: Vec::new(),
+      accepted_blocks: Vec::new(),
     }
   }
 
@@ -204,18 +223,203 @@ impl ChainChange {
   pub(crate) fn dropped(&self) -> &[PoolDrop] {
     &self.dropped
   }
+
+  /// Newly registered blocks, pinned to their published execution positions.
+  pub(crate) fn accepted_blocks(&self) -> &[MinedBlockView] {
+    &self.accepted_blocks
+  }
 }
 
-struct PreparedHistory {
+/// An external transaction declaration for a locally constructed block.
+/// System transactions cannot enter through this input.
+pub(crate) enum BlockTransactionInput {
+  Raw(Vec<u8>),
+  Request(TransactionRequest),
+}
+
+pub(crate) struct BranchBlockRequest {
+  pub(crate) parent: H256,
+  pub(crate) referees: Vec<H256>,
+  pub(crate) transactions: Vec<BlockTransactionInput>,
+  pub(crate) timestamp: Option<u64>,
+}
+
+pub(crate) enum BlockRegistration {
+  Existing(H256),
+  Added(Arc<RuntimeBlock>),
+}
+
+/// Owns topology and the execution prefix derived from it. All mutation stays
+/// private until the Runtime publishes the complete branch.
+struct PreparedBranch {
+  graph: BlockGraph,
   history: ChainHistory,
   shared: usize,
+  past: HashSet<H256>,
   rejected: BTreeMap<H256, String>,
+  environment: ProductionEnvironment,
+  accepted: Vec<H256>,
+}
+
+fn history_past(history: &ChainHistory) -> HashSet<H256> {
+  let mut past = HashSet::from([history.views()[0].state().epoch_id]);
+  for view in history.views() {
+    if let Some(artifacts) = view.artifacts() {
+      past.extend(artifacts.all_blocks().map(RuntimeBlock::hash));
+    }
+  }
+  past
+}
+
+impl PreparedBranch {
+  fn at(runtime: &NodeRuntime, pivot: H256) -> Result<Self, ReorgError> {
+    let path = runtime.runtime_state.graph.pivot_path(pivot)?;
+    let current = &runtime.runtime_state.history;
+    let shared = path
+      .iter()
+      .zip(current.views().iter().skip(1))
+      .take_while(|(hash, view)| **hash == view.state().epoch_id)
+      .count();
+    let ancestor = &current.views()[shared];
+    let boundary = runtime.runtime_state.epoch_positions.reorg_boundary();
+    if ancestor.epoch_height() < boundary {
+      return Err(ReorgError::BelowReorgBoundary { boundary });
+    }
+    let history = current.rebuild_through(ancestor);
+    let mut branch = Self {
+      graph: runtime.runtime_state.graph.clone(),
+      past: history_past(&history),
+      history,
+      shared,
+      rejected: BTreeMap::new(),
+      environment: runtime.runtime_state.production_environment,
+      accepted: Vec::new(),
+    };
+    for hash in path.into_iter().skip(shared) {
+      branch.execute_pivot(runtime, hash)?;
+    }
+    Ok(branch)
+  }
+
+  fn execution_state<'a>(&'a self, runtime: &'a NodeRuntime) -> &'a Arc<StateVersion> {
+    let head = self.history.optimistic_head();
+    if Arc::ptr_eq(head, runtime.runtime_state.history.optimistic_head()) {
+      runtime.runtime_state.effective_state.state()
+    } else {
+      &head.state().version
+    }
+  }
+
+  fn execute_pivot(
+    &mut self,
+    runtime: &NodeRuntime,
+    pivot: H256,
+  ) -> Result<TransactionPoolUpdates, ReorgError> {
+    let parent = Arc::clone(self.history.optimistic_head());
+    let OrderedEpoch { blocks, skipped } = self.graph.ordered_epoch(pivot, &self.past);
+    let start = parent
+      .pivot_block_number()
+      .checked_add(1)
+      .ok_or(ReorgError::BlockNumberExhausted)?;
+    start
+      .checked_add(blocks.len() as u64)
+      .ok_or(ReorgError::BlockNumberExhausted)?;
+    let applies_controls = Arc::ptr_eq(&parent, runtime.runtime_state.history.optimistic_head())
+      && !runtime.runtime_state.state_overlay.is_empty();
+    let (executed, account_nonces) = execute_ordered_epoch(
+      runtime.chain_spec.machine(),
+      &parent.execution_parent(),
+      parent.state(),
+      self.execution_state(runtime),
+      parent.pos_context(),
+      start,
+      blocks,
+    )?;
+    let mut transactions_to_repack = Vec::new();
+    for result in executed.transactions() {
+      match result.disposition() {
+        TransactionExecutionDisposition::SkippedDrop => {
+          self.rejected.insert(
+            result.transaction().hash(),
+            result
+              .execution_error_message()
+              .unwrap_or_default()
+              .to_owned(),
+          );
+        }
+        TransactionExecutionDisposition::SkippedRepack => {
+          transactions_to_repack.push(result.transaction().clone());
+        }
+        TransactionExecutionDisposition::Executed => {}
+      }
+    }
+    let next = Arc::new(EpochView::from_executed_epoch(
+      runtime.chain_spec.machine(),
+      executed,
+      skipped,
+      applies_controls,
+    ));
+    self.past.extend(
+      next
+        .artifacts()
+        .expect("a newly executed epoch has local artifacts")
+        .all_blocks()
+        .map(RuntimeBlock::hash),
+    );
+    self.history.append_executed_epoch(next);
+    Ok(TransactionPoolUpdates {
+      transactions_to_repack,
+      transactions_dropped_during_preparation: Vec::new(),
+      account_nonces,
+    })
+  }
+
+  fn prepare_block(
+    &self,
+    runtime: &NodeRuntime,
+    pool: &TransactionPool,
+    referees: Vec<H256>,
+  ) -> Result<PreparedBlock, ReorgError> {
+    let count = self
+      .graph
+      .execution_block_count(&referees, |hash| self.past.contains(hash))?;
+    Ok(runtime.prepare_block(
+      &self.history,
+      self.execution_state(runtime),
+      pool,
+      &self.environment,
+      referees,
+      U256::zero(),
+      count,
+    )?)
+  }
+
+  fn append_prepared(
+    &mut self,
+    runtime: &NodeRuntime,
+    prepared: PreparedBlock,
+  ) -> Result<TransactionPoolUpdates, ReorgError> {
+    let (block, next_environment, transactions_to_drop) = prepared.into_parts();
+    let hash = block.hash();
+    // This Result is the boundary for untrusted referee references. No active
+    // topology is changed if registration or execution fails.
+    let inserted = self.graph.insert(block)?;
+    let mut updates = self.execute_pivot(runtime, hash)?;
+    updates.transactions_dropped_during_preparation = transactions_to_drop;
+    self.environment = next_environment;
+    if inserted {
+      self.accepted.push(hash);
+    }
+    Ok(updates)
+  }
 }
 
 #[derive(Debug, Error)]
 pub(crate) enum ReorgError {
   #[error(transparent)]
   Transaction(#[from] TransactionError),
+  #[error(transparent)]
+  Preparation(#[from] RuntimeTransactionError),
   #[error(transparent)]
   Graph(#[from] GraphError),
   #[error(transparent)]
@@ -230,94 +434,263 @@ pub(crate) enum ReorgError {
   BlockNumberExhausted,
   #[error("the selected fork point is below the reorg boundary at epoch {boundary}")]
   BelowReorgBoundary { boundary: u64 },
+  #[error("rollback depth {depth} exceeds the {available} local epochs after the fixed origin")]
+  InvalidDepth { depth: u64, available: u64 },
+  #[error("block offset {offset} must be smaller than reorg depth {depth}")]
+  InvalidBlockOffset { offset: u64, depth: u64 },
+  #[error("transactions {first:?} and {second:?} use the same account nonce")]
+  ConflictingTransactions { first: H256, second: H256 },
+  #[error("transaction {0:?} cannot be packed in the specified block")]
+  TransactionNotPacked(H256),
+  #[error("transaction {0:?} was skipped while executing the specified block")]
+  TransactionNotExecuted(H256),
 }
 
+struct PreparedChainChange {
+  next: RuntimeState,
+  change: ChainChange,
+}
+
+/// Holds the Runtime exclusively after all fallible preparation, so the owner
+/// can check cancellation once more before the infallible publication step.
+#[must_use = "dropping a prepared reorg discards its changes"]
+pub(crate) struct ReorgCommit<'a> {
+  runtime: &'a mut NodeRuntime,
+  prepared: PreparedChainChange,
+}
+
+impl ReorgCommit<'_> {
+  pub(crate) fn commit(self) -> ChainChange {
+    self.runtime.publish_prepared_branch(self.prepared)
+  }
+}
+
+/// Builds a replacement chain without publishing intermediate blocks. Dropping
+/// the iterator discards its candidate; prepare_commit completes state and pool
+/// preparation before handing publication back to the execution owner.
+#[must_use = "a replacement chain must be prepared and committed to become visible"]
+pub(crate) struct ReorgExecution<'a> {
+  runtime: &'a mut NodeRuntime,
+  branch: PreparedBranch,
+  space: Space,
+  transactions: BTreeMap<u64, Vec<BlockTransactionInput>>,
+  depth: u64,
+  next_offset: u64,
+  failed: bool,
+}
+
+impl<'a> ReorgExecution<'a> {
+  fn build_next(&mut self) -> Result<(), ReorgError> {
+    let inputs = self
+      .transactions
+      .remove(&self.next_offset)
+      .unwrap_or_default();
+    let prepared = self.runtime.prepare_explicit_block(
+      &self.branch.history,
+      self.branch.execution_state(self.runtime),
+      &self.branch.environment,
+      self.space,
+      inputs,
+      Vec::new(),
+      1,
+    )?;
+    self.branch.append_prepared(self.runtime, prepared)?;
+    for result in self
+      .branch
+      .history
+      .optimistic_head()
+      .artifacts()
+      .expect("a newly executed epoch has local artifacts")
+      .ordered_blocks()
+      .iter()
+      .flat_map(|block| block.transaction_receipts())
+    {
+      if result.receipt().tx_skipped() {
+        return Err(ReorgError::TransactionNotExecuted(
+          result.transaction().hash(),
+        ));
+      }
+    }
+    Ok(())
+  }
+
+  pub(crate) fn prepare_commit(self) -> Result<ReorgCommit<'a>, ReorgError> {
+    assert!(
+      !self.failed && self.next_offset == self.depth,
+      "only a completely prepared replacement chain can be published"
+    );
+    let prepared = self.runtime.prepare_branch_change(self.branch)?;
+    Ok(ReorgCommit {
+      runtime: self.runtime,
+      prepared,
+    })
+  }
+}
+
+impl Iterator for ReorgExecution<'_> {
+  type Item = Result<(), ReorgError>;
+
+  fn next(&mut self) -> Option<Self::Item> {
+    if self.failed || self.next_offset == self.depth {
+      return None;
+    }
+    let result = self.build_next();
+    if result.is_ok() {
+      self.next_offset += 1;
+    } else {
+      self.failed = true;
+    }
+    Some(result)
+  }
+}
+
+impl FusedIterator for ReorgExecution<'_> {}
+
 impl NodeRuntime {
-  /// Builds a detached local block using the same selection and Header rules as mining.
+  fn prepare_explicit_block(
+    &self,
+    history: &ChainHistory,
+    execution_state: &Arc<StateVersion>,
+    environment: &ProductionEnvironment,
+    space: Space,
+    inputs: Vec<BlockTransactionInput>,
+    referees: Vec<H256>,
+    execution_block_count: usize,
+  ) -> Result<PreparedBlock, ReorgError> {
+    let (epoch_height, block_number) = next_block_position(history, execution_block_count)
+      .map_err(RuntimeBlockProductionError::from)?;
+    let parent = history.optimistic_head().execution_parent();
+    let params = self.chain_spec.machine().params();
+    let environment =
+      environment.prepare_next_block(parent.timestamp, parent.gas_limit, epoch_height, params)?;
+    let spec = self.chain_spec.machine().spec(block_number, epoch_height);
+    let validation = TransactionValidationContext::new(params, &spec, epoch_height);
+    let preparation = TransactionPreparation::at(self, history, execution_state);
+    let mut nonces: HashMap<(AddressWithSpace, U256), H256> = HashMap::new();
+    let mut transactions = Vec::new();
+    for input in inputs {
+      let transaction = match input {
+        BlockTransactionInput::Raw(raw) => {
+          let transaction = preparation.raw_transaction(&raw)?;
+          if space == Space::Ethereum && transaction.space() != space {
+            return Err(
+              RuntimeTransactionError::RawSpaceMismatch {
+                expected: space,
+                got: transaction.space(),
+              }
+              .into(),
+            );
+          }
+          transaction
+        }
+        BlockTransactionInput::Request(request) => {
+          preparation.node_transaction(request, |address, mut nonce| {
+            // Recorded nonces have passed the protocol's bounded nonce validation.
+            while nonces.contains_key(&(address, nonce)) {
+              nonce += U256::one();
+            }
+            nonce
+          })?
+        }
+      };
+      validation.validate_runtime_for_packing(&transaction)?;
+      let hash = transaction.hash();
+      if history.contains_mined_transaction(&hash) {
+        return Err(TransactionError::AlreadyImported.into());
+      }
+      if let Some(previous) = nonces.insert(
+        (transaction.sender_with_space(), *transaction.nonce()),
+        hash,
+      ) {
+        if previous == hash {
+          return Err(TransactionError::AlreadyImported.into());
+        }
+        return Err(ReorgError::ConflictingTransactions {
+          first: previous,
+          second: hash,
+        });
+      }
+      transactions.push(transaction);
+    }
+    let selection = BlockTransactionSelection::from_transactions(
+      transactions,
+      &parent,
+      params,
+      environment.block_gas_limit(),
+      TransactionSelectionLimits::default(),
+    )
+    .map_err(ReorgError::TransactionNotPacked)?;
+    Ok(
+      PreparedBlock::from_selection(
+        history,
+        selection,
+        params,
+        environment,
+        referees,
+        U256::zero(),
+        Vec::new(),
+      )
+      .map_err(RuntimeBlockProductionError::from)?,
+    )
+  }
+
+  /// Registers a constructed branch block without changing the active pivot,
+  /// transaction pool or time controls. Repeated headers are not new blocks.
   pub(crate) fn create_branch_block(
     &mut self,
-    parent: H256,
-    referees: Vec<H256>,
-    transactions: Vec<RuntimeTransaction>,
-    timestamp: Option<u64>,
-    nonce: U256,
-  ) -> Result<H256, ReorgError> {
-    let PreparedHistory { history, .. } =
-      self.prepare_history(&self.runtime_state.graph, parent)?;
-    let head = history.optimistic_head();
-    let execution_state = if parent == self.optimistic_head().state().epoch_id {
-      Arc::clone(self.runtime_state.effective_state.state())
+    request: BranchBlockRequest,
+    space: Space,
+  ) -> Result<BlockRegistration, ReorgError> {
+    let branch;
+    let current = &self.runtime_state.history;
+    let (history, execution_state) = if request.parent == current.optimistic_head().state().epoch_id
+    {
+      (current, self.runtime_state.effective_state.state())
     } else {
-      Arc::clone(&head.state().version)
+      branch = PreparedBranch::at(self, request.parent)?;
+      (&branch.history, branch.execution_state(self))
     };
     let mut environment = self.runtime_state.production_environment;
-    if let Some(timestamp) = timestamp {
-      environment.set_next_block_timestamp(timestamp, head.execution_parent().timestamp)?;
+    let parent_timestamp = history.optimistic_head().execution_parent().timestamp;
+    if let Some(timestamp) = request.timestamp {
+      environment.set_next_block_timestamp(timestamp, parent_timestamp)?;
     } else {
-      environment.validate_next_block_timestamp(head.execution_parent().timestamp)?;
-    }
-    let mut pool = TransactionPool::new(self.transaction_pool_policy);
-    let spec = self
-      .chain_spec
-      .machine()
-      .spec(head.pivot_block_number(), head.epoch_height());
-    let validation = TransactionValidationContext::new(
-      self.chain_spec.machine().params(),
-      &spec,
-      head.epoch_height(),
-    );
-    for transaction in transactions {
-      validation.validate_runtime_for_pool_admission(&transaction)?;
-      pool.insert(transaction)?;
-    }
-    let mut past = HashSet::from([self.reset_state.initial_view.state().epoch_id]);
-    for view in history.views() {
-      if let Some(artifacts) = view.artifacts() {
-        past.extend(artifacts.all_blocks().map(RuntimeBlock::hash));
-      }
+      environment.validate_next_block_timestamp(parent_timestamp)?;
     }
     let count = self
       .runtime_state
       .graph
-      .execution_block_count(&referees, &past)?;
-    let prepared = self.prepare_block(
-      &history,
-      &execution_state,
-      &pool,
-      &environment,
-      referees,
-      nonce,
-      count,
-    )?;
-    let block = prepared.into_block();
+      .execution_block_count(&request.referees, |hash| history.contains_block(hash))?;
+    let block = self
+      .prepare_explicit_block(
+        history,
+        execution_state,
+        &environment,
+        space,
+        request.transactions,
+        request.referees,
+        count,
+      )?
+      .into_block();
     let hash = block.hash();
-    self.register_block(block)?;
-    Ok(hash)
-  }
-
-  /// Registers topology without executing it or changing the active pivot.
-  pub(crate) fn register_block(&mut self, block: RuntimeBlock) -> Result<bool, GraphError> {
-    self.runtime_state.graph.insert(block)
-  }
-
-  /// Releases detached topology. Checkpoints and outstanding views keep their own pins.
-  pub(crate) fn prune_detached_blocks(&mut self) -> usize {
-    let graph = &mut self.runtime_state.graph;
-    let before = graph.len();
-    graph.retain_ancestors([self
-      .runtime_state
-      .history
-      .optimistic_head()
-      .state()
-      .epoch_id]);
-    before - graph.len()
+    if self.runtime_state.graph.insert(block)? {
+      Ok(BlockRegistration::Added(Arc::clone(
+        self
+          .runtime_state
+          .graph
+          .block(&hash)
+          .expect("a newly registered block remains in its graph"),
+      )))
+    } else {
+      Ok(BlockRegistration::Existing(hash))
+    }
   }
 
   pub(crate) fn retained_block_count(&self) -> usize {
     self.runtime_state.graph.len()
   }
 
-  /// Explicit pivot selection is a developer control, not a network fork-choice rule.
+  /// Explicit pivot selection is a developer control, not network fork choice.
   pub(crate) fn switch_pivot(&mut self, pivot: H256) -> Result<ChainChange, ReorgError> {
     if pivot
       == self
@@ -333,96 +706,136 @@ impl NodeRuntime {
         &self.runtime_state,
       ));
     }
-    self.publish_pivot(self.runtime_state.graph.clone(), pivot)
+    let mut branch = PreparedBranch::at(self, pivot)?;
+    let timestamp = branch
+      .history
+      .optimistic_head()
+      .execution_parent()
+      .timestamp;
+    if branch.shared + 1 == self.runtime_state.history.views().len() {
+      branch.environment = branch.environment.at_timestamp(timestamp);
+    } else {
+      branch
+        .environment
+        .validate_next_block_timestamp(timestamp)?;
+    }
+    self.publish_branch(branch)
   }
 
-  fn prepare_history(
-    &self,
-    graph: &BlockGraph,
-    pivot: H256,
-  ) -> Result<PreparedHistory, ReorgError> {
-    let path = graph.pivot_path(pivot)?;
-    let current = &self.runtime_state.history;
-    let shared = path
-      .iter()
-      .zip(current.views().iter().skip(1))
-      .take_while(|(hash, view)| **hash == view.state().epoch_id)
-      .count();
-    let ancestor = &current.views()[shared];
-    let boundary = self.runtime_state.epoch_positions.reorg_boundary();
-    if ancestor.epoch_height() < boundary {
-      return Err(ReorgError::BelowReorgBoundary { boundary });
+  fn rollback_target(&self, depth: u64) -> Result<H256, ReorgError> {
+    let history = &self.runtime_state.history;
+    let head = history.optimistic_head().epoch_height();
+    let available = head - history.views()[0].epoch_height();
+    if depth > available {
+      return Err(ReorgError::InvalidDepth { depth, available });
     }
-    let mut history = current.rebuild_through(ancestor);
-    let mut rejected = BTreeMap::new();
-    let mut past = HashSet::from([self.reset_state.initial_view.state().epoch_id]);
-    for view in history.views() {
-      if let Some(artifacts) = view.artifacts() {
-        past.extend(artifacts.all_blocks().map(RuntimeBlock::hash));
-      }
-    }
+    Ok(
+      history
+        .epoch_at_height(head - depth)
+        .expect("a bounded rollback target belongs to the retained history")
+        .state()
+        .epoch_id,
+    )
+  }
 
-    for (offset, hash) in path.iter().skip(shared).enumerate() {
-      let parent = Arc::clone(history.optimistic_head());
-      let OrderedEpoch { blocks, skipped } = graph.ordered_epoch(*hash, &past);
-      let start = parent
-        .pivot_block_number()
-        .checked_add(1)
-        .ok_or(ReorgError::BlockNumberExhausted)?;
-      start
-        .checked_add(blocks.len() as u64)
-        .ok_or(ReorgError::BlockNumberExhausted)?;
-      let extends_current_head = offset == 0 && shared + 1 == current.views().len();
-      let execution_state = if extends_current_head {
-        self.runtime_state.effective_state.state()
-      } else {
-        &parent.state().version
-      };
-      let (executed, _) = execute_ordered_epoch(
-        self.chain_spec.machine(),
-        &parent.execution_parent(),
-        parent.state(),
-        execution_state,
-        parent.pos_context(),
-        start,
-        blocks,
-      )?;
-      for result in executed.transactions() {
-        if result.disposition() == TransactionExecutionDisposition::SkippedDrop {
-          rejected.insert(
-            result.transaction().hash(),
-            result
-              .execution_error_message()
-              .unwrap_or_default()
-              .to_owned(),
-          );
-        }
-      }
-      let next = Arc::new(EpochView::from_executed_epoch(
-        self.chain_spec.machine(),
-        executed,
-        skipped,
-        extends_current_head && !self.runtime_state.state_overlay.is_empty(),
+  pub(crate) fn rollback(&mut self, depth: u64) -> Result<ChainChange, ReorgError> {
+    if depth == 0 {
+      return Ok(ChainChange::between(
+        ChainChangeReason::Advance,
+        &self.runtime_state,
+        &self.runtime_state,
       ));
-      let artifacts = next
-        .artifacts()
-        .expect("a newly executed epoch must have local artifacts");
-      past.extend(artifacts.all_blocks().map(RuntimeBlock::hash));
-      history.append_executed_epoch(next);
     }
-    Ok(PreparedHistory {
-      history,
-      shared,
-      rejected,
+    let mut branch = PreparedBranch::at(self, self.rollback_target(depth)?)?;
+    branch.environment = branch.environment.at_timestamp(
+      branch
+        .history
+        .optimistic_head()
+        .execution_parent()
+        .timestamp,
+    );
+    self.publish_branch(branch)
+  }
+
+  /// None represents the empty depth-zero operation, after offset validation.
+  pub(crate) fn begin_reorg(
+    &mut self,
+    depth: u64,
+    inputs: Vec<(BlockTransactionInput, u64)>,
+    space: Space,
+  ) -> Result<Option<ReorgExecution<'_>>, ReorgError> {
+    let mut transactions: BTreeMap<u64, Vec<BlockTransactionInput>> = BTreeMap::new();
+    for (transaction, offset) in inputs {
+      if offset >= depth {
+        return Err(ReorgError::InvalidBlockOffset { offset, depth });
+      }
+      transactions.entry(offset).or_default().push(transaction);
+    }
+    if depth == 0 {
+      return Ok(None);
+    }
+    let mut branch = PreparedBranch::at(self, self.rollback_target(depth)?)?;
+    branch.environment = branch.environment.at_timestamp(
+      branch
+        .history
+        .optimistic_head()
+        .execution_parent()
+        .timestamp,
+    );
+    Ok(Some(ReorgExecution {
+      runtime: self,
+      branch,
+      space,
+      transactions,
+      depth,
+      next_offset: 0,
+      failed: false,
+    }))
+  }
+
+  pub(crate) fn mine_with_referees(
+    &mut self,
+    referees: Vec<H256>,
+  ) -> Result<RuntimeCommitOutcome, ReorgError> {
+    if referees.is_empty() {
+      return Ok(self.produce_and_commit_block(BlockTimestamp::Default)?);
+    }
+    let mut branch = PreparedBranch::at(
+      self,
+      self
+        .runtime_state
+        .history
+        .optimistic_head()
+        .state()
+        .epoch_id,
+    )?;
+    let prepared = branch.prepare_block(self, &self.runtime_state.transaction_pool, referees)?;
+    let transaction_pool_updates = branch.append_prepared(self, prepared)?;
+    let change = self.publish_branch(branch)?;
+    Ok(RuntimeCommitOutcome {
+      change,
+      transaction_pool_updates,
     })
   }
 
-  fn publish_pivot(&mut self, graph: BlockGraph, pivot: H256) -> Result<ChainChange, ReorgError> {
-    let PreparedHistory {
+  fn publish_branch(&mut self, branch: PreparedBranch) -> Result<ChainChange, ReorgError> {
+    let prepared = self.prepare_branch_change(branch)?;
+    Ok(self.publish_prepared_branch(prepared))
+  }
+
+  fn prepare_branch_change(
+    &self,
+    branch: PreparedBranch,
+  ) -> Result<PreparedChainChange, ReorgError> {
+    let PreparedBranch {
+      mut graph,
       history,
       shared,
       rejected,
-    } = self.prepare_history(&graph, pivot)?;
+      environment,
+      accepted,
+      ..
+    } = branch;
     let current = &self.runtime_state.history;
     let new_head = Arc::clone(history.optimistic_head());
     let removed = &current.views()[shared + 1..];
@@ -438,41 +851,46 @@ impl NodeRuntime {
       self.runtime_state.state_overlay.clone()
     };
     let effective_state = EffectiveState::prepare(new_head.state(), &state_overlay)?;
-    let mut production_environment = self.runtime_state.production_environment;
-    if advanced {
-      production_environment =
-        production_environment.at_timestamp(new_head.execution_parent().timestamp);
-    } else {
-      production_environment
-        .validate_next_block_timestamp(new_head.execution_parent().timestamp)?;
-    }
     let epoch_positions = derive_epoch_positions(
       &self.reset_state.initial_view,
       Some(self.runtime_state.epoch_positions),
       history.latest_state_height(),
       self.confirmation_depths,
     );
-
     let (transaction_pool, reinserted, dropped) =
       self.reconcile_reorg_pool(&history, removed, &rejected, effective_state.state())?;
-
+    graph.prune_replaced_history(&history_past(current), new_head.state().epoch_id);
     let next = RuntimeState {
       history,
       graph,
       epoch_positions,
       transaction_pool,
-      production_environment,
+      production_environment: environment,
       state_overlay,
       effective_state,
     };
     let mut change = ChainChange::between(reason, &self.runtime_state, &next);
     change.reinserted = reinserted;
     change.dropped = dropped;
+    change.accepted_blocks = accepted
+      .into_iter()
+      .map(|hash| {
+        next
+          .history
+          .mined_block_by_hash(&hash)
+          .expect("a newly produced branch block has a published execution position")
+      })
+      .collect();
+    Ok(PreparedChainChange { next, change })
+  }
+
+  fn publish_prepared_branch(&mut self, prepared: PreparedChainChange) -> ChainChange {
+    let PreparedChainChange { next, change } = prepared;
     self
       .checkpoints
       .retain(|_, checkpoint| next.history.contains_view(&checkpoint.history_head));
     self.runtime_state = next;
-    Ok(change)
+    change
   }
 
   fn reconcile_reorg_pool(

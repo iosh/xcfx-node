@@ -21,7 +21,7 @@ use crate::{
 /// The endpoint fixes the Space; omitted fields remain for the operation to resolve.
 #[derive(Deserialize)]
 #[serde(try_from = "RpcTransactionRequest")]
-pub(super) struct EspaceTransactionRequest(TransactionRequest);
+pub(in crate::rpc) struct EspaceTransactionRequest(TransactionRequest);
 
 impl TryFrom<RpcTransactionRequest> for EspaceTransactionRequest {
   type Error = Error;

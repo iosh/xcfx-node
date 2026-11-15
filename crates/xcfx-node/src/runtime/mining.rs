@@ -2,8 +2,9 @@
 
 use std::{iter::FusedIterator, sync::Arc};
 
+use cfx_executor::spec::CommonParams;
 use cfx_types::{H256, SpaceMap, U256};
-use primitives::BlockNumber;
+use primitives::{BlockNumber, block::BlockHeight};
 use thiserror::Error;
 
 use crate::{
@@ -17,7 +18,10 @@ use crate::{
   state::state_version::StateVersion,
   transaction_ingress::TransactionValidationContext,
   transaction_pool::TransactionPool,
-  transaction_selector::{TransactionSelection, TransactionSelectionLimits, select_transactions},
+  transaction_selector::{
+    BlockTransactionSelection, TransactionSelection, TransactionSelectionLimits,
+    select_transactions,
+  },
 };
 
 use super::{
@@ -56,6 +60,38 @@ pub(super) struct PreparedBlock {
 }
 
 impl PreparedBlock {
+  pub(super) fn from_selection(
+    history: &ChainHistory,
+    selection: BlockTransactionSelection,
+    params: &CommonParams,
+    environment: PreparedProductionEnvironment,
+    referees: Vec<H256>,
+    nonce: U256,
+    transactions_to_drop: Vec<RuntimeTransaction>,
+  ) -> Result<Self, ForkReadError> {
+    let deferred_commitment =
+      history.deferred_commitment_for_header_height(selection.epoch_height())?;
+    let next_environment = environment.next_environment();
+    let block = produce_block(
+      &history.optimistic_head().execution_parent(),
+      selection,
+      params,
+      environment,
+      &deferred_commitment,
+      referees,
+      nonce,
+    );
+    Ok(Self {
+      block,
+      next_environment,
+      transactions_to_drop,
+    })
+  }
+
+  pub(super) fn block(&self) -> &RuntimeBlock {
+    &self.block
+  }
+
   pub(super) fn from_existing(block: RuntimeBlock, environment: &ProductionEnvironment) -> Self {
     let next_environment = environment.at_timestamp(block.header().timestamp());
     Self {
@@ -78,6 +114,25 @@ struct BlockInputs {
   environment: PreparedProductionEnvironment,
   selection: TransactionSelection,
   transactions_to_drop: Vec<RuntimeTransaction>,
+}
+
+pub(super) fn next_block_position(
+  history: &ChainHistory,
+  execution_block_count: usize,
+) -> Result<(BlockHeight, BlockNumber), BlockPreparationError> {
+  let parent = history.optimistic_head();
+  let epoch_height = parent
+    .epoch_height()
+    .checked_add(1)
+    .ok_or(BlockPreparationError::PositionExhausted("epoch height"))?;
+  let block_number = parent
+    .pivot_block_number()
+    .checked_add(execution_block_count as u64)
+    .filter(|number| *number < BlockNumber::MAX)
+    .ok_or(BlockPreparationError::PositionExhausted(
+      "Core block number",
+    ))?;
+  Ok((epoch_height, block_number))
 }
 
 /// One automatic mining run, yielding each committed block before producing another.
@@ -172,20 +227,8 @@ impl NodeRuntime {
     environment: &ProductionEnvironment,
     execution_block_count: usize,
   ) -> Result<BlockInputs, BlockPreparationError> {
-    let parent = Arc::clone(history.optimistic_head());
-    let parent_block = parent.execution_parent();
-
-    let epoch_height = parent_block
-      .height
-      .checked_add(1)
-      .ok_or(BlockPreparationError::PositionExhausted("epoch height"))?;
-    let block_number = parent
-      .pivot_block_number()
-      .checked_add(execution_block_count as u64)
-      .filter(|number| *number < BlockNumber::MAX)
-      .ok_or(BlockPreparationError::PositionExhausted(
-        "Core block number",
-      ))?;
+    let parent_block = history.optimistic_head().execution_parent();
+    let (epoch_height, block_number) = next_block_position(history, execution_block_count)?;
 
     let params = self.chain_spec.machine().params();
     let prepared_environment = environment.prepare_next_block(
@@ -222,32 +265,20 @@ impl NodeRuntime {
     referee_hashes: Vec<H256>,
     nonce: U256,
   ) -> Result<PreparedBlock, RuntimeBlockProductionError> {
-    let parent_block = history.optimistic_head().execution_parent();
     let BlockInputs {
       environment,
       selection,
       transactions_to_drop,
     } = inputs;
-    let block_selection = selection.into_block_selection();
-    let deferred_commitment =
-      history.deferred_commitment_for_header_height(block_selection.epoch_height())?;
-
-    let next_environment = environment.next_environment();
-    let runtime_block = produce_block(
-      &parent_block,
-      block_selection,
+    Ok(PreparedBlock::from_selection(
+      history,
+      selection.into_block_selection(),
       self.chain_spec.machine().params(),
       environment,
-      &deferred_commitment,
       referee_hashes,
       nonce,
-    );
-
-    Ok(PreparedBlock {
-      block: runtime_block,
-      next_environment,
       transactions_to_drop,
-    })
+    )?)
   }
 }
 

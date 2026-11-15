@@ -266,6 +266,9 @@ impl Dispatcher {
     diagnostic: &watch::Sender<Option<Arc<MiningDiagnostic>>>,
   ) {
     match event {
+      NodeEvent::BlockAccepted { call, block } => {
+        self.connections.block_accepted(&block, call.message);
+      }
       NodeEvent::Committed { cause, outcome } => {
         self.changes.send_replace(());
         let message = match cause {
@@ -273,7 +276,7 @@ impl Dispatcher {
           MiningCause::Automatic(message) => Some(message),
           MiningCause::Interval => None,
         };
-        self.connections.committed(&outcome.change, message);
+        self.connections.chain_changed(&outcome.change, message);
       }
       NodeEvent::HistoryChanged { call, change } => {
         self.changes.send_replace(());

@@ -38,6 +38,92 @@ impl Default for TransactionSelectionLimits {
   }
 }
 
+impl TransactionSelectionLimits {
+  fn next_block_size(self, current: usize, transaction: &RuntimeTransaction) -> Option<usize> {
+    current
+      .checked_add(transaction.selection_size())
+      .filter(|size| *size <= self.max_block_size_in_bytes)
+  }
+}
+
+/// Tracks declared gas and the minimum transaction price independently of account state.
+struct BlockGasBudget {
+  epoch_height: BlockHeight,
+  gas_limits: SpaceMap<U256>,
+  parent_base_price: SpaceMap<U256>,
+  min_base_price: SpaceMap<U256>,
+  declared_gas: SpaceMap<U256>,
+  minimum_gas_price: SpaceMap<Option<U256>>,
+}
+
+impl BlockGasBudget {
+  fn new(parent: &BlockParent, params: &CommonParams, block_gas_limit: U256) -> Self {
+    let epoch_height = parent
+      .height
+      .checked_add(1)
+      .expect("a parent block must permit a subsequent height");
+    let parent_base_price = if epoch_height == params.transition_heights.cip1559 {
+      params.init_base_price()
+    } else {
+      parent
+        .base_price
+        .expect("a post-CIP-1559 parent must contain base prices")
+    };
+    Self {
+      epoch_height,
+      gas_limits: SpaceMap::new(
+        cspace_block_gas_limit_after_cip1559(block_gas_limit),
+        espace_block_gas_limit(
+          params.can_pack_evm_transaction(epoch_height),
+          block_gas_limit,
+        ),
+      ),
+      parent_base_price,
+      min_base_price: params.min_base_price(),
+      declared_gas: SpaceMap::default(),
+      minimum_gas_price: SpaceMap::default(),
+    }
+  }
+
+  fn try_include(&mut self, transaction: &RuntimeTransaction) -> bool {
+    let space = transaction.space();
+    let Some(next_gas) = self.declared_gas[space].checked_add(*transaction.gas()) else {
+      return false;
+    };
+    if next_gas > self.gas_limits[space] {
+      return false;
+    }
+    let next_minimum_price = self.minimum_gas_price[space]
+      .map_or(*transaction.gas_price(), |price| {
+        price.min(*transaction.gas_price())
+      });
+    let next_base_price = compute_next_price(
+      self.gas_limits[space] / ELASTICITY_MULTIPLIER,
+      next_gas,
+      self.parent_base_price[space],
+      self.min_base_price[space],
+    );
+    if next_minimum_price < next_base_price {
+      return false;
+    }
+    self.declared_gas[space] = next_gas;
+    self.minimum_gas_price[space] = Some(next_minimum_price);
+    true
+  }
+
+  fn base_price(&self) -> SpaceMap<U256> {
+    SpaceMap::zip4(
+      self
+        .gas_limits
+        .map_all(|limit| limit / ELASTICITY_MULTIPLIER),
+      self.declared_gas,
+      self.parent_base_price,
+      self.min_base_price,
+    )
+    .map_all(compute_next_price_tuple)
+  }
+}
+
 /// One account's head and the remaining borrowed nonce prefix.
 struct AccountHeadCandidate<'a> {
   priority: (U256, Reverse<u64>, Reverse<H256>),
@@ -113,15 +199,10 @@ fn select_account_transactions<'a>(
 
     let pooled = candidate.pooled;
 
-    let transaction_size = pooled.transaction().selection_size();
-
-    let Some(next_selected_bytes) = selected_bytes.checked_add(transaction_size) else {
+    let Some(next_selected_bytes) = limits.next_block_size(selected_bytes, pooled.transaction())
+    else {
       continue;
     };
-
-    if next_selected_bytes > limits.max_block_size_in_bytes {
-      continue;
-    }
 
     if !accept(pooled) {
       continue;
@@ -138,7 +219,7 @@ fn select_account_transactions<'a>(
   selected
 }
 
-/// Transaction-related inputs consumed by the linear block producer.
+/// An ordered block body and its derived Header prices.
 pub(crate) struct BlockTransactionSelection {
   epoch_height: BlockHeight,
   transactions: Vec<RuntimeTransaction>,
@@ -146,6 +227,40 @@ pub(crate) struct BlockTransactionSelection {
 }
 
 impl BlockTransactionSelection {
+  /// Keeps a protocol-validated list in input order. Returns the first transaction
+  /// that violates packing height, count, size, gas, or price limits.
+  /// Nonce readiness and affordability belong to execution, not this construction.
+  pub(crate) fn from_transactions(
+    transactions: Vec<RuntimeTransaction>,
+    parent: &BlockParent,
+    params: &CommonParams,
+    block_gas_limit: U256,
+    limits: TransactionSelectionLimits,
+  ) -> Result<Self, H256> {
+    let mut budget = BlockGasBudget::new(parent, params, block_gas_limit);
+    let can_pack_espace = params.can_pack_evm_transaction(budget.epoch_height);
+    let mut bytes = 0;
+    for (index, transaction) in transactions.iter().enumerate() {
+      if index >= limits.max_transactions
+        || (transaction.space() == Space::Ethereum && !can_pack_espace)
+      {
+        return Err(transaction.hash());
+      }
+      let Some(next_bytes) = limits.next_block_size(bytes, transaction) else {
+        return Err(transaction.hash());
+      };
+      if !budget.try_include(transaction) {
+        return Err(transaction.hash());
+      }
+      bytes = next_bytes;
+    }
+    Ok(Self {
+      epoch_height: budget.epoch_height,
+      base_price: budget.base_price(),
+      transactions,
+    })
+  }
+
   pub(crate) fn epoch_height(&self) -> BlockHeight {
     self.epoch_height
   }
@@ -192,36 +307,8 @@ pub(crate) fn select_transactions(
   block_gas_limit: U256,
   limits: TransactionSelectionLimits,
 ) -> TransactionSelection {
-  let epoch_height = parent
-    .height
-    .checked_add(1)
-    .expect("a parent block must permit a subsequent height");
-
-  let cip1559_height = params.transition_heights.cip1559;
-  let can_pack_evm_transactions = params.can_pack_evm_transaction(epoch_height);
-
-  let gas_limits = SpaceMap::new(
-    cspace_block_gas_limit_after_cip1559(block_gas_limit),
-    espace_block_gas_limit(can_pack_evm_transactions, block_gas_limit),
-  );
-
-  let gas_targets = gas_limits.map_all(|gas_limit| gas_limit / ELASTICITY_MULTIPLIER);
-
-  let parent_base_price = if epoch_height == cip1559_height {
-    params.init_base_price()
-  } else {
-    parent
-      .base_price
-      .expect("a post-CIP-1559 parent must contain base prices")
-  };
-
-  let min_base_price = params.min_base_price();
-  let mut gas_used = SpaceMap::<U256>::default();
-  let mut minimum_gas_price = SpaceMap::<Option<U256>>::default();
-
-  let mut base_price = SpaceMap::zip4(gas_targets, gas_used, parent_base_price, min_base_price)
-    .map_all(compute_next_price_tuple);
-
+  let mut budget = BlockGasBudget::new(parent, params, block_gas_limit);
+  let can_pack_evm_transactions = params.can_pack_evm_transaction(budget.epoch_height);
   let mut waiting_for_espace = false;
 
   let selected = select_account_transactions(&candidates, limits, |pooled| {
@@ -236,45 +323,15 @@ pub(crate) fn select_transactions(
         let required_price = compute_next_price(
           espace_gas_limit / ELASTICITY_MULTIPLIER,
           *transaction.gas(),
-          parent_base_price[Space::Ethereum],
-          min_base_price[Space::Ethereum],
+          budget.parent_base_price[Space::Ethereum],
+          budget.min_base_price[Space::Ethereum],
         );
         waiting_for_espace = *transaction.gas_price() >= required_price;
       }
       return false;
     }
 
-    let transaction_gas = *transaction.gas();
-
-    let Some(next_space_gas) = gas_used[space].checked_add(transaction_gas) else {
-      return false;
-    };
-
-    if next_space_gas > gas_limits[space] {
-      return false;
-    }
-
-    let next_minimum_gas_price = match minimum_gas_price[space] {
-      Some(current) => current.min(*transaction.gas_price()),
-      None => *transaction.gas_price(),
-    };
-
-    let next_base_price = compute_next_price(
-      gas_targets[space],
-      next_space_gas,
-      parent_base_price[space],
-      min_base_price[space],
-    );
-
-    if next_minimum_gas_price < next_base_price {
-      return false;
-    }
-
-    gas_used[space] = next_space_gas;
-    minimum_gas_price[space] = Some(next_minimum_gas_price);
-    base_price[space] = next_base_price;
-
-    true
+    budget.try_include(transaction)
   });
 
   let transactions = selected
@@ -284,9 +341,9 @@ pub(crate) fn select_transactions(
 
   TransactionSelection {
     block_selection: BlockTransactionSelection {
-      epoch_height,
+      epoch_height: budget.epoch_height,
       transactions,
-      base_price,
+      base_price: budget.base_price(),
     },
     waiting_for_espace,
   }

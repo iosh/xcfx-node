@@ -3,13 +3,13 @@
 use std::{ops::ControlFlow, sync::Arc};
 
 use cfx_addr::Network;
-use cfx_rpc_cfx_types::Header as CoreHeader;
 use cfx_types::{Space, U256};
 use primitives::filter::LogFilterParams;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
+  block_producer::RuntimeBlock,
   chain::EpochView,
   logs::{EpochCursor, LogFilterInput, LogIndexScope, PendingTransactionFilter, visit_local_logs},
   node::{Observation, ObservationRequest},
@@ -311,13 +311,17 @@ impl SubscriptionEvents {
     true
   }
 
-  pub(super) fn block_mined(
+  pub(super) fn block_accepted(
     &mut self,
-    view: &EpochView,
+    block: &RuntimeBlock,
+    epoch: Option<u64>,
+    number: Option<u64>,
     emit: &mut dyn FnMut(Value) -> bool,
   ) -> bool {
     match self {
-      Self::CoreHeads { network } => emit(json!(core_header(view, *network))),
+      Self::CoreHeads { network } => emit(json!(super::core::convert::header(
+        block, epoch, number, *network
+      ))),
       _ => true,
     }
   }
@@ -356,17 +360,4 @@ fn emit_epoch_logs(
     }
   })
   .is_continue()
-}
-
-fn core_header(view: &EpochView, network: Network) -> CoreHeader {
-  let block = view
-    .artifacts()
-    .expect("a mined block has local artifacts")
-    .pivot_runtime_block();
-  super::core::convert::header(
-    block,
-    Some(view.epoch_height()),
-    Some(view.pivot_block_number()),
-    network,
-  )
 }

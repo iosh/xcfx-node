@@ -202,12 +202,11 @@ impl NodeRuntime {
 
   /// The eSpace header price is also used when preparing node transactions.
   pub(crate) fn espace_gas_price(&self) -> U256 {
-    let prices = self
-      .runtime_state
-      .history
-      .optimistic_head()
-      .execution_parent()
-      .base_price;
+    Self::espace_gas_price_at(&self.runtime_state.history)
+  }
+
+  pub(super) fn espace_gas_price_at(history: &crate::chain::ChainHistory) -> U256 {
+    let prices = history.optimistic_head().execution_parent().base_price;
     prices.map_or(U256::from(GAS_PRICE_DEFAULT_VALUE), |prices| {
       prices[Space::Ethereum]
     })

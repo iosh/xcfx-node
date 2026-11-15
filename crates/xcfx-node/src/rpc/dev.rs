@@ -10,14 +10,17 @@ use serde_json::{Value, json};
 
 use crate::{
   config::MiningMode,
-  node::{AccountAddress, MineRequest, MineTiming},
+  node::{AccountAddress, MineRequest, MineTiming, TransactionInput},
 };
 
 use super::{error::state_error, operation::Operation, protocol, protocol::RpcError};
-use params::{EvmMineInput, NumericU64, NumericU256, ResetOptions};
+use params::{
+  BlockTransaction, CreateBlockParams, EvmMineInput, NumericU64, NumericU256, ResetOptions,
+};
 
 #[derive(Deserialize)]
-pub(super) enum DevRequest<A> {
+#[serde(bound(deserialize = "A: Deserialize<'de>, T: serde::de::DeserializeOwned"))]
+pub(super) enum DevRequest<A, T> {
   #[serde(rename = "xcfx_mine", alias = "anvil_mine", alias = "hardhat_mine")]
   Mine(
     /// Number of blocks; defaults to one.
@@ -173,9 +176,32 @@ pub(super) enum DevRequest<A> {
     deserialize_with = "protocol::deserialize_single"
   )]
   SetCoinbase(A),
+  #[serde(
+    rename = "xcfx_rollback",
+    alias = "anvil_rollback",
+    deserialize_with = "protocol::deserialize_optional"
+  )]
+  Rollback(Option<NumericU64>),
+  #[serde(rename = "xcfx_reorg", alias = "anvil_reorg")]
+  Reorg(NumericU64, Vec<(BlockTransaction<T>, NumericU64)>),
+  #[serde(
+    rename = "xcfx_createBlock",
+    deserialize_with = "protocol::deserialize_single"
+  )]
+  CreateBlock(CreateBlockParams<T>),
+  #[serde(
+    rename = "xcfx_setPivot",
+    deserialize_with = "protocol::deserialize_single"
+  )]
+  SetPivot(H256),
+  #[serde(
+    rename = "xcfx_mineWithReferees",
+    deserialize_with = "protocol::deserialize_single"
+  )]
+  MineWithReferees(Vec<H256>),
 }
 
-impl<A: Into<AccountAddress>> DevRequest<A> {
+impl<A: Into<AccountAddress>, T: Into<TransactionInput>> DevRequest<A, T> {
   pub(super) fn into_operation(self, space: Space) -> Operation {
     match self {
       Self::Mine(blocks, interval) => {
@@ -340,6 +366,65 @@ impl<A: Into<AccountAddress>> DevRequest<A> {
           |result| result.map(|()| Value::Null).map_err(error::invalid),
         )
       }
+      Self::Rollback(depth) => Operation::on_node(
+        move |node| node.rollback(depth.map_or(1, |depth| depth.0)),
+        move |result| {
+          result
+            .map(|_| Value::Null)
+            .map_err(|error| error::chain_control(error, space))
+        },
+      ),
+      Self::Reorg(depth, transactions) => {
+        let transactions = transactions
+          .into_iter()
+          .map(|(transaction, offset)| (transaction.into_node(), offset.0))
+          .collect();
+        Operation::on_node(
+          move |node| node.reorg(depth.0, transactions, space),
+          move |result| {
+            result
+              .map(|()| Value::Null)
+              .map_err(|error| error::chain_control(error, space))
+          },
+        )
+      }
+      Self::CreateBlock(params) => {
+        let CreateBlockParams {
+          parent,
+          referees,
+          transactions,
+          timestamp,
+        } = params;
+        let transactions = transactions
+          .into_iter()
+          .map(BlockTransaction::into_node)
+          .collect();
+        let timestamp = timestamp.map(|timestamp| timestamp.0);
+        Operation::on_node(
+          move |node| node.create_branch_block(parent, referees, transactions, timestamp, space),
+          move |result| {
+            result
+              .map(|hash| json!(hash))
+              .map_err(|error| error::chain_control(error, space))
+          },
+        )
+      }
+      Self::SetPivot(hash) => Operation::on_node(
+        move |node| node.switch_pivot(hash),
+        move |result| {
+          result
+            .map(|change| json!(convert::chain_change(&change)))
+            .map_err(|error| error::chain_control(error, space))
+        },
+      ),
+      Self::MineWithReferees(referees) => Operation::on_node(
+        move |node| node.mine_with_referees(referees),
+        move |result| {
+          result
+            .map(|hash| json!(hash))
+            .map_err(|error| error::chain_control(error, space))
+        },
+      ),
     }
   }
 }

@@ -25,7 +25,9 @@ use super::{
   protocol,
   subscription::{self, EspaceSubscription},
 };
-use params::{BlockOverrides, EspaceTransactionRequest, StateOverrides};
+pub(super) use error::transaction_error;
+pub(super) use params::EspaceTransactionRequest;
+use params::{BlockOverrides, StateOverrides};
 
 #[derive(Deserialize)]
 pub(super) enum EspaceRequest {

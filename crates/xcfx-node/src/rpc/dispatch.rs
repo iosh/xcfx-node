@@ -250,7 +250,10 @@ impl MessageDispatch {
 fn prepare_method(space: Space, name: &str, raw: Option<&RawValue>) -> Result<Operation, RpcError> {
   match space {
     Space::Native => {
-      if let Some(request) = deserialize_request::<DevRequest<RpcAddress>>(name, raw)? {
+      if let Some(request) = deserialize_request::<
+        DevRequest<RpcAddress, super::core::CoreTransactionRequest>,
+      >(name, raw)?
+      {
         return Ok(request.into_operation(space));
       }
       let request =
@@ -258,7 +261,10 @@ fn prepare_method(space: Space, name: &str, raw: Option<&RawValue>) -> Result<Op
       Ok(request.into_operation())
     }
     Space::Ethereum => {
-      if let Some(request) = deserialize_request::<DevRequest<Address>>(name, raw)? {
+      if let Some(request) = deserialize_request::<
+        DevRequest<Address, super::espace::EspaceTransactionRequest>,
+      >(name, raw)?
+      {
         return Ok(request.into_operation(space));
       }
       let request =

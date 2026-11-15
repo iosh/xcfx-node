@@ -117,11 +117,17 @@ impl NodeRuntime {
   /// Samples at most 100 ordered blocks and 10,000 Native transaction declarations.
   /// Genesis and skipped blocks do not contribute; repeated transaction copies do.
   pub(crate) fn core_gas_price(&self) -> Result<U256, ForkReadError> {
+    Self::core_gas_price_at(&self.runtime_state.history)
+  }
+
+  pub(in crate::runtime) fn core_gas_price_at(
+    history: &crate::chain::ChainHistory,
+  ) -> Result<U256, ForkReadError> {
     let mut samples = GasPriceSamples::default();
-    let mut height = self.runtime_state.history.optimistic_height();
+    let mut height = history.optimistic_height();
 
     while height != 0 && !samples.full() {
-      match self
+      match history
         .epoch_history_at_height(height)
         .expect("an oracle epoch within the mined range has a source")
       {
