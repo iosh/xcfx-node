@@ -107,9 +107,6 @@ impl<S: StateStorage> Database for MptDatabase<S> {
     }
     Ok(())
   }
-  fn record_contract_creation(&mut self, _address: &AddressWithSpace) {
-    // The complete local state already supplies absence for a new contract.
-  }
   fn set_account(
     &mut self,
     account: &Account,

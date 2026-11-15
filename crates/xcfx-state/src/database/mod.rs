@@ -42,11 +42,6 @@ pub trait Database {
     prefix: &[u8],
     visitor: &mut StorageVisitor<'_>,
   ) -> DbResult<()>;
-  /// Records a new ordinary contract before any of its records are written.
-  ///
-  /// Partial backends must stop inheriting its previous code, storage, deposit
-  /// and vote records. Complete backends need no additional creation marker.
-  fn record_contract_creation(&mut self, address: &AddressWithSpace);
   fn set_account(
     &mut self,
     account: &Account,

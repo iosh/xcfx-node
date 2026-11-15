@@ -126,6 +126,25 @@ impl NodeCall<'_, '_> {
     Ok(self.apply_state_controls(&batch)?)
   }
 
+  pub(crate) fn set_espace_code(
+    self,
+    address: Address,
+    code: Vec<u8>,
+  ) -> Result<(), StateControlPreparationError> {
+    let batch = StateControlBatch::set_espace_code(address, code);
+    self.apply_state_controls(&batch)
+  }
+
+  pub(crate) fn set_espace_storage(
+    self,
+    address: Address,
+    slot: H256,
+    value: U256,
+  ) -> Result<(), StateControlPreparationError> {
+    let batch = StateControlBatch::set_espace_storage(address, slot, value);
+    self.apply_state_controls(&batch)
+  }
+
   pub(crate) fn apply_state_controls(
     self,
     batch: &StateControlBatch,

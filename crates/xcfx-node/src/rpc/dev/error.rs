@@ -26,7 +26,7 @@ pub(super) fn chain_control(error: ChainControlError, space: Space) -> RpcError 
   match error {
     ReorgError::Transaction(error) => transaction(RuntimeTransactionError::Transaction(error)),
     ReorgError::Preparation(error) => transaction(error),
-    ReorgError::Control(error) => state_control(AccountControlError::Preparation(error)),
+    ReorgError::Control(error) => state_control_preparation(error),
     ReorgError::State(_)
     | ReorgError::Production(RuntimeBlockProductionError::State(_))
     | ReorgError::Production(RuntimeBlockProductionError::Preparation(
@@ -69,19 +69,23 @@ pub(super) fn state_control(error: AccountControlError) -> RpcError {
   match error {
     AccountControlError::Network(error) => invalid(error),
     AccountControlError::Validation(error) => invalid(error),
-    AccountControlError::Preparation(error) => match error {
-      StateControlPreparationError::StateBackend(_)
-      | StateControlPreparationError::Balance(BalanceChangeError::State(_)) => {
-        processing_error("State control preparation failed")
-      }
-      error @ StateControlPreparationError::Capacity { .. } => RpcError {
-        code: -32000,
-        message: error.to_string(),
-        data: None,
-      },
-      error @ StateControlPreparationError::NonceBelowCommitted { .. } => invalid(error),
-      StateControlPreparationError::Balance(error) => invalid(error),
+    AccountControlError::Preparation(error) => state_control_preparation(error),
+  }
+}
+
+pub(super) fn state_control_preparation(error: StateControlPreparationError) -> RpcError {
+  match error {
+    StateControlPreparationError::StateBackend(_)
+    | StateControlPreparationError::Balance(BalanceChangeError::State(_)) => {
+      processing_error("State control preparation failed")
+    }
+    error @ StateControlPreparationError::Capacity { .. } => RpcError {
+      code: -32000,
+      message: error.to_string(),
+      data: None,
     },
+    error @ StateControlPreparationError::NonceBelowCommitted { .. } => invalid(error),
+    StateControlPreparationError::Balance(error) => invalid(error),
   }
 }
 

@@ -108,6 +108,21 @@ impl State<'_> {
     Ok(())
   }
 
+  /// Replaces one eSpace slot, including on an otherwise empty account.
+  ///
+  /// Zero remains an explicit write until writeback so partial backends can
+  /// hide inherited values. This does not read the old slot or settle collateral.
+  ///
+  /// # Errors
+  ///
+  /// Returns a database error if the account cannot be loaded.
+  pub fn set_espace_storage(&mut self, address: Address, slot: H256, value: U256) -> DbResult<()> {
+    self
+      .write_account_or_new_lock(&address.with_evm_space())?
+      .set_espace_storage(slot, value);
+    Ok(())
+  }
+
   #[inline]
   pub fn transient_set_storage(
     &mut self,

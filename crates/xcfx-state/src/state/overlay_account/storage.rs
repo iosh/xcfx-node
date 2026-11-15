@@ -9,7 +9,8 @@ use cfx_parameters::{
   internal_contract_addresses::SYSTEM_STORAGE_ADDRESS, staking::COLLATERAL_UNITS_PER_STORAGE_KEY,
 };
 use cfx_statedb::Result as DbResult;
-use cfx_types::{Address, Space, U256};
+use cfx_types::{Address, Space, H256, U256};
+use primitives::storage::STORAGE_LAYOUT_REGULAR_V0;
 
 use std::collections::{hash_map::Entry::*, HashSet};
 
@@ -40,6 +41,14 @@ impl OverlayAccount {
       substate.record_storage_occupy(&address, COLLATERAL_UNITS_PER_STORAGE_KEY);
     }
     self.insert_storage_write_cache(key, StorageEntry::with_owner(value, owner));
+  }
+
+  pub(in crate::state) fn set_espace_storage(&mut self, slot: H256, value: U256) {
+    self.address.assert_ethereum();
+    if !value.is_zero() {
+      self.storage_layout_change = Some(STORAGE_LAYOUT_REGULAR_V0);
+    }
+    self.insert_storage_write_cache(slot.as_bytes().to_vec(), StorageEntry::new(value, None));
   }
 
   fn original_storage_entry_at(&self, key: &[u8]) -> StorageEntry {

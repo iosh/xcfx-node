@@ -17,10 +17,13 @@ impl OverlayAccount {
     assert!(self.storage_write_checkpoint.is_none());
     assert_eq!(Arc::strong_count(&self.storage_write_cache), 1);
     assert!(self.storage_write_cache.read().is_empty());
+    // State has already recycled accounts carrying pending_db_clear.
+    // Other new contracts may still have storage from development writes.
     if self.is_newly_created_contract
+      && !self.pending_db_clear
       && !(self.address.space == Space::Native && self.address.address.is_builtin_address())
     {
-      db.record_contract_creation(&self.address);
+      db.delete_account(&self.address, debug_record.as_deref_mut())?;
     }
     for (key, entry) in self.storage_committed_cache.write().drain() {
       db.set_storage_entry(&self.address, &key, &entry, debug_record.as_deref_mut())?;
