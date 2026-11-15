@@ -190,12 +190,12 @@ impl BlockGraph {
   pub(crate) fn execution_block_count(
     &self,
     referees: &[H256],
-    past: &HashSet<H256>,
+    in_past: impl Fn(&H256) -> bool,
   ) -> Result<usize, GraphError> {
     let mut seen = HashSet::new();
     let mut pending = referees.to_vec();
     while let Some(hash) = pending.pop() {
-      if hash == self.origin.hash || past.contains(&hash) || !seen.insert(hash) {
+      if hash == self.origin.hash || in_past(&hash) || !seen.insert(hash) {
         continue;
       }
       let block = self
@@ -230,5 +230,18 @@ impl BlockGraph {
     for hash in discarded {
       self.blocks.remove(&hash);
     }
+  }
+
+  /// Keeps independently registered branches when replacing the active history.
+  /// An old active block survives only if a retained tip still references it.
+  pub(crate) fn prune_replaced_history(&mut self, previous_past: &HashSet<H256>, pivot: H256) {
+    let mut tips = self
+      .blocks
+      .keys()
+      .filter(|hash| !previous_past.contains(hash))
+      .copied()
+      .collect::<Vec<_>>();
+    tips.push(pivot);
+    self.retain_ancestors(tips);
   }
 }

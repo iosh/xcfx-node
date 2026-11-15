@@ -1,14 +1,61 @@
 use std::fmt;
 
+use cfx_types::Space;
 use serde_json::json;
 
 use crate::{
-  node::{AccountControlError, MiningError, MiningOutcome},
+  node::{AccountControlError, ChainControlError, MiningError, MiningOutcome},
   rpc::{error::processing_error, protocol::RpcError},
-  runtime::{BlockPreparationError, RuntimeBlockProductionError},
+  runtime::{
+    BlockPreparationError, ReorgError, RuntimeBlockProductionError, RuntimeTransactionError,
+  },
   state::balance::BalanceChangeError,
   state_overlay::StateControlPreparationError,
 };
+
+pub(super) fn chain_control(error: ChainControlError, space: Space) -> RpcError {
+  let (error, network) = match error {
+    ChainControlError::Network(error) => return invalid(error),
+    ChainControlError::Request(error) => return RpcError::from(&error),
+    ChainControlError::Operation { error, network } => (error, network),
+  };
+  let transaction = |error| match space {
+    Space::Native => crate::rpc::core::transaction_error(error, network),
+    Space::Ethereum => crate::rpc::espace::transaction_error(error),
+  };
+  match error {
+    ReorgError::Transaction(error) => transaction(RuntimeTransactionError::Transaction(error)),
+    ReorgError::Preparation(error) => transaction(error),
+    ReorgError::Control(error) => state_control(AccountControlError::Preparation(error)),
+    ReorgError::State(_)
+    | ReorgError::Production(RuntimeBlockProductionError::State(_))
+    | ReorgError::Production(RuntimeBlockProductionError::Preparation(
+      BlockPreparationError::State(_),
+    )) => processing_error("Chain control state access failed"),
+    ReorgError::Production(RuntimeBlockProductionError::Fork(error)) => {
+      crate::rpc::error::fork_error(error)
+    }
+    ReorgError::Production(RuntimeBlockProductionError::Preparation(
+      BlockPreparationError::Time(error),
+    ))
+    | ReorgError::Time(error) => invalid(error),
+    error @ (ReorgError::BlockNumberExhausted
+    | ReorgError::Production(RuntimeBlockProductionError::Preparation(
+      BlockPreparationError::PositionExhausted(_),
+    ))) => RpcError {
+      code: -32000,
+      message: error.to_string(),
+      data: None,
+    },
+    error @ (ReorgError::Graph(_)
+    | ReorgError::BelowReorgBoundary { .. }
+    | ReorgError::InvalidDepth { .. }
+    | ReorgError::InvalidBlockOffset { .. }
+    | ReorgError::ConflictingTransactions { .. }
+    | ReorgError::TransactionNotPacked(_)
+    | ReorgError::TransactionNotExecuted(_)) => invalid(error),
+  }
+}
 
 pub(super) fn invalid(error: impl fmt::Display) -> RpcError {
   RpcError {

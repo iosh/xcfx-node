@@ -57,7 +57,10 @@ pub(crate) use query::{
   StateSelectionError, StateSelector,
 };
 pub(crate) use reorg::PoolDropReason;
-pub(crate) use reorg::{ChainChange, ChainChangeReason, ReorgError};
+pub(crate) use reorg::{
+  BlockRegistration, BlockTransactionInput, BranchBlockRequest, ChainChange, ChainChangeReason,
+  ReorgError,
+};
 pub(crate) use simulation::RuntimeSimulationError;
 use std::{
   collections::BTreeMap,
@@ -667,7 +670,7 @@ impl NodeRuntime {
     ));
     let before_append = ChainChange::before_append(&self.runtime_state);
 
-    self
+    let block_is_new = self
       .runtime_state
       .graph
       .insert(graph_block)
@@ -693,7 +696,7 @@ impl NodeRuntime {
     self.runtime_state.effective_state = EffectiveState::from_committed(next_head.state());
 
     Ok(RuntimeCommitOutcome {
-      change: before_append.finish(&self.runtime_state),
+      change: before_append.finish(&self.runtime_state, block_is_new),
       transaction_pool_updates: TransactionPoolUpdates {
         transactions_to_repack,
         transactions_dropped_during_preparation: transactions_to_drop,

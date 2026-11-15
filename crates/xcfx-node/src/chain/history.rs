@@ -364,6 +364,12 @@ impl ChainHistory {
       .map(|location| self.mined_block_at(location))
   }
 
+  /// Includes the fixed origin and skipped blocks, without pinning an execution view.
+  pub(crate) fn contains_block(&self, block_hash: &H256) -> bool {
+    *block_hash == self.initial_epoch().state().epoch_id
+      || self.block_locations.contains_key(block_hash)
+  }
+
   /// Pins a local block by its Core execution-order number.
   /// Skipped blocks have no number; the fixed Fork Base has no local artifacts.
   pub(crate) fn mined_block_by_number(&self, number: BlockNumber) -> Option<MinedBlockView> {

@@ -2,11 +2,13 @@
 
 mod core;
 mod dev;
+mod reorg;
 pub(crate) use core::{
   CoreBlock, CoreBlockQueryError, CoreDebugTransactions, CoreEpochReceipts, CoreEpochReceiptsError,
   CoreOperationError, CoreReceipt, CoreStateQueryError, CoreTransaction,
 };
 pub(crate) use dev::{AccountAddress, AccountControlError};
+pub(crate) use reorg::{ChainControlError, TransactionInput};
 
 use std::{
   panic::{AssertUnwindSafe, catch_unwind},
@@ -41,8 +43,8 @@ use crate::{
     AccountPoolTransactions, ChainChange, CheckpointId, CoreEpochQueryError, EpochSelector,
     EspaceBlockSelector, EspaceBlockSource, EspaceReceiptSource, EspaceTransactionSource,
     FeeQueryError, LocalEspaceTransactionSource, PoolContent, PoolQueryScope,
-    PoolTransactionCounts, ReorgError, RuntimeCommitOutcome, RuntimeSimulationError,
-    RuntimeTransactionError, StateQueryError, StateSelector,
+    PoolTransactionCounts, RuntimeCommitOutcome, RuntimeSimulationError, RuntimeTransactionError,
+    StateQueryError, StateSelector,
   },
   runtime_transaction::RuntimeTransaction,
   signing::MessageSigningError,
@@ -665,24 +667,6 @@ impl NodeCall<'_, '_> {
       .node
       .runtime_mut()
       .remove_block_timestamp_interval()
-  }
-
-  pub(crate) fn switch_pivot(self, pivot: H256) -> Result<Arc<ChainChange>, ReorgError> {
-    let change = self.worker.node.runtime_mut().switch_pivot(pivot)?;
-    let inserted = change
-      .reinserted()
-      .iter()
-      .map(|hash| {
-        self
-          .worker
-          .node
-          .runtime()
-          .pool_transaction_by_hash(*hash)
-          .expect("a reinserted transaction remains in the published pool")
-          .clone()
-      })
-      .collect();
-    Ok(self.worker.history_changed(self.id, change, inserted))
   }
 
   pub(crate) fn espace_chain_id(self) -> u32 {

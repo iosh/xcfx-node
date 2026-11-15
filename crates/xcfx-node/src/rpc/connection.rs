@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::{
+  block_producer::RuntimeBlock,
   node::{Cancellation, MessageId, NodeError, NodeHandle, RequestError},
   runtime::ChainChange,
   runtime_transaction::RuntimeTransaction,
@@ -570,14 +571,24 @@ impl Connections {
     true
   }
 
-  pub(super) fn committed(&mut self, change: &ChainChange, cause: Option<MessageId>) {
-    self.project(cause, |events, emit| {
-      events.block_mined(change.history().new_head(), emit) && events.chain_changed(change, emit)
-    });
-  }
-
   pub(super) fn chain_changed(&mut self, change: &ChainChange, cause: Option<MessageId>) {
     self.project(cause, |events, emit| events.chain_changed(change, emit));
+    for block in change.accepted_blocks() {
+      self.project(cause, |events, emit| {
+        events.block_accepted(
+          block.runtime_block(),
+          Some(block.epoch_height()),
+          block.block_number(),
+          emit,
+        )
+      });
+    }
+  }
+
+  pub(super) fn block_accepted(&mut self, block: &RuntimeBlock, cause: MessageId) {
+    self.project(Some(cause), |events, emit| {
+      events.block_accepted(block, None, None, emit)
+    });
   }
 
   pub(super) fn transaction_inserted(

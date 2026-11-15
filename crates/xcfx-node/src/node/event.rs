@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use crate::{
+  block_producer::RuntimeBlock,
   logs::{LogFilterInput, LogQueryError},
   runtime::{ChainChange, RuntimeCommitOutcome},
   runtime_transaction::RuntimeTransaction,
@@ -33,6 +34,11 @@ pub(crate) enum Observation {
 /// One stream orders connection observation changes against committed facts.
 /// The consumer must drain it independently of response and notification output.
 pub(crate) enum NodeEvent {
+  /// A newly registered detached block; it has no selected execution position yet.
+  BlockAccepted {
+    call: CallId,
+    block: Arc<RuntimeBlock>,
+  },
   Committed {
     cause: MiningCause,
     outcome: Arc<RuntimeCommitOutcome>,

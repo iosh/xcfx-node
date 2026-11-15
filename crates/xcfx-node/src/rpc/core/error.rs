@@ -104,7 +104,10 @@ pub(super) fn raw_transaction(error: RuntimeTransactionError) -> RpcError {
   }
 }
 
-fn transaction_error(error: RuntimeTransactionError, network: Network) -> RpcError {
+pub(in crate::rpc) fn transaction_error(
+  error: RuntimeTransactionError,
+  network: Network,
+) -> RpcError {
   match error {
     RuntimeTransactionError::Fork(error) => crate::rpc::error::fork_error(error),
     RuntimeTransactionError::Simulation(error) => virtual_error(error, network, true),

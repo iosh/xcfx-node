@@ -15,7 +15,8 @@ use serde_json::json;
 
 use crate::logs::PendingTransactionFilter;
 use crate::runtime::CoreBlockSelector;
-use params::CoreTransactionRequest;
+pub(super) use error::transaction_error;
+pub(super) use params::CoreTransactionRequest;
 
 use super::{
   connection::SubscriptionId,

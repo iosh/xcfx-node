@@ -45,7 +45,7 @@ pub(super) fn epoch_selector(epoch: EpochNumber) -> EpochSelector {
 
 #[derive(Deserialize)]
 #[serde(try_from = "RpcTransactionRequest")]
-pub(super) struct CoreTransactionRequest(NativeTransactionRequest);
+pub(in crate::rpc) struct CoreTransactionRequest(NativeTransactionRequest);
 
 impl TryFrom<RpcTransactionRequest> for CoreTransactionRequest {
   type Error = Error;

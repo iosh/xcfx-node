@@ -1,12 +1,16 @@
-//! Node transaction preparation and admission share one effective-state view.
+//! Transaction preparation uses one selected history, state, and nonce source.
+
+use std::sync::Arc;
 
 use cfx_types::{AddressSpaceUtil, AddressWithSpace, H256, Space, U256};
 use primitives::{Transaction, transaction::TransactionError};
 use thiserror::Error;
 
 use crate::{
+  chain::ChainHistory,
   fork::ForkReadError,
   runtime_transaction::RuntimeTransaction,
+  state::state_version::StateVersion,
   transaction_ingress::{TransactionValidationContext, decode_and_validate_raw_transaction},
   transaction_request::{
     EthereumTransactionType, RequestSpace, TransactionRequest,
@@ -15,7 +19,7 @@ use crate::{
   virtual_execution::{Simulation, VirtualExecutionError},
 };
 
-use super::NodeRuntime;
+use super::{NodeRuntime, open_state_version};
 
 #[derive(Debug, Error)]
 pub(crate) enum RuntimeTransactionError {
@@ -35,20 +39,25 @@ pub(crate) enum RuntimeTransactionError {
   RawSpaceMismatch { expected: Space, got: Space },
 }
 
-impl NodeRuntime {
-  fn node_transaction_sender(
-    &self,
-    request: &TransactionRequest,
-  ) -> Result<AddressWithSpace, RuntimeTransactionError> {
-    if let Some(sender) = request.from() {
-      return Ok(sender);
+/// A borrowed preparation view. Runtime owners select matching history and state;
+/// the operation supplies nonce resolution without reserving nonces or publishing writes.
+pub(super) struct TransactionPreparation<'a> {
+  runtime: &'a NodeRuntime,
+  history: &'a ChainHistory,
+  state: &'a Arc<StateVersion>,
+}
+
+impl<'a> TransactionPreparation<'a> {
+  pub(super) fn at(
+    runtime: &'a NodeRuntime,
+    history: &'a ChainHistory,
+    state: &'a Arc<StateVersion>,
+  ) -> Self {
+    Self {
+      runtime,
+      history,
+      state,
     }
-    let space = request.space();
-    self
-      .accounts(space)
-      .next()
-      .map(|address| address.with_space(space))
-      .ok_or(RuntimeTransactionError::NoAccounts { space })
   }
 
   fn submission_fees(
@@ -57,16 +66,14 @@ impl NodeRuntime {
     transaction_type: TransactionType,
   ) -> Result<TransactionFees, ForkReadError> {
     let suggested_price = || match request.space() {
-      Space::Native => self.core_gas_price(),
-      Space::Ethereum => Ok(self.espace_gas_price()),
+      Space::Native => NodeRuntime::core_gas_price_at(self.history),
+      Space::Ethereum => Ok(NodeRuntime::espace_gas_price_at(self.history)),
     };
-
     if !transaction_type.has_dynamic_fee() {
       let gas_price = match request.gas_price {
         Some(price) => price,
         None => suggested_price()?,
       };
-
       return Ok(TransactionFees {
         gas_price,
         priority_fee: U256::zero(),
@@ -82,31 +89,33 @@ impl NodeRuntime {
       Some(price) => price,
       None => {
         let price = suggested_price()?;
-
         match request.space() {
           Space::Native => price.max(priority_fee),
           Space::Ethereum => price,
         }
       }
     };
-
     Ok(TransactionFees {
       gas_price,
       priority_fee,
     })
   }
 
-  fn prepare_node_transaction(
+  fn transaction(
     &self,
     sender: AddressWithSpace,
     request: TransactionRequest,
+    next_nonce: impl FnOnce(AddressWithSpace, U256) -> U256,
   ) -> Result<Transaction, RuntimeTransactionError> {
     let transaction_type = submission_type(&request);
     let fees = self.submission_fees(&request, transaction_type)?;
-    let view = self.runtime_state.history.optimistic_head();
+    let view = self.history.optimistic_head();
     let nonce = match request.nonce {
       Some(nonce) => nonce,
-      None => self.pending_nonce(sender)?,
+      None => {
+        let state_nonce = open_state_version(self.state)?.nonce(&sender)?;
+        next_nonce(sender, state_nonce)
+      }
     };
     let epoch_height = match request.space {
       RequestSpace::Native { epoch_height, .. } => epoch_height.unwrap_or(view.epoch_height()),
@@ -114,6 +123,7 @@ impl NodeRuntime {
     };
     let chain_id = request.chain_id.unwrap_or_else(|| {
       self
+        .runtime
         .chain_spec
         .machine()
         .params()
@@ -141,9 +151,9 @@ impl NodeRuntime {
       ) => (gas, *storage_limit),
       _ => {
         let estimate = Simulation::for_estimation(
-          self.chain_spec.machine().as_ref(),
+          self.runtime.chain_spec.machine().as_ref(),
           view,
-          self.runtime_state.effective_state.state(),
+          self.state,
           &template,
         )?
         .estimate()?;
@@ -156,18 +166,115 @@ impl NodeRuntime {
     Ok(template.build(gas, storage_limit))
   }
 
+  /// Signing is independent of impersonation and does not imply pool admission.
+  fn signed_transaction(
+    &self,
+    request: TransactionRequest,
+    next_nonce: impl FnOnce(AddressWithSpace, U256) -> U256,
+  ) -> Result<RuntimeTransaction, RuntimeTransactionError> {
+    let sender = self.runtime.node_transaction_sender(&request)?;
+    let signer = self
+      .runtime
+      .signing_keys
+      .transaction_signer(sender)
+      .ok_or(RuntimeTransactionError::SigningKeyNotFound { address: sender })?;
+    let transaction = self.transaction(sender, request, next_nonce)?;
+    Ok(RuntimeTransaction::from_recovered_signature(
+      signer.sign(transaction),
+    ))
+  }
+
+  pub(super) fn node_transaction(
+    &self,
+    request: TransactionRequest,
+    next_nonce: impl FnOnce(AddressWithSpace, U256) -> U256,
+  ) -> Result<RuntimeTransaction, RuntimeTransactionError> {
+    let sender = self.runtime.node_transaction_sender(&request)?;
+    let signer = if self.runtime.is_impersonated(sender) {
+      None
+    } else {
+      Some(
+        self
+          .runtime
+          .signing_keys
+          .transaction_signer(sender)
+          .ok_or(RuntimeTransactionError::SigningKeyNotFound { address: sender })?,
+      )
+    };
+    let transaction = self.transaction(sender, request, next_nonce)?;
+    let transaction = match signer {
+      Some(signer) => RuntimeTransaction::from_recovered_signature(signer.sign(transaction)),
+      None => RuntimeTransaction::from_impersonated(transaction, sender.address),
+    };
+    self
+      .with_validation(|validation| validation.validate_runtime_for_pool_admission(&transaction))?;
+    Ok(transaction)
+  }
+
+  pub(super) fn raw_transaction(
+    &self,
+    raw: &[u8],
+  ) -> Result<RuntimeTransaction, RuntimeTransactionError> {
+    Ok(self.with_validation(|validation| decode_and_validate_raw_transaction(raw, validation))?)
+  }
+
+  fn with_validation<T>(&self, callback: impl FnOnce(&TransactionValidationContext<'_>) -> T) -> T {
+    let view = self.history.optimistic_head();
+    let epoch_height = view.epoch_height();
+    let params = self.runtime.chain_spec.machine().params();
+    let spec = self
+      .runtime
+      .chain_spec
+      .machine()
+      .spec(view.pivot_block_number(), epoch_height);
+    callback(&TransactionValidationContext::new(
+      params,
+      &spec,
+      epoch_height,
+    ))
+  }
+}
+
+impl NodeRuntime {
+  fn transaction_preparation(&self) -> TransactionPreparation<'_> {
+    TransactionPreparation::at(
+      self,
+      &self.runtime_state.history,
+      self.runtime_state.effective_state.state(),
+    )
+  }
+
+  fn node_transaction_sender(
+    &self,
+    request: &TransactionRequest,
+  ) -> Result<AddressWithSpace, RuntimeTransactionError> {
+    if let Some(sender) = request.from() {
+      return Ok(sender);
+    }
+    let space = request.space();
+    self
+      .accounts(space)
+      .next()
+      .map(|address| address.with_space(space))
+      .ok_or(RuntimeTransactionError::NoAccounts { space })
+  }
+
   /// Returns signed wire bytes without pool insertion, nonce reservation, or mining.
   pub(crate) fn sign_transaction_request(
     &self,
     request: TransactionRequest,
   ) -> Result<Vec<u8>, RuntimeTransactionError> {
-    let sender = self.node_transaction_sender(&request)?;
-    let signer = self
-      .signing_keys
-      .transaction_signer(sender)
-      .ok_or(RuntimeTransactionError::SigningKeyNotFound { address: sender })?;
-    let transaction = self.prepare_node_transaction(sender, request)?;
-    Ok(RuntimeTransaction::from_recovered_signature(signer.sign(transaction)).query_raw())
+    Ok(
+      self
+        .transaction_preparation()
+        .signed_transaction(request, |address, nonce| {
+          self
+            .runtime_state
+            .transaction_pool
+            .next_nonce(address, nonce)
+        })?
+        .query_raw(),
+    )
   }
 
   /// Uses impersonation when authorized, otherwise requires a registered signing key.
@@ -176,25 +283,15 @@ impl NodeRuntime {
     &mut self,
     request: TransactionRequest,
   ) -> Result<H256, RuntimeTransactionError> {
-    let sender = self.node_transaction_sender(&request)?;
-    let signer = if self.is_impersonated(sender) {
-      None
-    } else {
-      Some(
-        self
-          .signing_keys
-          .transaction_signer(sender)
-          .ok_or(RuntimeTransactionError::SigningKeyNotFound { address: sender })?,
-      )
-    };
-    let transaction = self.prepare_node_transaction(sender, request)?;
-    let transaction = match signer {
-      Some(signer) => RuntimeTransaction::from_recovered_signature(signer.sign(transaction)),
-      None => RuntimeTransaction::from_impersonated(transaction, sender.address),
-    };
-    self.with_current_transaction_validation(|validation| {
-      validation.validate_runtime_for_pool_admission(&transaction)
-    })?;
+    let transaction =
+      self
+        .transaction_preparation()
+        .node_transaction(request, |address, nonce| {
+          self
+            .runtime_state
+            .transaction_pool
+            .next_nonce(address, nonce)
+        })?;
     self.admit_transaction(transaction)
   }
 
@@ -204,7 +301,7 @@ impl NodeRuntime {
     raw: &[u8],
     space: Space,
   ) -> Result<H256, RuntimeTransactionError> {
-    let transaction = self.decode_raw_transaction(raw)?;
+    let transaction = self.transaction_preparation().raw_transaction(raw)?;
     if transaction.space() != space {
       return Err(RuntimeTransactionError::RawSpaceMismatch {
         expected: space,
@@ -219,39 +316,11 @@ impl NodeRuntime {
     &mut self,
     raw: &[u8],
   ) -> Result<H256, RuntimeTransactionError> {
-    let transaction = self.decode_raw_transaction(raw)?;
+    let transaction = self.transaction_preparation().raw_transaction(raw)?;
     self.admit_transaction(transaction)
   }
 
-  fn decode_raw_transaction(
-    &self,
-    raw: &[u8],
-  ) -> Result<RuntimeTransaction, RuntimeTransactionError> {
-    Ok(self.with_current_transaction_validation(|validation| {
-      decode_and_validate_raw_transaction(raw, validation)
-    })?)
-  }
-
-  fn with_current_transaction_validation<T>(
-    &self,
-    callback: impl FnOnce(&TransactionValidationContext<'_>) -> T,
-  ) -> T {
-    let view = self.runtime_state.history.optimistic_head();
-    let epoch_height = view.epoch_height();
-    let params = self.chain_spec.machine().params();
-    let spec = self
-      .chain_spec
-      .machine()
-      .spec(view.pivot_block_number(), epoch_height);
-    callback(&TransactionValidationContext::new(
-      params,
-      &spec,
-      epoch_height,
-    ))
-  }
-
-  /// Callers in this module establish identity and validate protocol rules once.
-  /// Duplicate, effective nonce, replacement and capacity checks precede pool mutation.
+  /// Callers establish identity and protocol validity before this mutation boundary.
   fn admit_transaction(
     &mut self,
     transaction: RuntimeTransaction,
