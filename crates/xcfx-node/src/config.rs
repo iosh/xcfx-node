@@ -14,18 +14,23 @@ use crate::{
 
 /// Scheduling uses monotonic time, independently of block timestamp controls.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum MiningMode {
+pub enum MiningMode {
+  /// Produces blocks after successful writes until their effects are visible.
   #[default]
   Auto,
+  /// Produces blocks only when explicitly requested.
   Manual,
+  /// Produces blocks on a nonzero monotonic interval.
   Interval(Duration),
 }
 
 /// Signing sources and the initial balance assigned to each address in each Space.
 /// Secret-bearing configuration deliberately has no `Debug` or serialization impl.
-pub(crate) struct AccountConfig {
-  pub(crate) source: AccountSource,
-  pub(crate) balance: U256,
+pub struct AccountConfig {
+  /// Keys to make available in both spaces.
+  pub source: AccountSource,
+  /// Initial balance in Drip for each configured account in each space.
+  pub balance: U256,
 }
 
 impl Default for AccountConfig {
@@ -38,21 +43,28 @@ impl Default for AccountConfig {
 }
 
 /// Parsed remote endpoints and policies. Formatting must not expose URL credentials.
-pub(crate) struct ForkOptions {
-  pub(crate) core_url: Url,
-  pub(crate) espace_url: Url,
-  pub(crate) epoch: ForkEpoch,
-  pub(crate) http: HttpRpcConfig,
-  pub(crate) cache: ForkCacheConfig,
+pub struct ForkOptions {
+  /// Core HTTP(S) endpoint for the source network.
+  pub core_url: Url,
+  /// eSpace HTTP(S) endpoint for the same source network.
+  pub espace_url: Url,
+  /// Remote epoch to resolve into a fixed baseline at startup.
+  pub epoch: ForkEpoch,
+  /// Timeout and retry policy shared by both endpoints.
+  pub http: HttpRpcConfig,
+  /// Retention limits for successfully fetched remote data.
+  pub cache: ForkCacheConfig,
   /// Source network's Core epochs per consensus era, used to align checkpoints.
   /// `None` uses the mainnet preset for source network ID 1029.
   /// Other source networks require an explicit value. The remote checkpoint
   /// must be aligned with the resolved length.
-  pub(crate) era_epoch_count: Option<NonZeroU64>,
+  pub era_epoch_count: Option<NonZeroU64>,
 }
 
 impl ForkOptions {
-  pub(crate) fn new(core_url: Url, espace_url: Url) -> Self {
+  /// Uses the latest executed epoch and the core defaults for HTTP and caching.
+  /// Endpoint and source-network constraints are checked during node startup.
+  pub fn new(core_url: Url, espace_url: Url) -> Self {
     Self {
       core_url,
       espace_url,
@@ -78,22 +90,35 @@ impl ForkOptions {
 
 /// Parsed instance configuration. Transport listeners have their own configuration.
 /// Chain IDs remain optional so startup can distinguish overrides from defaults.
-pub(crate) struct NodeConfig {
-  pub(crate) chain_id: Option<u32>,
-  pub(crate) espace_chain_id: Option<u32>,
-  pub(crate) network_id: Option<u64>,
-  pub(crate) accounts: AccountConfig,
-  pub(crate) mining: MiningMode,
+///
+/// Start from [`Self::default`] and change the fields needed by the caller.
+/// Omitted identities are resolved by startup using the local defaults or the
+/// selected fork's source identity.
+pub struct NodeConfig {
+  /// Optional Core transaction chain ID override.
+  pub chain_id: Option<u32>,
+  /// Optional eSpace transaction chain ID override.
+  pub espace_chain_id: Option<u32>,
+  /// Optional Core address-network ID override.
+  pub network_id: Option<u64>,
+  /// Signing sources and initial balances.
+  pub accounts: AccountConfig,
+  /// Initial block-production mode.
+  pub mining: MiningMode,
   /// Epochs behind `latest_state` for local confirmation, independent of consensus risk.
   /// Zero adds no confirmation delay; the initial baseline still applies.
-  pub(crate) confirmed_depth: u64,
+  pub confirmed_depth: u64,
   /// Epochs behind `latest_state` for local finality, independent of PoS decisions.
   /// Zero adds no finality delay; the baseline and monotonicity still apply.
-  pub(crate) finalized_depth: u64,
-  pub(crate) fork: Option<ForkOptions>,
-  pub(crate) max_transactions: usize,
-  pub(crate) max_state_controls: usize,
-  pub(crate) filter_idle_timeout: Duration,
+  pub finalized_depth: u64,
+  /// Fixed remote baseline; `None` starts a local genesis.
+  pub fork: Option<ForkOptions>,
+  /// Maximum number of transactions retained in the local pool.
+  pub max_transactions: usize,
+  /// Maximum number of pending persistent state controls.
+  pub max_state_controls: usize,
+  /// Idle time before a polling filter may be reclaimed.
+  pub filter_idle_timeout: Duration,
   pub(crate) logging: bool,
 }
 

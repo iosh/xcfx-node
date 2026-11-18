@@ -12,10 +12,13 @@ use std::{collections::BTreeMap, sync::Arc};
 
 /// Chain and address-network identifiers for a source or local instance.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ChainIds {
-  pub(crate) chain_id: u32,
-  pub(crate) espace_chain_id: u32,
-  pub(crate) network_id: u64,
+pub struct ChainIds {
+  /// Core transaction chain ID.
+  pub chain_id: u32,
+  /// eSpace transaction chain ID.
+  pub espace_chain_id: u32,
+  /// Core address-network ID.
+  pub network_id: u64,
 }
 
 impl Default for ChainIds {

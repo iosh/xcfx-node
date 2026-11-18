@@ -10,15 +10,16 @@ use super::{StateValue, rpc::StateKey};
 
 /// Retention limits for remote state and execution commitments.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct ForkCacheConfig {
-  max_entries: usize,
+pub struct ForkCacheConfig {
+  /// Maximum retained entries; zero disables caching.
+  pub max_entries: usize,
   /// Retained payload bytes, excluding keys, collection overhead and process RSS.
-  max_data_bytes: usize,
+  pub max_data_bytes: usize,
 }
 
 impl ForkCacheConfig {
   /// Zero in either field disables caching without disabling remote reads.
-  pub(crate) const fn new(max_entries: usize, max_data_bytes: usize) -> Self {
+  pub const fn new(max_entries: usize, max_data_bytes: usize) -> Self {
     Self {
       max_entries,
       max_data_bytes,

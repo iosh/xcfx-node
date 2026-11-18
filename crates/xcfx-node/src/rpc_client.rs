@@ -38,15 +38,15 @@ impl PivotSelector {
 
 /// HTTP timeout and retry policy shared by the Core and eSpace endpoints.
 #[derive(Debug)]
-pub(crate) struct HttpRpcConfig {
+pub struct HttpRpcConfig {
   /// Timeout for one HTTP attempt, including its complete response body.
   /// Retry delays and subsequent attempts are outside this timeout.
-  pub(crate) request_timeout: Duration,
+  pub request_timeout: Duration,
   /// Retries after the initial attempt, for errors Alloy marks as retryable.
   /// Zero disables retries.
-  pub(crate) max_retries: u32,
+  pub max_retries: u32,
   /// Fallback delay between retries in milliseconds; remote hints take precedence.
-  pub(crate) retry_backoff_ms: u64,
+  pub retry_backoff_ms: u64,
 }
 
 impl Default for HttpRpcConfig {

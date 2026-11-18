@@ -18,7 +18,7 @@ use crate::{
   config::NodeConfig,
   node::{
     BatchResult, CallId, Cancellation, MessageId, MiningCause, MiningError, NodeError, NodeEvent,
-    NodeEvents, NodeHandle, NodeService, NodeStartError, RequestError,
+    NodeEvents, NodeHandle, NodeInfo, NodeService, RequestError,
   },
 };
 
@@ -46,8 +46,36 @@ pub(crate) struct CompletionDiagnostic {
   pub(crate) source: Option<Arc<JoinError>>,
 }
 
-/// Owns the execution service; connections cannot keep the instance alive.
-pub(crate) struct RpcService {
+/// Failure to start a node. Display text is safe for public diagnostics.
+/// Lower-level causes remain available through [`std::error::Error::source`].
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub struct NodeStartError(#[from] crate::node::NodeStartError);
+
+/// Owns one node's execution and RPC services.
+///
+/// Dropping the owner initiates cleanup without blocking the calling thread.
+/// Call [`Self::close`] to wait for cleanup and obtain its result.
+///
+/// # Examples
+///
+/// ```no_run
+/// use xcfx_node::{MiningMode, NodeConfig, RpcService};
+///
+/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+/// let mut config = NodeConfig::default();
+/// config.mining = MiningMode::Manual;
+/// let node = RpcService::start(config).await?;
+/// let info = node.info().await?;
+/// println!("Core chain ID: {}", info.chain_ids().chain_id);
+///
+/// let closed = node.close();
+/// drop(node);
+/// closed.await?;
+/// # Ok(())
+/// # }
+/// ```
+pub struct RpcService {
   node: NodeService,
   commands: mpsc::Sender<Command>,
   disconnects: mpsc::UnboundedSender<ConnectionId>,
@@ -57,7 +85,15 @@ pub(crate) struct RpcService {
 }
 
 impl RpcService {
-  pub(crate) async fn start(config: NodeConfig) -> Result<Self, NodeStartError> {
+  /// Starts a node with its own execution thread and IO runtime.
+  /// The caller does not need to keep a Tokio runtime running for the instance.
+  /// Dropping the startup future initiates cleanup of resources already created.
+  ///
+  /// # Errors
+  ///
+  /// Configuration, account, genesis, fork or service failures are returned after
+  /// startup cleanup completes; no partially initialized service is returned.
+  pub async fn start(config: NodeConfig) -> Result<Self, NodeStartError> {
     let (commands, receiver) = mpsc::channel(INGRESS_CAPACITY);
     let (disconnects, disconnect_receiver) = mpsc::unbounded_channel();
     let (mining_diagnostic, mining_latest) = watch::channel(None);
@@ -105,6 +141,15 @@ impl RpcService {
     .await
   }
 
+  /// Captures effective settings and chain positions in one worker operation.
+  ///
+  /// # Errors
+  ///
+  /// Returns the existing request error if the instance is closing or has failed.
+  pub async fn info(&self) -> Result<NodeInfo, RequestError> {
+    self.node.handle().call(|node| node.info()).await
+  }
+
   /// A latest-value diagnostic view, not a lossless event or logging stream.
   pub(crate) fn mining_diagnostic(&self) -> watch::Receiver<Option<Arc<MiningDiagnostic>>> {
     self.mining_diagnostic.clone()
@@ -114,7 +159,13 @@ impl RpcService {
     self.completion_diagnostic.clone()
   }
 
-  pub(crate) fn close(&self) -> impl Future<Output = Result<(), NodeError>> + '_ {
+  /// Stops admission immediately and returns an independently owned cleanup wait.
+  /// Dropping the wait does not stop cleanup; repeated calls share its result.
+  ///
+  /// # Errors
+  ///
+  /// Returns a retained instance failure or an error encountered during cleanup.
+  pub fn close(&self) -> impl Future<Output = Result<(), NodeError>> + Send + 'static + use<> {
     self.node.close()
   }
 }
