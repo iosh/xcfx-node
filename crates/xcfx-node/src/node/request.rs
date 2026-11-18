@@ -64,10 +64,13 @@ pub(crate) type NodeTask<T> = Box<dyn FnOnce(NodeCall<'_, '_>) -> T + Send>;
 /// every task has a result in input order; operation-specific errors remain in `T`.
 pub(crate) type BatchResult<T> = Result<Vec<Result<T, RequestError>>, RequestError>;
 
+/// Failure to admit or complete an operation on a node.
 #[derive(Clone, Debug, Error)]
-pub(crate) enum RequestError {
+pub enum RequestError {
+  /// Cancellation may leave changes from already completed operations in place.
   #[error("request was cancelled; completed changes are not rolled back")]
   Cancelled,
+  /// The instance is unavailable or failed while handling the request.
   #[error(transparent)]
   Node(#[from] NodeError),
 }

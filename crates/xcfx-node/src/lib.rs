@@ -25,6 +25,17 @@ mod transaction_request;
 mod transaction_selector;
 mod virtual_execution;
 
+pub use chain_spec::ChainIds;
+pub use config::{AccountConfig, ForkOptions, MiningMode, NodeConfig};
+pub use fork::{ForkCacheConfig, ForkEpoch};
+pub use node::{ForkInfo, NodeError, NodeInfo, RequestError};
+pub use rpc::{NodeStartError, RpcService};
+pub use rpc_client::HttpRpcConfig;
+pub use signing::{
+  AccountConfigError, AccountSource, DerivationPathPrefix, MnemonicAccountConfig, MnemonicPhrase,
+  SigningKeyConflict,
+};
+
 /// Identifies the Rust product code included in the current build.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BuildInfo {

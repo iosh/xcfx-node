@@ -13,6 +13,9 @@ repository.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
+cfx-addr.workspace = true
+cfx-types.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 napi = { version = "=3.12.1", default-features = false, features = [
     "napi9",
     "async",

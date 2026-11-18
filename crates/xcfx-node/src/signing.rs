@@ -3,7 +3,7 @@ mod message;
 
 pub(crate) use message::MessageSigningError;
 
-pub(crate) use accounts::{
+pub use accounts::{
   AccountConfigError, AccountSource, DerivationPathPrefix, MnemonicAccountConfig, MnemonicPhrase,
 };
 
@@ -14,9 +14,10 @@ use cfxkey::KeyPair;
 use primitives::{SignedTransaction, Transaction};
 use thiserror::Error;
 
+/// Distinct signing keys resolved to the same address in one space.
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 #[error("address {address:?} is already associated with a different signing key")]
-pub(crate) struct SigningKeyConflict {
+pub struct SigningKeyConflict {
   pub(crate) address: AddressWithSpace,
 }
 

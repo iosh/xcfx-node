@@ -1,3 +1,8 @@
+mod error;
+mod info;
+mod node;
+mod options;
+
 use napi_derive::napi;
 use xcfx_node::BuildInfo;
 

@@ -13,7 +13,7 @@ pub(crate) mod tests;
 
 pub(crate) use state_value::StateValue;
 
-pub(crate) use cache::ForkCacheConfig;
+pub use cache::ForkCacheConfig;
 pub(crate) use client::ForkClient;
 pub(crate) use history::HistoryBlockId;
 pub(crate) use rpc::ForkRpc;
@@ -45,9 +45,12 @@ pub(crate) struct NetworkIdentity {
   pub(crate) genesis_hash: H256,
 }
 
+/// Selects the remote epoch used to establish a fixed fork baseline.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ForkEpoch {
+pub enum ForkEpoch {
+  /// Resolve the source's latest executed epoch once at startup.
   LatestState,
+  /// Load the specified source epoch.
   Number(BlockHeight),
 }
 

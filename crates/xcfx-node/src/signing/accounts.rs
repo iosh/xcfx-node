@@ -1,4 +1,4 @@
-//! Parses account sources and derives keys before node startup acquires resources.
+//! Parses account sources and derives keys before node startup opens remote services.
 
 use std::{fmt, str::FromStr};
 
@@ -19,7 +19,7 @@ const DEFAULT_DERIVATION_PATH_PREFIX: &str = "m/44'/60'/0'/0";
 
 /// Account configuration errors never retain private keys or mnemonic text.
 #[derive(Debug, Error)]
-pub(crate) enum AccountConfigError {
+pub enum AccountConfigError {
   #[error("expected a valid English BIP-39 mnemonic")]
   InvalidMnemonic,
   #[error("private key at index {index} must be a valid 32-byte secp256k1 private key")]
@@ -43,7 +43,7 @@ pub(crate) enum AccountConfigError {
 }
 
 /// A validated English mnemonic. Formatting never reveals its contents.
-pub(crate) struct MnemonicPhrase(Mnemonic<English>);
+pub struct MnemonicPhrase(Mnemonic<English>);
 
 impl Default for MnemonicPhrase {
   fn default() -> Self {
@@ -86,7 +86,7 @@ impl MnemonicPhrase {
 
 /// An absolute parent path for a sequence of non-hardened account indices.
 #[derive(Clone, Debug)]
-pub(crate) struct DerivationPathPrefix(DerivationPath);
+pub struct DerivationPathPrefix(DerivationPath);
 
 impl Default for DerivationPathPrefix {
   fn default() -> Self {
@@ -141,11 +141,13 @@ impl FromStr for DerivationPathPrefix {
 }
 
 /// Parsed mnemonic settings. The account count is checked before deriving keys.
-pub(crate) struct MnemonicAccountConfig {
+pub struct MnemonicAccountConfig {
   /// `None` selects the public development phrase and preserves its implicit origin.
-  pub(crate) phrase: Option<MnemonicPhrase>,
-  pub(crate) count: u32,
-  pub(crate) derivation_path_prefix: DerivationPathPrefix,
+  pub phrase: Option<MnemonicPhrase>,
+  /// Number of non-hardened child accounts to derive; zero is allowed.
+  pub count: u32,
+  /// Parent path shared by the derived account indices.
+  pub derivation_path_prefix: DerivationPathPrefix,
 }
 
 impl Default for MnemonicAccountConfig {
@@ -199,8 +201,10 @@ impl MnemonicAccountConfig {
 }
 
 /// Mutually exclusive account sources; balances are configured separately.
-pub(crate) enum AccountSource {
+pub enum AccountSource {
+  /// Derive signing keys from a parsed mnemonic configuration.
   Mnemonic(MnemonicAccountConfig),
+  /// Use explicit keys in order, retaining the first occurrence of duplicates.
   PrivateKeys(Vec<KeyPair>),
 }
 
@@ -213,7 +217,11 @@ impl Default for AccountSource {
 impl AccountSource {
   /// Parses a private-key list without retaining its text in configuration or errors.
   /// Error indices are zero-based positions in the input list.
-  pub(crate) fn parse_private_keys<S: AsRef<str>>(
+  ///
+  /// # Errors
+  ///
+  /// Returns [`AccountConfigError::InvalidPrivateKey`] for the first invalid key.
+  pub fn parse_private_keys<S: AsRef<str>>(
     values: impl IntoIterator<Item = S>,
   ) -> Result<Self, AccountConfigError> {
     let keys = values
@@ -235,7 +243,7 @@ impl AccountSource {
     }
   }
 
-  /// Validates the count and builds signing keys before startup acquires resources.
+  /// Validates the count and builds signing keys before startup opens remote services.
   /// Consumes the source, retaining only the keys needed for Runtime signing.
   /// Repeated private keys keep their first configured position.
   pub(crate) fn build_signing_keys(self) -> Result<SigningKeys, AccountConfigError> {

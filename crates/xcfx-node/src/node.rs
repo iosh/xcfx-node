@@ -10,10 +10,12 @@ mod service;
 mod worker;
 
 pub(crate) use event::{NodeEvent, Observation, ObservationRequest};
-pub(crate) use info::{NodeInfo, NodeMetadata};
+pub(crate) use info::NodeMetadata;
+pub use info::{ForkInfo, NodeInfo};
 pub(crate) use lifecycle::NodeStatus;
 pub(crate) use mining::{MineRequest, MineTiming, MiningCause, MiningError, MiningOutcome};
-pub(crate) use request::{BatchResult, CallId, Cancellation, MessageId, NodeTask, RequestError};
+pub use request::RequestError;
+pub(crate) use request::{BatchResult, CallId, Cancellation, MessageId, NodeTask};
 pub(crate) use service::{NodeEvents, NodeHandle, NodeRequest, NodeService};
 pub(crate) use worker::{
   AccountAddress, AccountControlError, ChainControlError, CoreBlock, CoreBlockQueryError,
@@ -121,9 +123,10 @@ impl fmt::Debug for NodeStartError {
   }
 }
 
+/// Failure or unavailability of a node instance.
 /// Display and Debug omit task panic payloads; sources retain join failures.
 #[derive(Clone, Error)]
-pub(crate) enum NodeError {
+pub enum NodeError {
   #[error("node is closing or closed")]
   Closed,
   /// The worker detects termination at operation boundaries; `close` can attach a join failure.

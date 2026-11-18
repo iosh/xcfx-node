@@ -126,10 +126,14 @@ impl NodeService {
 
   /// Waits for the execution thread and IO runtime to be reclaimed.
   /// Calling this closes admission even if the returned future is never polled.
+  /// The returned future owns the lifecycle and can outlive the service owner.
   /// Cancelling the wait does not cancel cleanup; all waiters receive the same result.
-  pub(crate) fn close(&self) -> impl Future<Output = Result<(), NodeError>> + '_ {
+  pub(crate) fn close(
+    &self,
+  ) -> impl Future<Output = Result<(), NodeError>> + Send + 'static + use<> {
     self.stop();
-    self.handle.lifecycle.closed()
+    let lifecycle = Arc::clone(&self.handle.lifecycle);
+    async move { lifecycle.closed().await }
   }
 }
 
