@@ -119,12 +119,13 @@ impl RpcService {
     })
   }
 
-  /// HTTP uses notifications=false; WS and in-process connections use true.
-  pub(crate) async fn connect(
-    &self,
-    space: Space,
-    notifications: bool,
-  ) -> Result<Connection, RequestError> {
+  /// Opens an in-process connection to one Space. Responses and subscription
+  /// notifications share its single ordered output.
+  ///
+  /// # Errors
+  ///
+  /// Returns the existing request error if the instance is closing or has failed.
+  pub async fn connect(&self, space: Space) -> Result<Connection, RequestError> {
     self.node.handle().check_ready()?;
     let id = self
       .next_connection
@@ -133,7 +134,7 @@ impl RpcService {
     Connection::new(
       ConnectionId(id),
       space,
-      notifications,
+      true,
       self.node.handle(),
       self.commands.clone(),
       self.disconnects.clone(),
@@ -179,7 +180,7 @@ pub(super) enum Command {
   Request {
     request: RequestGuard,
     payload: Vec<u8>,
-    accepted: oneshot::Sender<HashMap<usize, Cancellation>>,
+    accepted: oneshot::Sender<()>,
   },
 }
 
@@ -386,12 +387,7 @@ impl Dispatcher {
     }
   }
 
-  fn request(
-    &mut self,
-    request: RequestGuard,
-    payload: Vec<u8>,
-    accepted: oneshot::Sender<HashMap<usize, Cancellation>>,
-  ) {
+  fn request(&mut self, request: RequestGuard, payload: Vec<u8>, accepted: oneshot::Sender<()>) {
     // Before parsing succeeds there is no established response identity.
     let parsed = catch_unwind(AssertUnwindSafe(|| Request::parse(&payload))).unwrap_or_else(|_| {
       self.node.fail_io_service(None);
@@ -400,7 +396,7 @@ impl Dispatcher {
     let parsed = match parsed {
       Ok(parsed) => parsed,
       Err(error) => {
-        let _ = accepted.send(HashMap::new());
+        let _ = accepted.send(());
         self.connections.complete(
           request,
           None,
@@ -417,7 +413,7 @@ impl Dispatcher {
     };
     if let Some(error) = rejection {
       dispatch.reject(&error);
-      let _ = accepted.send(HashMap::new());
+      let _ = accepted.send(());
       self
         .connections
         .complete(request, None, serialize_response(dispatch.into_response()));
@@ -432,7 +428,7 @@ impl Dispatcher {
       Vec::new()
     });
     if work.is_empty() {
-      let _ = accepted.send(HashMap::new());
+      let _ = accepted.send(());
       self
         .connections
         .complete(request, None, serialize_response(dispatch.into_response()));
@@ -444,7 +440,6 @@ impl Dispatcher {
     self.connections.begin(request.connection().id, message);
     let task = self.executions.spawn(execution.execute());
     self.execution_messages.insert(task.id(), message);
-    let accepted_calls = calls.clone();
     self.pending.insert(
       message,
       InFlightRequest {
@@ -454,7 +449,7 @@ impl Dispatcher {
         completions: 0,
       },
     );
-    let _ = accepted.send(accepted_calls);
+    let _ = accepted.send(());
   }
 
   fn executed(&mut self, result: Result<(TaskId, ExecutionResult), JoinError>) {

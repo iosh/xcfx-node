@@ -2,22 +2,31 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use cfx_types::Space;
 use futures_util::FutureExt;
-use napi::{Env, bindgen_prelude::PromiseRaw};
+use napi::{
+  Env, Status,
+  bindgen_prelude::{Function, PromiseRaw},
+};
 use napi_derive::napi;
 use xcfx_node::RpcService;
 
 use crate::{
+  callback::MessageCallback,
+  connection::NativeConnection,
   error::{NativeResult, close_failed, internal_panic, into_js_error, start_failed},
   info::NativeNodeInfo,
   options::NativeNodeOptions,
 };
 
-/// Owns the Rust service. Garbage collection initiates its existing nonblocking cleanup.
+/// Owns the Rust service and both in-process connections.
+/// Garbage collection initiates the service's existing nonblocking cleanup.
 #[napi]
 pub struct NativeNode {
   service: RpcService,
   info: NativeNodeInfo,
+  core: NativeConnection,
+  espace: NativeConnection,
 }
 
 #[napi]
@@ -28,19 +37,51 @@ impl NativeNode {
     self.info.clone()
   }
 
+  /// Queues one JSON-RPC message. Its response arrives through the Space's callback.
+  #[napi]
+  pub fn send(
+    &self,
+    env: &Env,
+    #[napi(ts_arg_type = "'core' | 'espace'")] space: String,
+    message: String,
+  ) -> napi::Result<()> {
+    catch_unwind(AssertUnwindSafe(|| {
+      self.connection(&space)?.send(message);
+      Ok(())
+    }))
+    .unwrap_or_else(|_| Err(into_js_error(env, internal_panic())))
+  }
+
+  /// Keeps Node.js running while this Space has pending requests.
+  /// Disabling keep-alive allows natural exit without closing the Rust service.
+  #[napi]
+  pub fn set_keep_alive(
+    &self,
+    env: &Env,
+    #[napi(ts_arg_type = "'core' | 'espace'")] space: String,
+    keep_alive: bool,
+  ) -> napi::Result<()> {
+    catch_unwind(AssertUnwindSafe(|| {
+      self.connection(&space)?.set_keep_alive(env, keep_alive)
+    }))
+    .unwrap_or_else(|_| Err(into_js_error(env, internal_panic())))
+  }
+
   /// Stops admission immediately and waits for cleanup. Repeated calls share its result.
   /// Rejects with CLOSE_FAILED if the service reports a retained or cleanup failure.
   #[napi]
   pub fn close<'env>(&self, env: &'env Env) -> napi::Result<PromiseRaw<'env, ()>> {
     catch_unwind(AssertUnwindSafe(|| {
-      let closed = self.service.close();
+      let cleanup = self.service.close();
+      let wait_for_cleanup = async move { cleanup.await.map_err(close_failed) };
+
       env.spawn_future_with_callback(
         async move {
-          let result = AssertUnwindSafe(async move { closed.await.map_err(close_failed) })
+          let cleanup_result = AssertUnwindSafe(wait_for_cleanup)
             .catch_unwind()
             .await
             .unwrap_or_else(|_| Err(internal_panic()));
-          Ok(result)
+          Ok(cleanup_result)
         },
         |env, result: NativeResult<()>| result.map_err(|error| into_js_error(env, error)),
       )
@@ -49,28 +90,42 @@ impl NativeNode {
   }
 }
 
-/// Creates a node from a plain configuration object without blocking the JS event loop.
-/// A failed startup releases its resources before rejecting the returned Promise.
-/// Unknown properties are ignored. Input conversion failures use INVALID_CONFIG;
-/// Rust startup or startup information failures use START_FAILED.
-/// JS type conversion can throw a napi error before the Promise is created.
-#[napi(strict)]
-pub fn create_node(
-  env: &Env,
-  options: Option<NativeNodeOptions>,
-) -> napi::Result<PromiseRaw<'_, NativeNode>> {
-  let startup = async move {
+impl NativeNode {
+  /// Prepares the complete instance before exposing it to JavaScript.
+  /// A failure after service startup waits for cleanup before returning.
+  async fn start(
+    options: Option<NativeNodeOptions>,
+    core_callback: MessageCallback,
+    espace_callback: MessageCallback,
+  ) -> NativeResult<Self> {
     let config = options.unwrap_or_default().into_config()?;
     let service = RpcService::start(config).await.map_err(start_failed)?;
-    let info: NativeResult<NativeNodeInfo> = AssertUnwindSafe(async {
-      let info = service.info().await.map_err(start_failed)?;
-      Ok(NativeNodeInfo::from(info))
-    })
-    .catch_unwind()
-    .await
-    .unwrap_or_else(|_| Err(internal_panic()));
-    match info {
-      Ok(info) => Ok(NativeNode { service, info }),
+
+    let prepare_connections = async {
+      let info = NativeNodeInfo::from(service.info().await.map_err(start_failed)?);
+      let core = service.connect(Space::Native).await.map_err(start_failed)?;
+      let espace = service
+        .connect(Space::Ethereum)
+        .await
+        .map_err(start_failed)?;
+      Ok((
+        info,
+        NativeConnection::open(core, core_callback),
+        NativeConnection::open(espace, espace_callback),
+      ))
+    };
+    let prepared: NativeResult<_> = AssertUnwindSafe(prepare_connections)
+      .catch_unwind()
+      .await
+      .unwrap_or_else(|_| Err(internal_panic()));
+
+    match prepared {
+      Ok((info, core, espace)) => Ok(Self {
+        service,
+        info,
+        core,
+        espace,
+      }),
       Err(mut error) => {
         if let Err(cleanup) = service.close().await {
           error
@@ -80,15 +135,53 @@ pub fn create_node(
         Err(error)
       }
     }
-  };
+  }
+
+  fn connection(&self, space: &str) -> napi::Result<&NativeConnection> {
+    match space {
+      "core" => Ok(&self.core),
+      "espace" => Ok(&self.espace),
+      _ => Err(napi::Error::new(
+        Status::InvalidArg,
+        "space must be 'core' or 'espace'",
+      )),
+    }
+  }
+}
+
+/// Creates a node from a plain configuration object without blocking the JS event loop.
+/// A failed startup releases its resources before rejecting the returned Promise.
+/// Unknown properties are ignored. Input conversion failures use INVALID_CONFIG;
+/// Rust startup or startup information failures use START_FAILED.
+/// JS type conversion can throw a napi error before the Promise is created.
+/// Each callback receives its Space's ordered output, then `null` once at its end.
+#[napi(strict)]
+pub fn create_node<'env>(
+  env: &'env Env,
+  options: Option<NativeNodeOptions>,
+  #[napi(ts_arg_type = "(message: string | null) => void")] on_core_message: Function<
+    '_,
+    Option<String>,
+    (),
+  >,
+  #[napi(ts_arg_type = "(message: string | null) => void")] on_espace_message: Function<
+    '_,
+    Option<String>,
+    (),
+  >,
+) -> napi::Result<PromiseRaw<'env, NativeNode>> {
   catch_unwind(AssertUnwindSafe(|| {
+    let core_callback = MessageCallback::new(on_core_message)?;
+    let espace_callback = MessageCallback::new(on_espace_message)?;
+    let startup = NativeNode::start(options, core_callback, espace_callback);
+
     env.spawn_future_with_callback(
       async move {
-        let result = AssertUnwindSafe(startup)
+        let startup_result = AssertUnwindSafe(startup)
           .catch_unwind()
           .await
           .unwrap_or_else(|_| Err(internal_panic()));
-        Ok(result)
+        Ok(startup_result)
       },
       |env, result: NativeResult<NativeNode>| result.map_err(|error| into_js_error(env, error)),
     )

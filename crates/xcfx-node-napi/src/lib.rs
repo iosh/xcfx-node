@@ -1,3 +1,5 @@
+mod callback;
+mod connection;
 mod error;
 mod info;
 mod node;

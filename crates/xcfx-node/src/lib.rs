@@ -29,7 +29,7 @@ pub use chain_spec::ChainIds;
 pub use config::{AccountConfig, ForkOptions, MiningMode, NodeConfig};
 pub use fork::{ForkCacheConfig, ForkEpoch};
 pub use node::{ForkInfo, NodeError, NodeInfo, RequestError};
-pub use rpc::{NodeStartError, RpcService};
+pub use rpc::{Connection, ConnectionHandle, NodeStartError, RpcService};
 pub use rpc_client::HttpRpcConfig;
 pub use signing::{
   AccountConfigError, AccountSource, DerivationPathPrefix, MnemonicAccountConfig, MnemonicPhrase,
