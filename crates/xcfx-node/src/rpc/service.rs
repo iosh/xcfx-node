@@ -77,11 +77,18 @@ pub struct NodeStartError(#[from] crate::node::NodeStartError);
 /// ```
 pub struct RpcService {
   node: NodeService,
-  commands: mpsc::Sender<Command>,
-  disconnects: mpsc::UnboundedSender<ConnectionId>,
-  next_connection: AtomicU64,
+  handle: RpcHandle,
   mining_diagnostic: watch::Receiver<Option<Arc<MiningDiagnostic>>>,
   completion_diagnostic: watch::Receiver<Option<Arc<CompletionDiagnostic>>>,
+}
+
+/// A connection factory without ownership of the node or its IO runtime.
+#[derive(Clone)]
+pub(crate) struct RpcHandle {
+  pub(crate) node: NodeHandle,
+  commands: mpsc::Sender<Command>,
+  disconnects: mpsc::UnboundedSender<ConnectionId>,
+  next_connection: Arc<AtomicU64>,
 }
 
 impl RpcService {
@@ -110,10 +117,13 @@ impl RpcService {
     })
     .await?;
     Ok(Self {
+      handle: RpcHandle {
+        node: node.handle(),
+        commands,
+        disconnects,
+        next_connection: Arc::new(AtomicU64::new(1)),
+      },
       node,
-      commands,
-      disconnects,
-      next_connection: AtomicU64::new(1),
       mining_diagnostic: mining_latest,
       completion_diagnostic: completion_latest,
     })
@@ -126,20 +136,11 @@ impl RpcService {
   ///
   /// Returns the existing request error if the instance is closing or has failed.
   pub async fn connect(&self, space: Space) -> Result<Connection, RequestError> {
-    self.node.handle().check_ready()?;
-    let id = self
-      .next_connection
-      .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-      .expect("connection ID space exhausted");
-    Connection::new(
-      ConnectionId(id),
-      space,
-      true,
-      self.node.handle(),
-      self.commands.clone(),
-      self.disconnects.clone(),
-    )
-    .await
+    self.handle.connect(space, true).await
+  }
+
+  pub(crate) fn handle(&self) -> RpcHandle {
+    self.handle.clone()
   }
 
   /// Captures effective settings and chain positions in one worker operation.
@@ -168,6 +169,38 @@ impl RpcService {
   /// Returns a retained instance failure or an error encountered during cleanup.
   pub fn close(&self) -> impl Future<Output = Result<(), NodeError>> + Send + 'static + use<> {
     self.node.close()
+  }
+}
+
+impl RpcHandle {
+  pub(crate) async fn connect(
+    &self,
+    space: Space,
+    notifications: bool,
+  ) -> Result<Connection, RequestError> {
+    self.node.check_ready()?;
+    let id = self
+      .next_connection
+      .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+      .expect("connection ID space exhausted");
+    Connection::new(
+      ConnectionId(id),
+      space,
+      notifications,
+      self.node.clone(),
+      self.commands.clone(),
+      self.disconnects.clone(),
+    )
+    .await
+  }
+
+  pub(crate) async fn request(
+    &self,
+    space: Space,
+    payload: Vec<u8>,
+  ) -> Result<Option<String>, RequestError> {
+    let connection = self.connect(space, false).await?;
+    connection.request(payload).await
   }
 }
 

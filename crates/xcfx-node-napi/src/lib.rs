@@ -2,6 +2,8 @@ mod callback;
 mod connection;
 mod error;
 mod info;
+mod listen_options;
+mod listener;
 mod node;
 mod options;
 

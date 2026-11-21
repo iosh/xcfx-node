@@ -14,8 +14,10 @@ use xcfx_node::RpcService;
 use crate::{
   callback::MessageCallback,
   connection::NativeConnection,
-  error::{NativeResult, close_failed, internal_panic, into_js_error, start_failed},
+  error::{NativeResult, close_failed, internal_panic, into_js_error, listen_failed, start_failed},
   info::NativeNodeInfo,
+  listen_options::NativeListenOptions,
+  listener::NativeListener,
   options::NativeNodeOptions,
 };
 
@@ -35,6 +37,38 @@ impl NativeNode {
   #[napi]
   pub fn info(&self) -> NativeNodeInfo {
     self.info.clone()
+  }
+
+  /// Starts HTTP/WS listeners on the node's own IO runtime.
+  #[napi]
+  pub fn listen<'env>(
+    &self,
+    env: &'env Env,
+    options: Option<NativeListenOptions>,
+  ) -> napi::Result<PromiseRaw<'env, NativeListener>> {
+    catch_unwind(AssertUnwindSafe(|| {
+      let options = options.unwrap_or_default();
+      let config = options
+        .into_config()
+        .map_err(|error| into_js_error(env, error))?;
+      let startup = self.service.listen(config);
+
+      env.spawn_future_with_callback(
+        async move {
+          let outcome = AssertUnwindSafe(startup).catch_unwind().await;
+          let result = match outcome {
+            Ok(result) => result.map(NativeListener::from).map_err(listen_failed),
+            Err(_) => Err(internal_panic()),
+          };
+
+          Ok(result)
+        },
+        |env, result: NativeResult<NativeListener>| {
+          result.map_err(|error| into_js_error(env, error))
+        },
+      )
+    }))
+    .unwrap_or_else(|_| Err(into_js_error(env, internal_panic())))
   }
 
   /// Queues one JSON-RPC message. Its response arrives through the Space's callback.

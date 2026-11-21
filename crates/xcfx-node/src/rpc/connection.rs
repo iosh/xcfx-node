@@ -52,6 +52,12 @@ pub(super) struct RequestGuard {
   connection: ConnectionHandle,
   id: u64,
   cancellation: Cancellation,
+  response: ResponseTarget,
+}
+
+enum ResponseTarget {
+  Connection,
+  Once(oneshot::Sender<Option<String>>),
 }
 
 impl RequestGuard {
@@ -132,6 +138,19 @@ impl Connection {
     self.output.recv().await
   }
 
+  /// Owns a single message through completion, including response-free notifications.
+  /// Dropping this future drops the connection and cancels unfinished work.
+  pub(super) async fn request(self, payload: Vec<u8>) -> Result<Option<String>, RequestError> {
+    let (reply, response) = oneshot::channel();
+
+    self
+      .handle
+      .send_to(payload, ResponseTarget::Once(reply))
+      .await?;
+
+    response.await.map_err(|_| self.handle.service_error())
+  }
+
   pub(crate) fn close(&self) {
     self.handle.close();
   }
@@ -154,8 +173,13 @@ impl ConnectionHandle {
   /// Fails when the connection or node is unavailable. Its output then ends;
   /// requests that already executed may retain their responses and changes.
   pub async fn send(&self, payload: Vec<u8>) -> Result<(), RequestError> {
+    self.send_to(payload, ResponseTarget::Connection).await
+  }
+
+  async fn send_to(&self, payload: Vec<u8>, response: ResponseTarget) -> Result<(), RequestError> {
     let admission = self.reserve().await?;
     let cancellation = Cancellation::default();
+
     let id = {
       let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
       if self.is_closed() {
@@ -168,15 +192,18 @@ impl ConnectionHandle {
       state.requests.insert(id, cancellation.clone());
       id
     };
+
     // The registration lock is released before publishing or dropping its guard.
     // A racing disconnect cancels this signal even if it reaches IO first.
     let request = RequestGuard {
       connection: self.clone(),
       id,
       cancellation: cancellation.clone(),
+      response,
     };
     let mut pending = PendingSend(Some(cancellation.clone()));
     let (accepted, acceptance) = oneshot::channel();
+
     self.node.admit(
       admission,
       Command::Request {
@@ -186,8 +213,10 @@ impl ConnectionHandle {
       },
       Some(&cancellation),
     )?;
+
     acceptance.await.map_err(|_| self.service_error())?;
     pending.0 = None;
+
     Ok(())
   }
 
@@ -491,17 +520,26 @@ impl Connections {
   /// Enqueues the response before releasing its notification gate.
   pub(super) fn complete(
     &mut self,
-    request: RequestGuard,
+    mut request: RequestGuard,
     message: Option<MessageId>,
     response: Option<String>,
   ) {
     let connection = request.connection.id;
-    if let Some(text) = response
-      && let Some(output) = self.outputs.get(&connection)
-      && !output.sender.queue.push(Outbound::Response { text })
-    {
-      self.remove(connection);
-    }
+    let target = std::mem::replace(&mut request.response, ResponseTarget::Connection);
+
+    let direct_response = match target {
+      ResponseTarget::Connection => {
+        if let Some(text) = response
+          && let Some(output) = self.outputs.get(&connection)
+          && !output.sender.queue.push(Outbound::Response { text })
+        {
+          self.remove(connection);
+        }
+        None
+      }
+      ResponseTarget::Once(reply) => Some((reply, response)),
+    };
+
     if let Some(message) = message
       && let Some(output) = self.outputs.get_mut(&connection)
       && let Some(notifications) = output.notifications.as_mut()
@@ -517,6 +555,10 @@ impl Connections {
         );
       }
     }
+    if let Some((reply, response)) = direct_response {
+      let _ = reply.send(response);
+    }
+
     // RequestGuard is released after the response and all newly eligible notifications.
   }
 

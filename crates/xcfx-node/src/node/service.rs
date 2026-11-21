@@ -4,6 +4,7 @@ use std::{
   future::Future,
   mem,
   panic::{AssertUnwindSafe, catch_unwind},
+  pin::Pin,
   sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -14,7 +15,7 @@ use std::{
 use tokio::{
   runtime::{Builder, Runtime},
   sync::{mpsc, oneshot, watch},
-  task::{JoinError, JoinHandle},
+  task::{JoinError, JoinHandle, JoinSet},
 };
 
 use crate::config::{MiningMode, NodeConfig};
@@ -33,6 +34,8 @@ const COMMAND_QUEUE_CAPACITY: usize = 64;
 /// The instance-internal fact stream. Its consumer must drain it promptly;
 /// bounded per-subscription buffering belongs downstream.
 pub(crate) type NodeEvents = mpsc::UnboundedReceiver<NodeEvent>;
+
+type IoTask = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
 /// The unique instance owner. Dropping it starts the same cleanup as `close`.
 /// Cloned handles and background tasks do not keep this owner alive.
@@ -60,12 +63,14 @@ impl NodeService {
     let lifecycle = Arc::new(Lifecycle::new());
     let (requests, receiver) = mpsc::channel(COMMAND_QUEUE_CAPACITY);
     let (events, event_receiver) = mpsc::unbounded_channel();
+    let (io_tasks, task_receiver) = mpsc::unbounded_channel();
     let (ready, started) = oneshot::channel();
     let service = Self {
       handle: NodeHandle {
         requests: requests.clone(),
         lifecycle: Arc::clone(&lifecycle),
         next_message: Arc::new(AtomicU64::new(1)),
+        io_tasks,
       },
     };
 
@@ -79,6 +84,7 @@ impl NodeService {
           requests,
           receiver,
           events,
+          task_receiver,
           ready,
           io_lifecycle,
           move || io_service(io_handle, event_receiver),
@@ -149,6 +155,7 @@ pub(crate) struct NodeHandle {
   requests: mpsc::Sender<Work>,
   lifecycle: Arc<Lifecycle>,
   next_message: Arc<AtomicU64>,
+  io_tasks: mpsc::UnboundedSender<IoTask>,
 }
 
 impl NodeHandle {
@@ -226,6 +233,15 @@ impl NodeHandle {
   pub(crate) fn fail_io_service(&self, source: Option<Arc<JoinError>>) {
     self.lifecycle.fail(NodeError::IoServiceStopped(source));
   }
+
+  /// Runs an instance task on its IO runtime and includes it in cleanup.
+  /// The task must react to `stopped()` and must not retain a service owner.
+  pub(crate) fn spawn_io(
+    &self,
+    task: impl Future<Output = ()> + Send + 'static,
+  ) -> Result<(), NodeError> {
+    self.lifecycle.admit_io(&self.io_tasks, Box::pin(task))
+  }
 }
 
 /// Owns one batch's admission and execution. Dropping an unfinished request
@@ -300,6 +316,8 @@ struct IoProgress {
   finished: Option<oneshot::Receiver<()>>,
   timer: Option<JoinHandle<()>>,
   service: Option<JoinHandle<()>>,
+  task_receiver: Option<mpsc::UnboundedReceiver<IoTask>>,
+  tasks: JoinSet<()>,
 }
 
 impl IoProgress {
@@ -337,25 +355,60 @@ impl IoProgress {
     while self.finished.is_some() {
       tokio::select! {
         biased;
-        result = async { self.started.as_mut().expect("enabled startup receiver").await }, if self.started.is_some() => {
+
+        result = async {
+          self.started.as_mut().expect("enabled startup receiver").await
+        }, if self.started.is_some() => {
           self.started = None;
-          let result = result.unwrap_or_else(|_| Err(NodeStartError::Service(lifecycle.unavailable())));
+          let result = result.unwrap_or_else(|_| {
+            Err(NodeStartError::Service(lifecycle.unavailable()))
+          });
           self.report_start(result, lifecycle);
         }
-        result = async { self.timer.as_mut().expect("enabled timer handle").await }, if self.timer.is_some() => {
+
+        result = async {
+          self.timer.as_mut().expect("enabled timer handle").await
+        }, if self.timer.is_some() => {
           self.timer = None;
           Self::timer_finished(lifecycle, result);
         }
-        result = async { self.service.as_mut().expect("enabled IO service handle").await }, if self.service.is_some() => {
+
+        result = async {
+          self.service.as_mut().expect("enabled IO service handle").await
+        }, if self.service.is_some() => {
           self.service = None;
           Self::service_finished(lifecycle, result);
         }
-        _ = async { self.finished.as_mut().expect("a running worker has a completion receiver").await } => {
+
+        _ = async {
+          self.finished.as_mut().expect("a running worker has a completion receiver").await
+        } => {
           self.finished = None;
           lifecycle.stop();
         }
+
+        task = async {
+          self.task_receiver.as_mut().expect("enabled IO task receiver").recv().await
+        }, if self.task_receiver.is_some() => {
+          match task {
+            Some(task) => {
+              self.tasks.spawn(task);
+            }
+            None => self.task_receiver = None,
+          }
+        }
+
+        result = self.tasks.join_next(), if !self.tasks.is_empty() => {
+          let result = result.expect("an instance IO task completes");
+          if let Err(error) = result {
+            lifecycle.fail(NodeError::IoServiceStopped(Some(Arc::new(error))));
+          }
+        }
       }
     }
+
+    // No task can be admitted after stop. Drop queued tasks and their startup guards.
+    self.task_receiver = None;
 
     if let Some(started) = self.started.as_mut() {
       let result = started
@@ -374,6 +427,11 @@ impl IoProgress {
       self.service = None;
       Self::service_finished(lifecycle, result);
     }
+    while let Some(result) = self.tasks.join_next().await {
+      if let Err(error) = result {
+        lifecycle.fail(NodeError::IoServiceStopped(Some(Arc::new(error))));
+      }
+    }
   }
 }
 
@@ -382,6 +440,7 @@ fn run_io<F, Fut>(
   requests: mpsc::Sender<Work>,
   receiver: mpsc::Receiver<Work>,
   events: mpsc::UnboundedSender<NodeEvent>,
+  task_receiver: mpsc::UnboundedReceiver<IoTask>,
   ready: oneshot::Sender<Result<(), NodeStartError>>,
   lifecycle: Arc<Lifecycle>,
   io_service: F,
@@ -399,6 +458,8 @@ fn run_io<F, Fut>(
     finished: None,
     timer: None,
     service: None,
+    task_receiver: Some(task_receiver),
+    tasks: JoinSet::new(),
   };
   let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), NodeStartError> {
     runtime = Some(
@@ -469,7 +530,8 @@ fn run_io<F, Fut>(
     && (progress.finished.is_some()
       || progress.started.is_some()
       || progress.timer.is_some()
-      || progress.service.is_some())
+      || progress.service.is_some()
+      || !progress.tasks.is_empty())
     && catch_unwind(AssertUnwindSafe(|| {
       runtime.block_on(progress.supervise(&lifecycle))
     }))
