@@ -12,7 +12,7 @@ mod protocol;
 mod service;
 mod subscription;
 
-pub(crate) use connection::{Connection, ConnectionHandle, RequestHandle};
+pub use connection::{Connection, ConnectionHandle};
 pub use service::{NodeStartError, RpcService};
 
 fn client_version() -> String {

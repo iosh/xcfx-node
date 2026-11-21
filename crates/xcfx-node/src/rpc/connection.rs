@@ -23,13 +23,15 @@ const SUBSCRIPTION_NOTIFICATION_LIMIT: usize = 1024;
 pub(super) struct ConnectionId(pub(super) u64);
 
 /// One owner of a transport-independent connection and its ordered output.
-pub(crate) struct Connection {
+/// Dropping it closes the connection and discards unread output.
+pub struct Connection {
   handle: ConnectionHandle,
   output: Arc<OutboundQueue>,
 }
 
+/// A cloneable sender for one connection. It does not keep the node running.
 #[derive(Clone)]
-pub(crate) struct ConnectionHandle {
+pub struct ConnectionHandle {
   pub(super) id: ConnectionId,
   pub(super) space: Space,
   node: NodeHandle,
@@ -42,23 +44,6 @@ pub(crate) struct ConnectionHandle {
 struct ConnectionState {
   next_request: u64,
   requests: HashMap<u64, Cancellation>,
-}
-
-pub(crate) struct RequestHandle {
-  cancellation: Cancellation,
-  calls: HashMap<usize, Cancellation>,
-}
-
-impl RequestHandle {
-  pub(crate) fn cancel(&self) {
-    self.cancellation.cancel();
-  }
-
-  pub(crate) fn cancel_call(&self, index: usize) {
-    if let Some(call) = self.calls.get(&index) {
-      call.cancel();
-    }
-  }
 }
 
 /// Owns registration and cancellation through response completion, including
@@ -86,7 +71,7 @@ impl Drop for RequestGuard {
   }
 }
 
-// Cancelling send before it hands back a handle still cancels an admitted message.
+// Dropping send before admission is confirmed cancels its registered message.
 struct PendingSend(Option<Cancellation>);
 
 impl Drop for PendingSend {
@@ -134,13 +119,16 @@ impl Connection {
     Ok(Self { handle, output })
   }
 
-  pub(crate) fn handle(&self) -> ConnectionHandle {
+  /// Returns a sender for this connection.
+  pub fn handle(&self) -> ConnectionHandle {
     self.handle.clone()
   }
 
   /// A transport must await its own output readiness before receiving, so
   /// subscription messages remain reclaimable while the transport is blocked.
-  pub(crate) async fn recv(&mut self) -> Option<String> {
+  /// Responses and subscription notifications share this ordered output.
+  /// Returns `None` after shutdown and all retained responses have been read.
+  pub async fn recv(&mut self) -> Option<String> {
     self.output.recv().await
   }
 
@@ -157,10 +145,15 @@ impl Drop for Connection {
 }
 
 impl ConnectionHandle {
-  /// Waits for ingress queue capacity and protocol preparation, not execution or a response.
-  /// Dropping this future cancels the message. Dropping the returned handle does
-  /// not cancel it; notifications also have an explicitly cancellable lifetime.
-  pub(crate) async fn send(&self, payload: Vec<u8>) -> Result<RequestHandle, RequestError> {
+  /// Submits one JSON-RPC message, waiting for ingress capacity and protocol
+  /// preparation. Execution results arrive through [`Connection::recv`].
+  /// Dropping this future cancels its registered message.
+  ///
+  /// # Errors
+  ///
+  /// Fails when the connection or node is unavailable. Its output then ends;
+  /// requests that already executed may retain their responses and changes.
+  pub async fn send(&self, payload: Vec<u8>) -> Result<(), RequestError> {
     let admission = self.reserve().await?;
     let cancellation = Cancellation::default();
     let id = {
@@ -193,12 +186,9 @@ impl ConnectionHandle {
       },
       Some(&cancellation),
     )?;
-    let calls = acceptance.await.map_err(|_| self.service_error())?;
+    acceptance.await.map_err(|_| self.service_error())?;
     pending.0 = None;
-    Ok(RequestHandle {
-      cancellation,
-      calls,
-    })
+    Ok(())
   }
 
   async fn reserve(&self) -> Result<mpsc::Permit<'_, Command>, RequestError> {

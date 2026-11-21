@@ -16,13 +16,13 @@ crate-type = ["cdylib"]
 cfx-addr.workspace = true
 cfx-types.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-napi = { version = "=3.12.1", default-features = false, features = [
+napi = { version = "=3.16.2", default-features = false, features = [
     "napi9",
     "async",
     "dyn-symbols",
 ] }
-napi-derive = "=3.6.3"
+napi-derive = "=3.7.1"
 xcfx-node = { path = "../xcfx-node" }
 
 [build-dependencies]
-napi-build = "=2.4.1"
+napi-build = "=2.6.0"

@@ -10,8 +10,9 @@
     "noUnusedParameters": true,
     "forceConsistentCasingInFileNames": true,
     "noEmitOnError": true,
-    "declaration": true
+    "declaration": true,
+    "rootDir": "src",
+    "outDir": "dist"
   },
-  "include": ["*.ts"],
-  "exclude": ["node_modules", "__test__", "target", "vitest.config.ts"]
+  "include": ["src"]
 }
