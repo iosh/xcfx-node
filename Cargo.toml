@@ -21,6 +21,12 @@ alloy-rpc-types-eth = { version = "2.4.1", default-features = false }
 alloy-transport = { version = "2.4.1", default-features = false }
 coins-bip32 = { version = "0.12", default-features = false }
 coins-bip39 = { version = "0.12", default-features = false, features = ["english"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
+hyper = { version = "1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio", "service"] }
+tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
+tower-http = { version = "0.6", default-features = false, features = ["cors"] }
 cfx-addr = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
 cfxkey = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
 cfx-executor = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }

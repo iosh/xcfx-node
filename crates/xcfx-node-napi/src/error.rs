@@ -16,6 +16,18 @@ pub(crate) fn close_failed(reason: impl ToString) -> Error<&'static str> {
   Error::new("CLOSE_FAILED", reason)
 }
 
+pub(crate) fn listen_failed(error: xcfx_node::ListenError) -> Error<&'static str> {
+  match error {
+    xcfx_node::ListenError::Cors(_) => invalid_config("cors", "invalid HTTP header value"),
+    xcfx_node::ListenError::Panicked => internal_panic(),
+    error => Error::new("LISTEN_FAILED", error),
+  }
+}
+
+pub(crate) fn listener_failed(error: xcfx_node::ListenError) -> Error<&'static str> {
+  Error::new("LISTENER_FAILED", error)
+}
+
 pub(crate) fn internal_panic() -> Error<&'static str> {
   Error::new(
     "INTERNAL_ERROR",

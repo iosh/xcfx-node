@@ -4,6 +4,7 @@ import {
   type NativeNodeInfo,
   type NativeNodeOptions,
 } from "../binding.js";
+import { Listener, type ListenOptions } from "./listener.js";
 import { Connection, Provider } from "./provider.js";
 
 export type NodeConfig = NativeNodeOptions;
@@ -23,6 +24,18 @@ export class Node {
   /** Effective settings and chain positions captured at startup. */
   get info(): NodeInfo {
     return this.#native.info();
+  }
+
+  /** Starts the selected HTTP/WS endpoints; binding errors carry a string code. */
+  async listen(options?: ListenOptions): Promise<Listener> {
+    const native = await this.#native.listen(options);
+
+    try {
+      return new Listener(this.#native, native);
+    } catch (error) {
+      await native.close().catch(() => {});
+      throw error;
+    }
   }
 
   /** Stops admission and waits for native cleanup. Repeated calls share the result. */

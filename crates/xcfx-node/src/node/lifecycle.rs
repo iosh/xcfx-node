@@ -139,6 +139,21 @@ impl Lifecycle {
     Ok(())
   }
 
+  /// Publishes an instance IO task under the same boundary as stop.
+  pub(super) fn admit_io<T>(
+    &self,
+    sender: &mpsc::UnboundedSender<T>,
+    task: T,
+  ) -> Result<(), NodeError> {
+    let state = self.state();
+    if let Some(error) = Self::rejection(&state) {
+      return Err(error);
+    }
+    sender
+      .send(task)
+      .map_err(|_| NodeError::IoServiceStopped(None))
+  }
+
   /// Returning success is the start boundary of one indivisible Runtime operation.
   pub(super) fn begin(&self, cancellations: &[&Cancellation]) -> Result<(), RequestError> {
     let state = self.state();
