@@ -56,6 +56,9 @@ imbl = "7.0.1"
 tokio = { version = "1.53.1", features = ["rt", "net", "sync", "time", "macros"] }
 thiserror = "2"
 log = "0.4"
+anstyle = { version = "1.0", default-features = false }
+anstream = "1.0"
+tracing-appender = "0.2.5"
 rlp = "0.6"
 keccak-hash = "0.12"
 typemap = { package = "typemap-ors", version = "1.0" }

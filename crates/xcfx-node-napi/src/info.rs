@@ -1,8 +1,9 @@
 //! JavaScript startup information without retained chain views or credentials.
 
 use cfx_addr::{EncodingOptions, Network, cfx_addr_encode};
+use cfx_types::U256;
 use napi_derive::napi;
-use xcfx_node::{MiningMode, NodeInfo};
+use xcfx_node::{ForkOptions, MiningMode, NodeInfo};
 
 use crate::options::NativeMiningMode;
 
@@ -17,6 +18,8 @@ pub struct NativeNodeInfo {
   pub network_id: String,
   pub core_accounts: Vec<String>,
   pub espace_accounts: Vec<String>,
+  /// Decimal Drip assigned to each startup account in each Space.
+  pub initial_account_balance: String,
   pub mining: NativeMiningMode,
   pub fork: Option<NativeForkInfo>,
 }
@@ -25,6 +28,9 @@ pub struct NativeNodeInfo {
 #[napi(object, object_from_js = false)]
 #[derive(Clone)]
 pub struct NativeForkInfo {
+  /// Endpoint origins omit user information, paths, query strings, and fragments.
+  pub core_origin: String,
+  pub espace_origin: String,
   pub chain_id: u32,
   pub espace_chain_id: u32,
   pub network_id: String,
@@ -34,8 +40,26 @@ pub struct NativeForkInfo {
   pub core_block_number: String,
 }
 
-impl From<NodeInfo> for NativeNodeInfo {
-  fn from(info: NodeInfo) -> Self {
+pub(crate) struct ForkOrigins {
+  core: String,
+  espace: String,
+}
+
+impl From<&ForkOptions> for ForkOrigins {
+  fn from(fork: &ForkOptions) -> Self {
+    Self {
+      core: fork.core_url.origin().ascii_serialization(),
+      espace: fork.espace_url.origin().ascii_serialization(),
+    }
+  }
+}
+
+impl NativeNodeInfo {
+  pub(crate) fn new(
+    info: NodeInfo,
+    initial_account_balance: U256,
+    fork_origins: Option<ForkOrigins>,
+  ) -> Self {
     let ids = info.chain_ids();
     let network = match ids.network_id {
       1 => Network::Test,
@@ -61,6 +85,7 @@ impl From<NodeInfo> for NativeNodeInfo {
         .iter()
         .map(|address| format!("{address:#x}"))
         .collect(),
+      initial_account_balance: initial_account_balance.to_string(),
       mining: match info.mining_mode() {
         MiningMode::Auto => NativeMiningMode::Auto {},
         MiningMode::Manual => NativeMiningMode::Manual {},
@@ -71,7 +96,10 @@ impl From<NodeInfo> for NativeNodeInfo {
       },
       fork: info.fork().map(|fork| {
         let ids = fork.chain_ids();
+        let origins = fork_origins.expect("fork startup information must have source endpoints");
         NativeForkInfo {
+          core_origin: origins.core,
+          espace_origin: origins.espace,
           chain_id: ids.chain_id,
           espace_chain_id: ids.espace_chain_id,
           network_id: ids.network_id.to_string(),

@@ -4,6 +4,7 @@ import {
   type NativeNodeInfo,
   type NativeNodeOptions,
 } from "../binding.js";
+import { DEFAULT_ACCOUNTS } from "./accounts.js";
 import { Listener, type ListenOptions } from "./listener.js";
 import { Connection, Provider } from "./provider.js";
 
@@ -44,10 +45,15 @@ export class Node {
   }
 }
 
-/** Starts a node; startup errors carry a string code. */
+/** Starts a node with public development accounts unless an account source is supplied. */
 export async function createNode(config?: NodeConfig): Promise<Node> {
   const core = new Connection("core");
   const espace = new Connection("espace");
-  const native = await createNativeNode(config, core.receive, espace.receive);
+  const native = await createNativeNode(
+    config,
+    core.receive,
+    espace.receive,
+    DEFAULT_ACCOUNTS.privateKeys.slice(),
+  );
   return new Node(native, core, espace);
 }

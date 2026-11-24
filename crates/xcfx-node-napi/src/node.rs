@@ -15,7 +15,7 @@ use crate::{
   callback::MessageCallback,
   connection::NativeConnection,
   error::{NativeResult, close_failed, internal_panic, into_js_error, listen_failed, start_failed},
-  info::NativeNodeInfo,
+  info::{ForkOrigins, NativeNodeInfo},
   listen_options::NativeListenOptions,
   listener::NativeListener,
   options::NativeNodeOptions,
@@ -131,12 +131,21 @@ impl NativeNode {
     options: Option<NativeNodeOptions>,
     core_callback: MessageCallback,
     espace_callback: MessageCallback,
+    default_private_keys: Option<Vec<String>>,
   ) -> NativeResult<Self> {
-    let config = options.unwrap_or_default().into_config()?;
+    let config = options
+      .unwrap_or_default()
+      .into_config(default_private_keys)?;
+    let initial_account_balance = config.accounts.balance;
+    let fork_origins = config.fork.as_ref().map(ForkOrigins::from);
     let service = RpcService::start(config).await.map_err(start_failed)?;
 
     let prepare_connections = async {
-      let info = NativeNodeInfo::from(service.info().await.map_err(start_failed)?);
+      let info = NativeNodeInfo::new(
+        service.info().await.map_err(start_failed)?,
+        initial_account_balance,
+        fork_origins,
+      );
       let core = service.connect(Space::Native).await.map_err(start_failed)?;
       let espace = service
         .connect(Space::Ethereum)
@@ -189,6 +198,7 @@ impl NativeNode {
 /// Rust startup or startup information failures use START_FAILED.
 /// JS type conversion can throw a napi error before the Promise is created.
 /// Each callback receives its Space's ordered output, then `null` once at its end.
+/// Optional default keys apply only when no account source or derivation settings are supplied.
 #[napi(strict)]
 pub fn create_node<'env>(
   env: &'env Env,
@@ -203,11 +213,17 @@ pub fn create_node<'env>(
     Option<String>,
     (),
   >,
+  default_private_keys: Option<Vec<String>>,
 ) -> napi::Result<PromiseRaw<'env, NativeNode>> {
   catch_unwind(AssertUnwindSafe(|| {
     let core_callback = MessageCallback::new(on_core_message)?;
     let espace_callback = MessageCallback::new(on_espace_message)?;
-    let startup = NativeNode::start(options, core_callback, espace_callback);
+    let startup = NativeNode::start(
+      options,
+      core_callback,
+      espace_callback,
+      default_private_keys,
+    );
 
     env.spawn_future_with_callback(
       async move {

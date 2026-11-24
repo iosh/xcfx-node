@@ -352,6 +352,20 @@ impl EpochView {
     }
   }
 
+  /// Pins each local block to this epoch's execution view, including skipped blocks.
+  /// A Fork Base has no local blocks. This does not establish RPC visibility.
+  pub(crate) fn blocks(self: &Arc<Self>) -> impl Iterator<Item = MinedBlockView> + '_ {
+    self.artifacts().into_iter().flat_map(move |artifacts| {
+      (0..artifacts.ordered_blocks.len())
+        .map(BlockIndex::Ordered)
+        .chain((0..artifacts.skipped_blocks.len()).map(BlockIndex::Skipped))
+        .map(move |block_index| MinedBlockView {
+          epoch_view: Arc::clone(self),
+          block_index,
+        })
+    })
+  }
+
   /// Pins the local eSpace projection. A Fork Base has no local block artifacts.
   /// Availability here does not establish visibility for a standard RPC method.
   pub(crate) fn espace_block(self: &Arc<Self>) -> Option<EspaceBlockView> {

@@ -27,6 +27,7 @@ use super::{
     Connection, ConnectionHandle, ConnectionId, Connections, OutboundSender, RequestGuard,
   },
   dispatch::MessageDispatch,
+  logging::{LogSettings, Logger},
   operation::{CompletionContext, PendingResponse, ResponseConversion, RpcResult},
   protocol::{Id, Request, Response, RpcError, RpcResponse},
 };
@@ -101,6 +102,10 @@ impl RpcService {
   /// Configuration, account, genesis, fork or service failures are returned after
   /// startup cleanup completes; no partially initialized service is returned.
   pub async fn start(config: NodeConfig) -> Result<Self, NodeStartError> {
+    let logging = config.logging.then(|| LogSettings {
+      color: config.log_color,
+      label: config.log_label.clone(),
+    });
     let (commands, receiver) = mpsc::channel(INGRESS_CAPACITY);
     let (disconnects, disconnect_receiver) = mpsc::unbounded_channel();
     let (mining_diagnostic, mining_latest) = watch::channel(None);
@@ -113,6 +118,7 @@ impl RpcService {
         disconnect_receiver,
         mining_diagnostic,
         completion_diagnostic,
+        logging,
       )
     })
     .await?;
@@ -239,6 +245,7 @@ impl CompletionTask {
 }
 
 struct Dispatcher {
+  logger: Option<Logger>,
   node: NodeHandle,
   connections: Connections,
   pending: HashMap<MessageId, InFlightRequest>,
@@ -257,9 +264,18 @@ async fn run(
   mut disconnects: mpsc::UnboundedReceiver<ConnectionId>,
   mining_diagnostic: watch::Sender<Option<Arc<MiningDiagnostic>>>,
   completion_diagnostic: watch::Sender<Option<Arc<CompletionDiagnostic>>>,
+  logging: Option<LogSettings>,
 ) {
   let (changes, _) = watch::channel(());
+  let logger = match facts.recv().await {
+    Some(NodeEvent::Ready { network }) => {
+      logging.and_then(|settings| Logger::new(settings, network))
+    }
+    None => None,
+    Some(_) => unreachable!("startup metadata precedes all Runtime facts"),
+  };
   let mut dispatcher = Dispatcher {
+    logger,
     node: node.clone(),
     connections: Connections::default(),
     pending: HashMap::new(),
@@ -350,7 +366,11 @@ impl Dispatcher {
     event: NodeEvent,
     diagnostic: &watch::Sender<Option<Arc<MiningDiagnostic>>>,
   ) {
+    if let Some(logger) = &self.logger {
+      logger.event(&event);
+    }
     match event {
+      NodeEvent::Ready { .. } => {}
       NodeEvent::BlockAccepted { call, block } => {
         self.connections.block_accepted(&block, call.message);
       }
@@ -430,15 +450,18 @@ impl Dispatcher {
       Ok(parsed) => parsed,
       Err(error) => {
         let _ = accepted.send(());
-        self.connections.complete(
-          request,
-          None,
-          serialize_response(Some(Response::Single(error))),
-        );
+        if let Some(logger) = &self.logger
+          && let Some(failure) = error.error()
+        {
+          logger.rpc_error(request.connection().space, None, failure);
+        }
+        let response = Some(Response::Single(error));
+        self.complete_response(request, None, response);
         return;
       }
     };
-    let mut dispatch = MessageDispatch::new(parsed);
+    let mut dispatch =
+      MessageDispatch::new(parsed, request.connection().space, self.logger.clone());
     let rejection = if request.cancellation().is_cancelled() {
       Some(RequestError::Cancelled)
     } else {
@@ -447,24 +470,19 @@ impl Dispatcher {
     if let Some(error) = rejection {
       dispatch.reject(&error);
       let _ = accepted.send(());
-      self
-        .connections
-        .complete(request, None, serialize_response(dispatch.into_response()));
+      let response = dispatch.into_response();
+      self.complete_response(request, None, response);
       return;
     }
-    let work = catch_unwind(AssertUnwindSafe(|| {
-      dispatch.prepare(request.connection().space)
-    }))
-    .unwrap_or_else(|_| {
+    let work = catch_unwind(AssertUnwindSafe(|| dispatch.prepare())).unwrap_or_else(|_| {
       self.node.fail_io_service(None);
       // No work was admitted. Completed protocol results and every ID survive.
       Vec::new()
     });
     if work.is_empty() {
       let _ = accepted.send(());
-      self
-        .connections
-        .complete(request, None, serialize_response(dispatch.into_response()));
+      let response = dispatch.into_response();
+      self.complete_response(request, None, response);
       return;
     }
     let execution = self.node.request(work, request.cancellation().clone());
@@ -624,11 +642,18 @@ impl Dispatcher {
       .remove(&message)
       .expect("a finished request owns its response");
     assert_eq!(active.completions, 0, "all response tasks have completed");
-    self.connections.complete(
-      active.request,
-      Some(message),
-      serialize_response(active.dispatch.into_response()),
-    );
+    let response = active.dispatch.into_response();
+    self.complete_response(active.request, Some(message), response);
+  }
+
+  fn complete_response(
+    &mut self,
+    request: RequestGuard,
+    message: Option<MessageId>,
+    response: Option<Response>,
+  ) {
+    let text = serialize_response(response);
+    self.connections.complete(request, message, text);
   }
 }
 

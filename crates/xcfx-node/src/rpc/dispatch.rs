@@ -15,6 +15,7 @@ use super::{
   core::CoreRequest,
   dev::{DevRequest, EspaceDevRequest},
   espace::EspaceRequest,
+  logging::Logger,
   operation::{
     ConnectionTask, Operation, PendingResponse, ResponseCompletion, ResponseConversion, RpcResult,
   },
@@ -23,24 +24,29 @@ use super::{
 
 // Every input position has a slot, including notifications. Identity stays
 // outside state transitions so preparation or conversion panics cannot lose it.
+// The method label follows the same slot, including notification failures.
 struct CallSlot {
   id: Option<Id>,
+  method: Option<String>,
   state: CallState,
 }
 
 enum CallState {
-  Unprepared {
-    method: String,
-    params: Option<Box<RawValue>>,
-  },
+  Unprepared { params: Option<Box<RawValue>> },
   Pending,
+  Converting,
   Waiting,
   Ready(Result<Value, RpcError>),
   NotificationComplete,
 }
 
 impl CallSlot {
-  fn complete(&mut self, result: Result<Value, RpcError>) {
+  fn complete(&mut self, result: RpcResult, space: Space, logger: Option<&Logger>) {
+    if let Some(logger) = logger
+      && let Err(error) = &result
+    {
+      logger.rpc_error(space, self.method.as_deref(), error);
+    }
     // Notifications still complete and validate their outcomes, but retain no
     // response body while other calls in the message are being processed.
     self.state = if self.id.is_some() {
@@ -61,6 +67,8 @@ impl CallSlot {
 /// Retains call identities and results throughout dispatch of one JSON-RPC message.
 pub(super) struct MessageDispatch {
   batch: bool,
+  space: Space,
+  logger: Option<Logger>,
   calls: Vec<CallSlot>,
   observations: HashMap<usize, Observation>,
 }
@@ -71,40 +79,59 @@ struct Observation {
 }
 
 impl MessageDispatch {
-  pub(super) fn new(request: Request) -> Self {
+  pub(super) fn new(request: Request, space: Space, logger: Option<Logger>) -> Self {
     let (batch, calls) = match request {
       Request::Single(call) => (false, vec![call]),
       Request::Batch(calls) => (true, calls),
     };
-    Self {
-      batch,
-      observations: HashMap::new(),
-      calls: calls
-        .into_iter()
-        .map(|call| match call {
-          Call::Invalid { id } => CallSlot {
+    let calls = calls
+      .into_iter()
+      .map(|call| match call {
+        Call::Invalid { id } => {
+          let error = RpcError::invalid_request();
+          if let Some(logger) = &logger {
+            logger.rpc_error(space, None, &error);
+          }
+          CallSlot {
             id: Some(id),
-            state: CallState::Ready(Err(RpcError::invalid_request())),
-          },
-          Call::Method(call) => CallSlot {
+            method: None,
+            state: CallState::Ready(Err(error)),
+          }
+        }
+        Call::Method(call) => {
+          if let Some(logger) = &logger {
+            logger.rpc_request(space, &call.method);
+          }
+          CallSlot {
             id: call.id,
+            method: Some(call.method),
             state: CallState::Unprepared {
-              method: call.method,
               params: call.params,
             },
-          },
-        })
-        .collect(),
+          }
+        }
+      })
+      .collect();
+    Self {
+      batch,
+      space,
+      logger,
+      calls,
+      observations: HashMap::new(),
     }
   }
 
-  pub(super) fn prepare(&mut self, space: Space) -> Vec<(usize, NodeTask<ResponseConversion>)> {
+  pub(super) fn prepare(&mut self) -> Vec<(usize, NodeTask<ResponseConversion>)> {
     let mut tasks = Vec::new();
     for (index, call) in self.calls.iter_mut().enumerate() {
-      let CallState::Unprepared { method, params } = &mut call.state else {
+      let CallState::Unprepared { params } = &mut call.state else {
         continue;
       };
-      match prepare_method(space, method, params.as_deref()) {
+      let method = call
+        .method
+        .as_deref()
+        .expect("an unprepared method call retains its method label");
+      match prepare_method(self.space, method, params.as_deref()) {
         Ok(Operation::OnNode(task)) => {
           tasks.push((index, task));
           call.state = CallState::Pending;
@@ -121,8 +148,12 @@ impl MessageDispatch {
           tasks.push((index, task));
           call.state = CallState::Pending;
         }
-        Ok(Operation::Immediate(result)) => call.complete(result),
-        Err(error) => call.complete(Err(error)),
+        Ok(Operation::Immediate(result)) => call.complete(result, self.space, self.logger.as_ref()),
+        Err(error) => call.complete(Err(error), self.space, self.logger.as_ref()),
+      }
+      // After preparation the label serves only diagnostics, not execution.
+      if self.logger.is_none() {
+        call.method = None;
       }
     }
     tasks
@@ -146,8 +177,9 @@ impl MessageDispatch {
         "all RPC calls were prepared before submitting the message"
       );
       // Preparation and execution both preserve the order of pending slots.
-      // Install the fallback before consuming that slot's one-shot conversion.
-      call.complete(Err(RpcError::internal()));
+      // A panic while consuming the converter leaves an unfinished slot, rather
+      // than a placeholder error that could be logged as a completed outcome.
+      call.state = CallState::Converting;
       let result = results
         .next()
         .expect("every pending RPC call has a task result");
@@ -156,17 +188,26 @@ impl MessageDispatch {
         Err(error) => {
           // A skipped observation has no marker in the fact stream.
           self.observations.remove(&index);
-          call.complete(Err(RpcError::from(&error)));
+          call.complete(
+            Err(RpcError::from(&error)),
+            self.space,
+            self.logger.as_ref(),
+          );
           continue;
         }
       };
       match catch_unwind(AssertUnwindSafe(conversion)) {
-        Ok(ResponseCompletion::Ready(result)) => call.complete(result),
+        Ok(ResponseCompletion::Ready(result)) => {
+          call.complete(result, self.space, self.logger.as_ref())
+        }
         Ok(ResponseCompletion::Pending(response)) => {
           call.state = CallState::Waiting;
           pending.push((index, response));
         }
-        Err(_) => on_panic(index),
+        Err(_) => {
+          call.complete(Err(RpcError::internal()), self.space, self.logger.as_ref());
+          on_panic(index);
+        }
       }
     }
     assert!(
@@ -182,7 +223,7 @@ impl MessageDispatch {
       matches!(&call.state, CallState::Waiting),
       "a completion task owns one waiting RPC slot"
     );
-    call.complete(result);
+    call.complete(result, self.space, self.logger.as_ref());
   }
 
   /// Called in fact-stream order, independently of when the batch reply arrives.
@@ -214,21 +255,32 @@ impl MessageDispatch {
   }
 
   pub(super) fn into_response(self) -> Option<Response> {
-    let mut responses: Vec<_> = self
-      .calls
+    let Self {
+      batch,
+      space,
+      logger,
+      calls,
+      ..
+    } = self;
+    let mut responses: Vec<_> = calls
       .into_iter()
-      .filter_map(|call| {
+      .filter_map(|mut call| {
+        // Preparation may have panicked before a slot could complete. Report
+        // its fallback only now, after preserving any already completed slots.
+        if !call.is_complete() {
+          call.complete(Err(RpcError::internal()), space, logger.as_ref());
+        }
         let id = call.id?;
         let result = match call.state {
           CallState::Ready(result) => result,
-          _ => Err(RpcError::internal()),
+          _ => unreachable!("a completed call with an ID retains its response"),
         };
         Some(RpcResponse::new(id, result))
       })
       .collect();
     if responses.is_empty() {
       None
-    } else if self.batch {
+    } else if batch {
       Some(Response::Batch(responses))
     } else {
       Some(Response::Single(
@@ -241,7 +293,7 @@ impl MessageDispatch {
     self.observations.clear();
     for call in &mut self.calls {
       if !call.is_complete() {
-        call.complete(Err(RpcError::from(error)));
+        call.complete(Err(RpcError::from(error)), self.space, self.logger.as_ref());
       }
     }
   }

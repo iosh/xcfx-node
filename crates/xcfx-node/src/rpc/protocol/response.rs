@@ -50,6 +50,13 @@ impl RpcResponse {
       },
     }
   }
+
+  pub(in crate::rpc) fn error(&self) -> Option<&RpcError> {
+    match &self.result {
+      ResponseResult::Error(error) => Some(error),
+      ResponseResult::Success(_) => None,
+    }
+  }
 }
 
 impl RpcError {

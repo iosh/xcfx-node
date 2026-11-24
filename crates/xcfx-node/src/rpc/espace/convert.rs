@@ -1,10 +1,7 @@
 //! Converts captured eSpace results without consulting the current Runtime.
 
 use cfx_rpc_eth_types::{Bytes, Header, Log, LogData, Receipt, Transaction as RpcTransaction};
-use cfx_types::{
-  AddressSpaceUtil, CreateContractAddressType, H256, Space, U64, U256,
-  cal_contract_address_with_space,
-};
+use cfx_types::{H256, Space, U64, U256};
 use primitives::{
   Action, Transaction, TransactionStatus, TransactionWithSignature,
   transaction::eth_transaction::eip155_signature,
@@ -20,7 +17,7 @@ use crate::{
   rpc::{operation::RpcResult, protocol::RpcError},
   rpc_client::EthereumBlock,
   runtime::{RuntimeSimulationError, RuntimeTransactionError, StateQueryError},
-  runtime_transaction::RuntimeTransaction,
+  runtime_transaction::{RuntimeTransaction, created_contract_address},
   signing::MessageSigningError,
   virtual_execution::{AccessListResult, TransactionEstimate},
 };
@@ -336,20 +333,7 @@ fn created_address(
   transaction: EspaceTransactionRef<'_>,
   status: TransactionStatus,
 ) -> Option<cfx_types::Address> {
-  if status != TransactionStatus::Success || transaction.transaction().action() != Action::Create {
-    return None;
-  }
-  let unsigned = transaction.transaction();
-  Some(
-    cal_contract_address_with_space(
-      CreateContractAddressType::FromSenderNonce,
-      &transaction.sender().with_evm_space(),
-      unsigned.nonce(),
-      unsigned.data(),
-    )
-    .0
-    .address,
-  )
+  created_contract_address(transaction.transaction(), transaction.sender(), status)
 }
 
 fn local_receipt(view: &EspaceTransactionView) -> Receipt {
