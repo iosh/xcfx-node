@@ -112,6 +112,9 @@ pub(super) fn run(
       filters: Filters::new(filter_idle_timeout),
     };
     if worker.lifecycle.mark_ready() {
+      let _ = worker.events.send(NodeEvent::Ready {
+        network: network(worker.node.runtime().network_id()),
+      });
       worker.scheduler.publish_schedule();
       let _ = started.send(Ok(()));
       worker.run();

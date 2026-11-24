@@ -6,6 +6,7 @@ mod dev;
 mod dispatch;
 mod error;
 mod espace;
+mod logging;
 mod logs;
 mod operation;
 mod protocol;

@@ -7,17 +7,14 @@ use cfx_rpc_cfx_types::{
   Block, BlockTransactions, Header, Log, Receipt, RpcAddress, Transaction,
   access_list::from_primitive_access_list, receipt::StorageChange,
 };
-use cfx_types::{
-  Address, CreateContractAddressType, H256, Space, U256, address_util::AddressUtil,
-  cal_contract_address,
-};
+use cfx_types::{Address, H256, Space, U256};
 use primitives::{Action, BlockHeader, TransactionStatus};
 
 use crate::{
   block_producer::RuntimeBlock,
   chain::{MinedBlockView, MinedTransactionView, TransactionReceiptView},
   node::{CoreBlock, CoreDebugTransactions, CoreEpochReceipts, CoreReceipt, CoreTransaction},
-  runtime_transaction::RuntimeTransaction,
+  runtime_transaction::{RuntimeTransaction, created_contract_address},
 };
 
 pub(in crate::rpc) fn address(value: Address, network: Network) -> RpcAddress {
@@ -220,23 +217,8 @@ fn created_address(
   status: TransactionStatus,
   network: Network,
 ) -> Option<RpcAddress> {
-  if status != TransactionStatus::Success || transaction.transaction().action() != Action::Create {
-    return None;
-  }
-  let kind = match transaction.space() {
-    Space::Native => CreateContractAddressType::FromSenderNonceAndCodeHash,
-    Space::Ethereum => CreateContractAddressType::FromSenderNonce,
-  };
-  let (mut created, _) = cal_contract_address(
-    kind,
-    &transaction.sender(),
-    transaction.nonce(),
-    transaction.transaction().data(),
-  );
-  if transaction.space() == Space::Native {
-    created.set_contract_type_bits();
-  }
-  Some(address(created, network))
+  created_contract_address(transaction.transaction(), transaction.sender(), status)
+    .map(|created| address(created, network))
 }
 
 fn apply_position(

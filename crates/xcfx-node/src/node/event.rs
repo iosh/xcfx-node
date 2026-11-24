@@ -34,6 +34,8 @@ pub(crate) enum Observation {
 /// One stream orders connection observation changes against committed facts.
 /// The consumer must drain it independently of response and notification output.
 pub(crate) enum NodeEvent {
+  /// The first fact after successful initialization, before any Runtime operation.
+  Ready { network: Network },
   /// A newly registered detached block; it has no selected execution position yet.
   BlockAccepted {
     call: CallId,

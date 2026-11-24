@@ -142,7 +142,7 @@ impl FromStr for DerivationPathPrefix {
 
 /// Parsed mnemonic settings. The account count is checked before deriving keys.
 pub struct MnemonicAccountConfig {
-  /// `None` selects the public development phrase and preserves its implicit origin.
+  /// `None` uses the public development phrase for explicitly requested derivation.
   pub phrase: Option<MnemonicPhrase>,
   /// Number of non-hardened child accounts to derive; zero is allowed.
   pub count: u32,
@@ -201,6 +201,7 @@ impl MnemonicAccountConfig {
 }
 
 /// Mutually exclusive account sources; balances are configured separately.
+/// The default contains no keys; mnemonic derivation must be requested explicitly.
 pub enum AccountSource {
   /// Derive signing keys from a parsed mnemonic configuration.
   Mnemonic(MnemonicAccountConfig),
@@ -210,7 +211,7 @@ pub enum AccountSource {
 
 impl Default for AccountSource {
   fn default() -> Self {
-    Self::Mnemonic(MnemonicAccountConfig::default())
+    Self::PrivateKeys(Vec::new())
   }
 }
 
@@ -233,14 +234,6 @@ impl AccountSource {
       })
       .collect::<Result<Vec<_>, _>>()?;
     Ok(Self::PrivateKeys(keys))
-  }
-
-  /// Records explicit user input even when it equals the public development phrase.
-  pub(crate) fn has_explicit_key_material(&self) -> bool {
-    match self {
-      Self::Mnemonic(accounts) => accounts.phrase.is_some(),
-      Self::PrivateKeys(keys) => !keys.is_empty(),
-    }
   }
 
   /// Validates the count and builds signing keys before startup opens remote services.

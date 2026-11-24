@@ -5,6 +5,9 @@
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "bin": {
+    "xcfx-node": "dist/cli.js"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -44,8 +47,8 @@
   "scripts": {
     "artifacts": "napi artifacts",
     "build:ts": "tsc",
-    "build": "napi build --package xcfx-node-napi --output-dir . --dts binding.d.ts --js binding.js --platform --esm --release",
-    "build:debug": "napi build --package xcfx-node-napi --output-dir . --dts binding.d.ts --js binding.js --platform --esm",
+    "build": "napi build --package xcfx-node-napi --output-dir . --dts binding.d.ts --js binding.js --platform --esm --no-const-enum --release",
+    "build:debug": "napi build --package xcfx-node-napi --output-dir . --dts binding.d.ts --js binding.js --platform --esm --no-const-enum",
     "format:toml": "taplo format",
     "format:rs": "cargo fmt",
     "test": "pnpm run build:ts && vitest run",
@@ -60,8 +63,12 @@
     "@changesets/cli": "2.31.1",
     "@napi-rs/cli": "3.10.12",
     "@types/node": "22.20.1",
+    "@types/yargs": "17.0.35",
     "typescript": "7.0.2",
     "vitest": "4.1.10"
+  },
+  "dependencies": {
+    "yargs": "18.2.0"
   },
   "optionalDependencies": {
     "@xcfx/node-darwin-arm64": "workspace:*",

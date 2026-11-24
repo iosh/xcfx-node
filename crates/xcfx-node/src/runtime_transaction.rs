@@ -1,12 +1,39 @@
 use std::sync::Arc;
 
-use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, H256, Space, U256};
+use cfx_types::{
+  Address, AddressSpaceUtil, AddressWithSpace, CreateContractAddressType, H256, Space, U256,
+  address_util::AddressUtil, cal_contract_address,
+};
 use keccak_hash::keccak;
-use primitives::{SignedTransaction, Transaction, TransactionWithSignature};
+use primitives::{
+  Action, SignedTransaction, Transaction, TransactionStatus, TransactionWithSignature,
+};
 use rlp::{Encodable, RlpStream};
 
 // Identifies the versioned Runtime encoding for impersonated transactions.
 const IMPERSONATED_TRANSACTION_TAG: &[u8] = b"xcfx-node/impersonated/v1";
+
+/// Root creation address for a successful transaction, using its Space's rules.
+pub(crate) fn created_contract_address(
+  transaction: &Transaction,
+  sender: Address,
+  status: TransactionStatus,
+) -> Option<Address> {
+  if status != TransactionStatus::Success || transaction.action() != Action::Create {
+    return None;
+  }
+
+  let kind = match transaction.space() {
+    Space::Native => CreateContractAddressType::FromSenderNonceAndCodeHash,
+    Space::Ethereum => CreateContractAddressType::FromSenderNonce,
+  };
+  let (mut created, _) =
+    cal_contract_address(kind, &sender, transaction.nonce(), transaction.data());
+  if transaction.space() == Space::Native {
+    created.set_contract_type_bits();
+  }
+  Some(created)
+}
 
 fn encode_impersonated_transaction(transaction: &Transaction, sender: Address) -> Vec<u8> {
   let payload = TransactionWithSignature::new_unsigned(transaction.clone());

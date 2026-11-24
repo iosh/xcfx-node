@@ -24,6 +24,18 @@ pub enum MiningMode {
   Interval(Duration),
 }
 
+/// Color policy for this instance's stderr runtime logs.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum LogColor {
+  /// Uses color on an interactive terminal, unless CI, NO_COLOR or TERM=dumb disables it.
+  #[default]
+  Auto,
+  /// Enables color even in CI, redirected output or NO_COLOR environments.
+  Always,
+  /// Disables all color and text effects.
+  Never,
+}
+
 /// Signing sources and the initial balance assigned to each address in each Space.
 /// Secret-bearing configuration deliberately has no `Debug` or serialization impl.
 pub struct AccountConfig {
@@ -119,7 +131,12 @@ pub struct NodeConfig {
   pub max_state_controls: usize,
   /// Idle time before a polling filter may be reclaimed.
   pub filter_idle_timeout: Duration,
-  pub(crate) logging: bool,
+  /// Enables this instance's runtime logs on stderr. Disabled by default.
+  pub logging: bool,
+  /// Color policy resolved when runtime logging starts. Defaults to automatic detection.
+  pub log_color: LogColor,
+  /// Optional runtime log label. None or an empty label omits the prefix.
+  pub log_label: Option<String>,
 }
 
 impl Default for NodeConfig {
@@ -137,6 +154,8 @@ impl Default for NodeConfig {
       max_state_controls: 4_096,
       filter_idle_timeout: Duration::from_secs(300),
       logging: false,
+      log_color: LogColor::default(),
+      log_label: None,
     }
   }
 }

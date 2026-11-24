@@ -5,7 +5,7 @@ use std::{num::NonZeroU64, time::Duration};
 use cfx_types::U256;
 use napi_derive::napi;
 use xcfx_node::{
-  AccountConfig, AccountSource, DerivationPathPrefix, ForkEpoch, ForkOptions, MiningMode,
+  AccountConfig, AccountSource, DerivationPathPrefix, ForkEpoch, ForkOptions, LogColor, MiningMode,
   MnemonicAccountConfig, MnemonicPhrase, NodeConfig,
 };
 
@@ -30,10 +30,25 @@ pub struct NativeNodeOptions {
   pub max_transactions: Option<i64>,
   pub max_state_controls: Option<i64>,
   pub filter_idle_timeout_ms: Option<i64>,
+  /// Enables this instance's runtime logs on stderr.
+  pub logging: Option<bool>,
+  /// Runtime log color policy; defaults to auto when omitted.
+  pub log_color: Option<NativeLogColor>,
+  /// Runtime log label. No prefix when omitted or empty.
+  pub log_label: Option<String>,
+}
+
+/// Runtime log colors and text effects, resolved independently for each instance.
+#[napi(string_enum = "lowercase")]
+pub enum NativeLogColor {
+  Auto,
+  Always,
+  Never,
 }
 
 /// Private keys are mutually exclusive with mnemonic derivation settings.
 #[napi(object, object_to_js = false)]
+#[derive(Default)]
 pub struct NativeAccountOptions {
   pub private_keys: Option<Vec<String>>,
   pub mnemonic: Option<String>,
@@ -81,7 +96,10 @@ pub struct NativeForkCacheOptions {
 }
 
 impl NativeNodeOptions {
-  pub(crate) fn into_config(self) -> NativeResult<NodeConfig> {
+  pub(crate) fn into_config(
+    self,
+    default_private_keys: Option<Vec<String>>,
+  ) -> NativeResult<NodeConfig> {
     let mut config = NodeConfig::default();
     if let Some(value) = self.chain_id {
       config.chain_id = Some(value);
@@ -92,9 +110,7 @@ impl NativeNodeOptions {
     if let Some(value) = self.network_id {
       config.network_id = Some(value as u64);
     }
-    if let Some(accounts) = self.accounts {
-      config.accounts = account_config(accounts)?;
-    }
+    config.accounts = account_config(self.accounts.unwrap_or_default(), default_private_keys)?;
     if let Some(mining) = self.mining {
       config.mining = match mining {
         NativeMiningMode::Auto {} => MiningMode::Auto,
@@ -122,11 +138,25 @@ impl NativeNodeOptions {
     if let Some(value) = self.filter_idle_timeout_ms {
       config.filter_idle_timeout = Duration::from_millis(value as u64);
     }
+    if let Some(value) = self.logging {
+      config.logging = value;
+    }
+    if let Some(color) = self.log_color {
+      config.log_color = match color {
+        NativeLogColor::Auto => LogColor::Auto,
+        NativeLogColor::Always => LogColor::Always,
+        NativeLogColor::Never => LogColor::Never,
+      };
+    }
+    config.log_label = self.log_label;
     Ok(config)
   }
 }
 
-fn account_config(options: NativeAccountOptions) -> NativeResult<AccountConfig> {
+fn account_config(
+  options: NativeAccountOptions,
+  default_private_keys: Option<Vec<String>>,
+) -> NativeResult<AccountConfig> {
   let mut config = AccountConfig::default();
   config.source = match (
     options.private_keys,
@@ -134,9 +164,11 @@ fn account_config(options: NativeAccountOptions) -> NativeResult<AccountConfig> 
     options.count,
     options.derivation_path,
   ) {
-    (None, None, None, None) => config.source,
-    (Some(keys), None, None, None) => AccountSource::parse_private_keys(keys)
-      .map_err(|error| invalid_config("accounts.privateKeys", &error.to_string()))?,
+    (keys, None, None, None) => match keys.or(default_private_keys) {
+      Some(keys) => AccountSource::parse_private_keys(keys)
+        .map_err(|error| invalid_config("accounts.privateKeys", &error.to_string()))?,
+      None => config.source,
+    },
     (None, mnemonic, count, path) => {
       let mut accounts = MnemonicAccountConfig::default();
       if let Some(value) = mnemonic {
