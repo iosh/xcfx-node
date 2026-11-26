@@ -158,9 +158,7 @@ struct RuntimeState {
 impl RuntimeState {
   fn retain_state_history(&mut self, limit: Option<NonZeroUsize>, depths: ConfirmationDepths) {
     let Some(limit) = limit else { return };
-    let latest_state = self.history.latest_state_height();
     let recent_depth = (limit.get() - 1) as u64;
-    let recent_from = latest_state.saturating_sub(recent_depth);
     // Start from latest_state after the deepest permitted rollback. Retain
     // its recent window and every following state that will become confirmed
     // as the chain advances; evicted versions cannot be reconstructed.
@@ -179,7 +177,7 @@ impl RuntimeState {
     ];
     self
       .history
-      .retain_states_from(recent_from.min(recovery_from).max(initial), &pinned);
+      .retain_states_from(recovery_from.max(initial), &pinned);
   }
 }
 

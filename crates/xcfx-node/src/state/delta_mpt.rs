@@ -59,25 +59,6 @@ impl DeltaMptEntries {
     self.entries.insert(key, DeltaMptValue::Tombstone);
   }
 
-  pub(crate) fn get(&self, key: &[u8]) -> MptValue<&[u8]> {
-    match self.entries.get(key) {
-      None => MptValue::None,
-      Some(DeltaMptValue::Tombstone) => MptValue::TombStone,
-      Some(DeltaMptValue::Present(value)) => MptValue::Some(value.as_ref()),
-    }
-  }
-
-  pub(crate) fn iter(&self) -> impl Iterator<Item = (&[u8], MptValue<&[u8]>)> {
-    self.entries.iter().map(|(key, value)| {
-      let value = match value {
-        DeltaMptValue::Tombstone => MptValue::TombStone,
-        DeltaMptValue::Present(value) => MptValue::Some(value.as_ref()),
-      };
-
-      (key.as_slice(), value)
-    })
-  }
-
   fn encoded_entries(&self) -> impl Iterator<Item = MptEntry<'_>> {
     self.entries.iter().map(|(key, value)| MptEntry {
       key: key.as_slice(),
@@ -289,42 +270,6 @@ impl CurrentDeltaCandidate {
 #[cfg(test)]
 mod tests {
   use super::*;
-
-  #[test]
-  fn entries_preserve_three_state_read_semantics() {
-    let key = vec![0x10, 0x20];
-    let mut entries = DeltaMptEntries::default();
-
-    assert_eq!(entries.get(&key), MptValue::None);
-
-    entries.set_value(key.clone(), vec![0xaa].into_boxed_slice());
-    assert_eq!(entries.get(&key), MptValue::Some(&[0xaa][..]));
-
-    entries.set_tombstone(key.clone());
-    assert_eq!(entries.get(&key), MptValue::TombStone);
-
-    entries.set_value(key.clone(), vec![0xbb].into_boxed_slice());
-    assert_eq!(entries.get(&key), MptValue::Some(&[0xbb][..]));
-  }
-
-  #[test]
-  fn iteration_is_key_ordered_and_contains_only_latest_values() {
-    let mut entries = DeltaMptEntries::default();
-
-    entries.set_value(vec![0x20], vec![0x02].into_boxed_slice());
-    entries.set_tombstone(vec![0x01]);
-    entries.set_value(vec![0x10], vec![0x01].into_boxed_slice());
-    entries.set_value(vec![0x20], vec![0x03].into_boxed_slice());
-
-    assert_eq!(
-      entries.iter().collect::<Vec<_>>(),
-      vec![
-        (&[0x01][..], MptValue::TombStone),
-        (&[0x10][..], MptValue::Some(&[0x01][..])),
-        (&[0x20][..], MptValue::Some(&[0x03][..])),
-      ]
-    );
-  }
 
   #[test]
   fn candidate_materialization_preserves_parent_and_sibling_isolation() {
