@@ -14,7 +14,7 @@ use cfx_types::{AddressSpaceUtil, AddressWithSpace, H256, Space, U256};
 use cfx_vm_types::Env;
 
 use crate::{
-  chain::EpochView,
+  chain::EpochExecutionView,
   execution::genesis_hash_storage_entries,
   runtime_transaction::fake_sign_for_execution,
   state::{balance::mint_balance, state_version::StateVersion},
@@ -121,7 +121,7 @@ impl SimulationInput<'_, '_> {
 impl<'a> Simulation<'a> {
   pub(crate) fn new(
     machine: &'a Machine,
-    view: &EpochView,
+    view: &EpochExecutionView,
     request: SimulationRequest,
     overrides: VirtualExecutionOverrides,
   ) -> Result<Self, VirtualExecutionError> {
@@ -137,7 +137,7 @@ impl<'a> Simulation<'a> {
   /// Uses the sender, nonce, type and fees already chosen by node preparation.
   pub(crate) fn for_estimation(
     machine: &'a Machine,
-    view: &EpochView,
+    view: &EpochExecutionView,
     version: &Arc<StateVersion>,
     template: &TransactionTemplate<'_>,
   ) -> Result<Self, VirtualExecutionError> {
@@ -152,7 +152,7 @@ impl<'a> Simulation<'a> {
 
   fn prepare(
     machine: &'a Machine,
-    view: &EpochView,
+    view: &EpochExecutionView,
     version: &Arc<StateVersion>,
     input: SimulationInput<'_, '_>,
     overrides: VirtualExecutionOverrides,
@@ -160,7 +160,8 @@ impl<'a> Simulation<'a> {
     let request = input.request();
     let sender = input.sender();
     let options = input.options();
-    let parent = view.execution_parent();
+    let record = view.record();
+    let parent = record.execution_parent();
     let epoch_height = parent
       .height
       .checked_add(1)
@@ -251,7 +252,7 @@ impl<'a> Simulation<'a> {
     }
     let mut env = Env {
       chain_id: params.chain_id_map(epoch_height),
-      number: view.next_epoch_start_block_number(),
+      number: record.next_epoch_start_block_number(),
       author: parent.author,
       timestamp: parent.timestamp,
       difficulty: U256::zero(),

@@ -10,7 +10,9 @@ use std::{
 use cfx_mpt::TrieProof;
 use primitives::{MerkleHash, MptValue};
 
-use crate::mpt::{Mpt, MptEntry};
+use crate::mpt::Mpt;
+#[cfg(test)]
+use crate::mpt::MptEntry;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum DeltaMptValue {
@@ -28,6 +30,7 @@ impl DeltaMptValue {
     }
   }
 
+  #[cfg(test)]
   fn as_encoded_bytes(&self) -> &[u8] {
     match self {
       Self::Tombstone => &[],
@@ -41,10 +44,12 @@ impl DeltaMptValue {
 /// Missing keys are not stored. Every stored key maps to either a tombstone or
 /// a present value, and iteration follows physical key order.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[cfg(test)]
 pub(crate) struct DeltaMptEntries {
   entries: BTreeMap<Vec<u8>, DeltaMptValue>,
 }
 
+#[cfg(test)]
 impl DeltaMptEntries {
   pub(crate) fn set_value(&mut self, key: Vec<u8>, value: Box<[u8]>) {
     self.entries.insert(key, DeltaMptValue::from_bytes(value));
@@ -89,44 +94,33 @@ enum CurrentDeltaChange {
 
 /// One complete, immutable Delta MPT version.
 pub(crate) struct DeltaMptVersion {
-  entries: DeltaMptEntries,
   mpt: Mpt,
 }
 
 impl DeltaMptVersion {
+  #[cfg(test)]
   pub(crate) fn new(entries: DeltaMptEntries) -> Self {
     let mpt = Mpt::build(entries.encoded_entries());
-    Self { entries, mpt }
+    Self { mpt }
   }
 
   pub(crate) fn empty() -> Self {
-    Self::new(DeltaMptEntries::default())
+    Self {
+      mpt: Mpt::build([]),
+    }
   }
 
-  pub(crate) fn iter(&self) -> impl Iterator<Item = (&[u8], MptValue<&[u8]>)> {
-    self.entries.iter()
+  pub(crate) fn iter(&self) -> impl Iterator<Item = (Vec<u8>, MptValue<&[u8]>)> {
+    self.mpt.iter()
   }
 
   pub(crate) fn visit_prefix<'a>(
     &'a self,
     prefix: &[u8],
-    mut visitor: impl FnMut(&'a [u8], MptValue<&'a [u8]>),
+    mut visitor: impl FnMut(&[u8], MptValue<&'a [u8]>),
   ) {
-    for (key, value) in self
-      .entries
-      .entries
-      .range::<[u8], _>((Included(prefix), Unbounded))
-    {
-      if !key.starts_with(prefix) {
-        break;
-      }
-
-      let value = match value {
-        DeltaMptValue::Tombstone => MptValue::TombStone,
-        DeltaMptValue::Present(value) => MptValue::Some(value.as_ref()),
-      };
-
-      visitor(key.as_slice(), value);
+    for (key, value) in self.mpt.iter_prefix(prefix) {
+      visitor(&key, value);
     }
   }
 
@@ -139,11 +133,7 @@ impl DeltaMptVersion {
   }
 
   pub(crate) fn node_merkle(&self, key: &[u8]) -> MptValue<MerkleHash> {
-    if self.entries.get(key).is_tombstone() {
-      MptValue::TombStone
-    } else {
-      MptValue::from(self.mpt.node_merkle(key))
-    }
+    self.mpt.node_merkle_or_tombstone(key)
   }
 
   pub(crate) fn proof(&self, key: &[u8]) -> TrieProof {
@@ -181,7 +171,7 @@ impl CurrentDeltaCandidate {
   pub(crate) fn remove_entry(&mut self, key: Vec<u8>) -> MptValue<Box<[u8]>> {
     match self.changes.entry(key) {
       Entry::Occupied(mut entry) => {
-        let parent_has_entry = !matches!(self.parent.entries.get(entry.key()), MptValue::None);
+        let parent_has_entry = !matches!(self.parent.get(entry.key()), MptValue::None);
 
         let previous = if parent_has_entry {
           entry.insert(CurrentDeltaChange::Remove)
@@ -196,7 +186,7 @@ impl CurrentDeltaCandidate {
         }
       }
 
-      Entry::Vacant(entry) => match self.parent.entries.get(entry.key()) {
+      Entry::Vacant(entry) => match self.parent.get(entry.key()) {
         MptValue::None => MptValue::None,
 
         MptValue::TombStone => {
@@ -215,7 +205,7 @@ impl CurrentDeltaCandidate {
 
   pub(crate) fn get(&self, key: &[u8]) -> MptValue<&[u8]> {
     match self.changes.get(key) {
-      None => self.parent.entries.get(key),
+      None => self.parent.get(key),
       Some(CurrentDeltaChange::Remove) => MptValue::None,
       Some(CurrentDeltaChange::Set(DeltaMptValue::Tombstone)) => MptValue::TombStone,
       Some(CurrentDeltaChange::Set(DeltaMptValue::Present(value))) => {
@@ -227,15 +217,9 @@ impl CurrentDeltaCandidate {
   pub(crate) fn visit_effective_prefix<'a>(
     &'a self,
     prefix: &[u8],
-    mut visitor: impl FnMut(&'a [u8], MptValue<&'a [u8]>),
+    mut visitor: impl FnMut(&[u8], MptValue<&'a [u8]>),
   ) {
-    let mut parent_entries = self
-      .parent
-      .entries
-      .entries
-      .range::<[u8], _>((Included(prefix), Unbounded))
-      .take_while(|(key, _)| key.starts_with(prefix))
-      .peekable();
+    let mut parent_entries = self.parent.mpt.iter_prefix(prefix).peekable();
 
     let mut changes = self
       .changes
@@ -261,11 +245,6 @@ impl CurrentDeltaCandidate {
         let (key, value) = parent_entries
           .next()
           .expect("parent entry exists after ordering");
-
-        let value = match value {
-          DeltaMptValue::Tombstone => MptValue::TombStone,
-          DeltaMptValue::Present(value) => MptValue::Some(value.as_ref()),
-        };
 
         visitor(key.as_slice(), value);
         continue;
@@ -293,20 +272,17 @@ impl CurrentDeltaCandidate {
   }
 
   pub(crate) fn into_version(self) -> DeltaMptVersion {
-    let mut entries = self.parent.entries.clone();
-
-    for (key, change) in self.changes {
-      match change {
-        CurrentDeltaChange::Remove => {
-          entries.entries.remove(&key);
-        }
-        CurrentDeltaChange::Set(value) => {
-          entries.entries.insert(key, value);
-        }
-      }
+    let changes = self.changes.into_iter().map(|(key, change)| {
+      let value = match change {
+        CurrentDeltaChange::Remove => None,
+        CurrentDeltaChange::Set(DeltaMptValue::Tombstone) => Some(Box::default()),
+        CurrentDeltaChange::Set(DeltaMptValue::Present(value)) => Some(value),
+      };
+      (key, value)
+    });
+    DeltaMptVersion {
+      mpt: self.parent.mpt.apply(changes),
     }
-
-    DeltaMptVersion::new(entries)
   }
 }
 

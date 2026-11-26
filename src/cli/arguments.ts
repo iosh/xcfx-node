@@ -175,6 +175,12 @@ export function parseArguments(argv: string[], version: string) {
       group: "Node options:",
       describe: "Local finality depth in epochs",
     })
+    .option("state-history-limit", {
+      ...numberOption,
+      group: "Node options:",
+      describe:
+        "Recent queryable state epochs to retain; default 4096, 0 keeps all",
+    })
     .option("config", {
       ...textOption,
       group: "Output options:",

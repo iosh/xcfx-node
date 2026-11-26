@@ -1,16 +1,21 @@
 //! Retained chain history, local artifact indexes, and deferred visibility.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+  collections::HashMap,
+  ops::Bound::{Excluded, Unbounded},
+  sync::Arc,
+};
 
 use cfx_parameters::consensus::DEFERRED_STATE_EPOCH_COUNT;
 use cfx_types::{Address, H256, U256};
+use imbl::OrdMap;
 use primitives::{BlockNumber, block::BlockHeight};
 
 use crate::{execution::ExecutionCommitment, fork::ForkReadError};
 
 use super::{
-  BlockIndex, EpochHistoryView, EpochSource, EpochView, EspaceTransactionView, MinedBlockView,
-  MinedTransactionView, TransactionReceiptView,
+  BlockIndex, EpochExecutionView, EpochHistoryView, EpochRecord, EpochSource,
+  EspaceTransactionView, MinedBlockView, MinedTransactionView, TransactionReceiptView,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -33,18 +38,42 @@ struct EspaceTransactionLocation {
 
 /// The active epoch sequence and its local block and transaction indexes.
 pub(crate) struct ChainHistory {
-  views: Vec<Arc<EpochView>>,
+  epochs: Vec<Arc<EpochRecord>>,
+  states: OrdMap<BlockHeight, Arc<EpochExecutionView>>,
   block_locations: HashMap<H256, BlockLocation>,
   transaction_locations: HashMap<H256, TransactionLocation>,
   espace_transaction_locations: HashMap<H256, EspaceTransactionLocation>,
   espace_sender_nonce_locations: HashMap<(Address, U256), EspaceTransactionLocation>,
 }
 
+/// An epoch bookmark and the structurally shared state window saved with it.
+pub(crate) struct ChainHistoryCheckpoint {
+  head: Arc<EpochRecord>,
+  states: OrdMap<BlockHeight, Arc<EpochExecutionView>>,
+}
+
+impl ChainHistoryCheckpoint {
+  pub(crate) fn head(&self) -> &Arc<EpochRecord> {
+    &self.head
+  }
+}
+
 impl ChainHistory {
-  pub(crate) fn from_initial(initial: Arc<EpochView>) -> Self {
+  pub(crate) fn from_initial(initial: Arc<EpochExecutionView>) -> Self {
+    let states = [(initial.record().epoch_height(), Arc::clone(&initial))]
+      .into_iter()
+      .collect();
+    Self::from_initial_record(Arc::clone(initial.record()), states)
+  }
+
+  fn from_initial_record(
+    initial: Arc<EpochRecord>,
+    states: OrdMap<BlockHeight, Arc<EpochExecutionView>>,
+  ) -> Self {
     let Some(genesis) = initial.artifacts() else {
       return Self {
-        views: vec![initial],
+        epochs: vec![initial],
+        states,
         block_locations: HashMap::new(),
         transaction_locations: HashMap::new(),
         espace_transaction_locations: HashMap::new(),
@@ -76,7 +105,8 @@ impl ChainHistory {
     }
 
     Self {
-      views: vec![initial],
+      epochs: vec![initial],
+      states,
       block_locations,
       transaction_locations,
       espace_transaction_locations: HashMap::new(),
@@ -84,11 +114,11 @@ impl ChainHistory {
     }
   }
 
-  pub(crate) fn views(&self) -> &[Arc<EpochView>] {
-    &self.views
+  pub(crate) fn epochs(&self) -> &[Arc<EpochRecord>] {
+    &self.epochs
   }
 
-  pub(crate) fn contains_view(&self, view: &Arc<EpochView>) -> bool {
+  pub(crate) fn contains_epoch(&self, view: &Arc<EpochRecord>) -> bool {
     self
       .epoch_at_height(view.epoch_height())
       .is_some_and(|current| Arc::ptr_eq(current, view))
@@ -99,7 +129,34 @@ impl ChainHistory {
   /// # Panics
   ///
   /// The ancestor must be the same retained view, not another view at the same height.
-  pub(crate) fn rebuild_through(&self, ancestor: &Arc<EpochView>) -> Self {
+  pub(crate) fn rebuild_through(&self, ancestor: &Arc<EpochRecord>) -> Self {
+    let mut states = self.states.clone();
+    let newer = states
+      .range((Excluded(ancestor.epoch_height()), Unbounded))
+      .map(|(height, _)| *height)
+      .collect::<Vec<_>>();
+    for height in newer {
+      states.remove(&height);
+    }
+    self.rebuild_with_states(ancestor, states)
+  }
+
+  pub(crate) fn capture_checkpoint(&self) -> ChainHistoryCheckpoint {
+    ChainHistoryCheckpoint {
+      head: Arc::clone(self.head_record()),
+      states: self.states.clone(),
+    }
+  }
+
+  pub(crate) fn restore_checkpoint(&self, checkpoint: &ChainHistoryCheckpoint) -> Self {
+    self.rebuild_with_states(&checkpoint.head, checkpoint.states.clone())
+  }
+
+  fn rebuild_with_states(
+    &self,
+    ancestor: &Arc<EpochRecord>,
+    states: OrdMap<BlockHeight, Arc<EpochExecutionView>>,
+  ) -> Self {
     let offset = ancestor
       .epoch_height()
       .checked_sub(self.initial_epoch().epoch_height())
@@ -107,7 +164,7 @@ impl ChainHistory {
     let index =
       usize::try_from(offset).expect("an ancestor offset must fit in the retained history");
     let retained = self
-      .views
+      .epochs
       .get(index)
       .expect("a history ancestor must exist in the retained history");
 
@@ -116,38 +173,52 @@ impl ChainHistory {
       "a history ancestor must be the same retained epoch view",
     );
 
-    let (initial, remaining_views) = self.views[..=index]
+    let (initial, remaining_views) = self.epochs[..=index]
       .split_first()
       .expect("a history prefix must contain the initial view");
 
-    let mut history = Self::from_initial(Arc::clone(initial));
+    let mut history = Self::from_initial_record(Arc::clone(initial), states);
 
     for view in remaining_views {
-      history.append_executed_epoch(Arc::clone(view));
+      history.append_record(Arc::clone(view));
     }
 
     history
   }
 
-  fn initial_epoch(&self) -> &Arc<EpochView> {
+  fn initial_epoch(&self) -> &Arc<EpochRecord> {
     self
-      .views
+      .epochs
       .first()
       .expect("committed chain history always contains its initial view")
   }
 
-  pub(crate) fn optimistic_head(&self) -> &Arc<EpochView> {
+  /// The executed tip, which may be newer than queryable state.
+  pub(crate) fn execution_head(&self) -> &Arc<EpochExecutionView> {
     self
-      .views
+      .states
+      .get(&self.optimistic_height())
+      .expect("the execution head's state is always retained")
+  }
+
+  pub(crate) fn head_record(&self) -> &Arc<EpochRecord> {
+    self
+      .epochs
       .last()
       .expect("committed chain history always contains its initial view")
   }
 
   pub(crate) fn optimistic_height(&self) -> BlockHeight {
-    self.optimistic_head().epoch_height()
+    self.head_record().epoch_height()
   }
 
-  pub(crate) fn append_executed_epoch(&mut self, view: Arc<EpochView>) {
+  pub(crate) fn append_executed_epoch(&mut self, view: Arc<EpochExecutionView>) {
+    let height = view.record().epoch_height();
+    self.append_record(Arc::clone(view.record()));
+    self.states.insert(height, view);
+  }
+
+  fn append_record(&mut self, view: Arc<EpochRecord>) {
     let artifacts = view.local_artifacts();
     let epoch_height = view.epoch_height();
     let expected_epoch_height = self
@@ -161,7 +232,7 @@ impl ChainHistory {
     );
     assert_eq!(
       artifacts.start_block_number,
-      self.optimistic_head().next_epoch_start_block_number(),
+      self.head_record().next_epoch_start_block_number(),
       "an executed epoch must continue the cumulative Core block number",
     );
 
@@ -253,7 +324,7 @@ impl ChainHistory {
       );
     }
 
-    self.views.reserve(1);
+    self.epochs.reserve(1);
     self.block_locations.reserve(block_locations.len());
     self
       .transaction_locations
@@ -265,7 +336,7 @@ impl ChainHistory {
       .espace_sender_nonce_locations
       .reserve(espace_sender_nonce_locations.len());
 
-    self.views.push(view);
+    self.epochs.push(view);
     self.block_locations.extend(block_locations);
     self.transaction_locations.extend(transaction_locations);
     self
@@ -276,10 +347,32 @@ impl ChainHistory {
       .extend(espace_sender_nonce_locations);
   }
 
-  pub(crate) fn epoch_at_height(&self, epoch_height: BlockHeight) -> Option<&Arc<EpochView>> {
+  pub(crate) fn epoch_at_height(&self, epoch_height: BlockHeight) -> Option<&Arc<EpochRecord>> {
     let offset = epoch_height.checked_sub(self.initial_epoch().epoch_height())?;
     let index = usize::try_from(offset).ok()?;
-    self.views.get(index)
+    self.epochs.get(index)
+  }
+
+  pub(crate) fn execution_view_at_height(
+    &self,
+    epoch_height: BlockHeight,
+  ) -> Option<&Arc<EpochExecutionView>> {
+    self.states.get(&epoch_height)
+  }
+
+  /// Releases expired ordinary states while keeping the Runtime's execution anchors.
+  /// Checkpoints retain their own map roots, so this never changes a saved window.
+  pub(crate) fn retain_states_from(&mut self, earliest: BlockHeight, pinned: &[BlockHeight]) {
+    let expired = self
+      .states
+      .keys()
+      .take_while(|height| **height < earliest)
+      .filter(|height| !pinned.contains(height))
+      .copied()
+      .collect::<Vec<_>>();
+    for height in expired {
+      self.states.remove(&height);
+    }
   }
 
   pub(crate) fn epoch_history_at_height(
@@ -309,7 +402,7 @@ impl ChainHistory {
     )
   }
 
-  pub(crate) fn latest_state_epoch(&self) -> &Arc<EpochView> {
+  pub(crate) fn latest_state_epoch(&self) -> &Arc<EpochRecord> {
     self
       .epoch_at_height(self.latest_state_height())
       .expect("a complete linear history must contain its latest state view")
@@ -317,12 +410,12 @@ impl ChainHistory {
 
   /// Retained prefix visible to standard receipt queries, including the fixed
   /// initial view even when it has no local execution artifacts.
-  pub(crate) fn latest_state_views(&self) -> &[Arc<EpochView>] {
+  pub(crate) fn visible_epochs(&self) -> &[Arc<EpochRecord>] {
     let latest_state = self.latest_state_height();
     let end = self
-      .views
+      .epochs
       .partition_point(|view| view.epoch_height() <= latest_state);
-    &self.views[..end]
+    &self.epochs[..end]
   }
 
   pub(crate) fn latest_header_committed_height(&self) -> BlockHeight {
@@ -344,14 +437,14 @@ impl ChainHistory {
   }
 
   fn mined_block_at(&self, location: BlockLocation) -> MinedBlockView {
-    let epoch_view = Arc::clone(
+    let epoch = Arc::clone(
       self
         .epoch_at_height(location.epoch_height)
         .expect("an indexed block must reference a committed epoch"),
     );
 
     MinedBlockView {
-      epoch_view,
+      epoch,
       block_index: location.block_index,
     }
   }
@@ -366,18 +459,17 @@ impl ChainHistory {
 
   /// Includes the fixed origin and skipped blocks, without pinning an execution view.
   pub(crate) fn contains_block(&self, block_hash: &H256) -> bool {
-    *block_hash == self.initial_epoch().state().epoch_id
-      || self.block_locations.contains_key(block_hash)
+    *block_hash == self.initial_epoch().epoch_id() || self.block_locations.contains_key(block_hash)
   }
 
   /// Pins a local block by its Core execution-order number.
   /// Skipped blocks have no number; the fixed Fork Base has no local artifacts.
   pub(crate) fn mined_block_by_number(&self, number: BlockNumber) -> Option<MinedBlockView> {
     let epoch_index = self
-      .views
+      .epochs
       .partition_point(|view| view.pivot_block_number() < number);
-    let epoch_view = self.views.get(epoch_index)?;
-    let artifacts = epoch_view.artifacts()?;
+    let epoch = self.epochs.get(epoch_index)?;
+    let artifacts = epoch.artifacts()?;
 
     // Appends establish contiguous ranges, so the first pivot at or above
     // this number contains it. The offset is bounded by the epoch's block count.
@@ -385,7 +477,7 @@ impl ChainHistory {
       .expect("a Core block number within its epoch must fit the block index");
 
     Some(MinedBlockView {
-      epoch_view: Arc::clone(epoch_view),
+      epoch: Arc::clone(epoch),
       block_index: BlockIndex::Ordered(block_index),
     })
   }

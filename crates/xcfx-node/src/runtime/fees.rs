@@ -100,7 +100,7 @@ impl NodeRuntime {
     let mut oldest_height = newest_height.saturating_sub(block_count.get() - 1);
     let mut local_start_height = oldest_height;
     let mut blocks = Vec::new();
-    if let Some(client) = self.reset_state.initial_view.fork_client() {
+    if let Some(client) = self.reset_state.initial_view.record().fork_client() {
       let fork_height = client.base().epoch_height;
       if oldest_height <= fork_height {
         let remote_end_height = newest_height.min(fork_height);
@@ -147,7 +147,7 @@ impl NodeRuntime {
           .map_or(U256::zero(), |prices| prices[space]),
       );
     }
-    if let Some(client) = self.reset_state.initial_view.fork_client()
+    if let Some(client) = self.reset_state.initial_view.record().fork_client()
       && next_height <= client.base().epoch_height
     {
       return Ok(match space {

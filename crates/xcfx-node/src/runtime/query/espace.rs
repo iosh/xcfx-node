@@ -46,11 +46,11 @@ impl NodeRuntime {
     &self,
     selector: EspaceBlockSelector,
   ) -> Option<EspaceBlockSource<'_>> {
-    let initial = &self.reset_state.initial_view;
+    let initial = self.reset_state.initial_view.record();
     let height = match selector {
       EspaceBlockSelector::Epoch(epoch) => self.epoch_height(epoch),
       EspaceBlockSelector::Hash(hash) => {
-        if hash == initial.state().epoch_id {
+        if hash == initial.epoch_id() {
           initial.epoch_height()
         } else if let Some(block) = self.runtime_state.history.mined_block_by_hash(&hash) {
           if block.epoch_id() != hash {
@@ -107,6 +107,7 @@ impl NodeRuntime {
     self
       .reset_state
       .initial_view
+      .record()
       .fork_client()
       .map(|client| EspaceTransactionSource::Fork { client, hash })
   }

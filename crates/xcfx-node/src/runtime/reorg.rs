@@ -10,7 +10,7 @@ use primitives::transaction::TransactionError;
 
 use super::*;
 use super::{mining::next_block_position, transactions::TransactionPreparation};
-use crate::chain::{EpochHistoryView, GraphError, MinedBlockView, OrderedEpoch};
+use crate::chain::{EpochHistoryView, EpochRecord, GraphError, MinedBlockView, OrderedEpoch};
 use crate::production_environment::{BlockTimestamp, ProductionTimeError};
 use crate::transaction_ingress::TransactionValidationContext;
 use crate::transaction_pool::TransactionPoolInsertOutcome;
@@ -43,13 +43,13 @@ pub(crate) struct PoolDrop {
 /// visible prefixes, removal describes visibility loss, not necessarily
 /// removal from the active chain.
 pub(crate) struct EpochHistoryChange {
-  common_ancestor: Arc<EpochView>,
-  removed: Vec<Arc<EpochView>>,
-  added: Vec<Arc<EpochView>>,
+  common_ancestor: Arc<EpochRecord>,
+  removed: Vec<Arc<EpochRecord>>,
+  added: Vec<Arc<EpochRecord>>,
 }
 
 impl EpochHistoryChange {
-  fn between(old: &[Arc<EpochView>], new: &[Arc<EpochView>]) -> Self {
+  fn between(old: &[Arc<EpochRecord>], new: &[Arc<EpochRecord>]) -> Self {
     let shared = old
       .iter()
       .zip(new)
@@ -71,7 +71,7 @@ impl EpochHistoryChange {
   // BeforeAppend is completed only after an append to the same history.
   // Its old endpoints therefore remain in the unchanged prefix. Visibility
   // need not advance along with the active history.
-  fn after_append(previous_head: Arc<EpochView>, current: &[Arc<EpochView>]) -> Self {
+  fn after_append(previous_head: Arc<EpochRecord>, current: &[Arc<EpochRecord>]) -> Self {
     let previous_height = previous_head.epoch_height();
     let added_from = current.partition_point(|view| view.epoch_height() <= previous_height);
 
@@ -82,23 +82,23 @@ impl EpochHistoryChange {
     }
   }
 
-  pub(crate) fn common_ancestor(&self) -> &Arc<EpochView> {
+  pub(crate) fn common_ancestor(&self) -> &Arc<EpochRecord> {
     &self.common_ancestor
   }
 
-  pub(crate) fn old_head(&self) -> &Arc<EpochView> {
+  pub(crate) fn old_head(&self) -> &Arc<EpochRecord> {
     self.removed.last().unwrap_or(&self.common_ancestor)
   }
 
-  pub(crate) fn new_head(&self) -> &Arc<EpochView> {
+  pub(crate) fn new_head(&self) -> &Arc<EpochRecord> {
     self.added.last().unwrap_or(&self.common_ancestor)
   }
 
-  pub(crate) fn removed(&self) -> &[Arc<EpochView>] {
+  pub(crate) fn removed(&self) -> &[Arc<EpochRecord>] {
     &self.removed
   }
 
-  pub(crate) fn added(&self) -> &[Arc<EpochView>] {
+  pub(crate) fn added(&self) -> &[Arc<EpochRecord>] {
     &self.added
   }
 }
@@ -124,8 +124,8 @@ pub(crate) struct ChainChange {
 /// Pins only the old endpoints needed across one in-place history append.
 /// It does not retain or copy the unchanged history prefix.
 pub(super) struct BeforeAppend {
-  head: Arc<EpochView>,
-  latest_state: Arc<EpochView>,
+  head: Arc<EpochRecord>,
+  latest_state: Arc<EpochRecord>,
   header_committed: EpochHistoryView,
   epoch_positions: EpochPositions,
 }
@@ -135,10 +135,10 @@ impl BeforeAppend {
   pub(super) fn finish(self, new: &RuntimeState, block_is_new: bool) -> ChainChange {
     ChainChange {
       reason: ChainChangeReason::Advance,
-      history: EpochHistoryChange::after_append(self.head, new.history.views()),
+      history: EpochHistoryChange::after_append(self.head, new.history.epochs()),
       visible_history: EpochHistoryChange::after_append(
         self.latest_state,
-        new.history.latest_state_views(),
+        new.history.visible_epochs(),
       ),
       old_header_committed: self.header_committed,
       new_header_committed: new.history.latest_header_committed_epoch(),
@@ -150,7 +150,7 @@ impl BeforeAppend {
         vec![
           new
             .history
-            .mined_block_by_hash(&new.history.optimistic_head().state().epoch_id)
+            .mined_block_by_hash(&new.history.head_record().epoch_id())
             .expect("a newly committed block has an indexed execution view"),
         ]
       } else {
@@ -163,7 +163,7 @@ impl BeforeAppend {
 impl ChainChange {
   pub(super) fn before_append(old: &RuntimeState) -> BeforeAppend {
     BeforeAppend {
-      head: Arc::clone(old.history.optimistic_head()),
+      head: Arc::clone(old.history.head_record()),
       latest_state: Arc::clone(old.history.latest_state_epoch()),
       header_committed: old.history.latest_header_committed_epoch(),
       epoch_positions: old.epoch_positions,
@@ -173,10 +173,10 @@ impl ChainChange {
   pub(super) fn between(reason: ChainChangeReason, old: &RuntimeState, new: &RuntimeState) -> Self {
     Self {
       reason,
-      history: EpochHistoryChange::between(old.history.views(), new.history.views()),
+      history: EpochHistoryChange::between(old.history.epochs(), new.history.epochs()),
       visible_history: EpochHistoryChange::between(
-        old.history.latest_state_views(),
-        new.history.latest_state_views(),
+        old.history.visible_epochs(),
+        new.history.visible_epochs(),
       ),
       old_header_committed: old.history.latest_header_committed_epoch(),
       new_header_committed: new.history.latest_header_committed_epoch(),
@@ -262,8 +262,8 @@ struct PreparedBranch {
 }
 
 fn history_past(history: &ChainHistory) -> HashSet<H256> {
-  let mut past = HashSet::from([history.views()[0].state().epoch_id]);
-  for view in history.views() {
+  let mut past = HashSet::from([history.epochs()[0].epoch_id()]);
+  for view in history.epochs() {
     if let Some(artifacts) = view.artifacts() {
       past.extend(artifacts.all_blocks().map(RuntimeBlock::hash));
     }
@@ -277,10 +277,10 @@ impl PreparedBranch {
     let current = &runtime.runtime_state.history;
     let shared = path
       .iter()
-      .zip(current.views().iter().skip(1))
-      .take_while(|(hash, view)| **hash == view.state().epoch_id)
+      .zip(current.epochs().iter().skip(1))
+      .take_while(|(hash, view)| **hash == view.epoch_id())
       .count();
-    let ancestor = &current.views()[shared];
+    let ancestor = &current.epochs()[shared];
     let boundary = runtime.runtime_state.epoch_positions.reorg_boundary();
     if ancestor.epoch_height() < boundary {
       return Err(ReorgError::BelowReorgBoundary { boundary });
@@ -302,8 +302,8 @@ impl PreparedBranch {
   }
 
   fn execution_state<'a>(&'a self, runtime: &'a NodeRuntime) -> &'a Arc<StateVersion> {
-    let head = self.history.optimistic_head();
-    if Arc::ptr_eq(head, runtime.runtime_state.history.optimistic_head()) {
+    let head = self.history.execution_head();
+    if Arc::ptr_eq(head, runtime.runtime_state.history.execution_head()) {
       runtime.runtime_state.effective_state.state()
     } else {
       &head.state().version
@@ -315,20 +315,21 @@ impl PreparedBranch {
     runtime: &NodeRuntime,
     pivot: H256,
   ) -> Result<TransactionPoolUpdates, ReorgError> {
-    let parent = Arc::clone(self.history.optimistic_head());
+    let parent = Arc::clone(self.history.execution_head());
     let OrderedEpoch { blocks, skipped } = self.graph.ordered_epoch(pivot, &self.past);
     let start = parent
+      .record()
       .pivot_block_number()
       .checked_add(1)
       .ok_or(ReorgError::BlockNumberExhausted)?;
     start
       .checked_add(blocks.len() as u64)
       .ok_or(ReorgError::BlockNumberExhausted)?;
-    let applies_controls = Arc::ptr_eq(&parent, runtime.runtime_state.history.optimistic_head())
+    let applies_controls = Arc::ptr_eq(&parent, runtime.runtime_state.history.execution_head())
       && !runtime.runtime_state.state_overlay.is_empty();
     let (executed, account_nonces) = execute_ordered_epoch(
       runtime.chain_spec.machine(),
-      &parent.execution_parent(),
+      &parent.record().execution_parent(),
       parent.state(),
       self.execution_state(runtime),
       parent.pos_context(),
@@ -353,7 +354,7 @@ impl PreparedBranch {
         TransactionExecutionDisposition::Executed => {}
       }
     }
-    let next = Arc::new(EpochView::from_executed_epoch(
+    let next = Arc::new(EpochExecutionView::from_executed_epoch(
       runtime.chain_spec.machine(),
       executed,
       skipped,
@@ -361,6 +362,7 @@ impl PreparedBranch {
     ));
     self.past.extend(
       next
+        .record()
         .artifacts()
         .expect("a newly executed epoch has local artifacts")
         .all_blocks()
@@ -498,7 +500,7 @@ impl<'a> ReorgExecution<'a> {
     for result in self
       .branch
       .history
-      .optimistic_head()
+      .head_record()
       .artifacts()
       .expect("a newly executed epoch has local artifacts")
       .ordered_blocks()
@@ -559,7 +561,7 @@ impl NodeRuntime {
   ) -> Result<PreparedBlock, ReorgError> {
     let (epoch_height, block_number) = next_block_position(history, execution_block_count)
       .map_err(RuntimeBlockProductionError::from)?;
-    let parent = history.optimistic_head().execution_parent();
+    let parent = history.head_record().execution_parent();
     let params = self.chain_spec.machine().params();
     let environment =
       environment.prepare_next_block(parent.timestamp, parent.gas_limit, epoch_height, params)?;
@@ -643,15 +645,14 @@ impl NodeRuntime {
   ) -> Result<BlockRegistration, ReorgError> {
     let branch;
     let current = &self.runtime_state.history;
-    let (history, execution_state) = if request.parent == current.optimistic_head().state().epoch_id
-    {
+    let (history, execution_state) = if request.parent == current.head_record().epoch_id() {
       (current, self.runtime_state.effective_state.state())
     } else {
       branch = PreparedBranch::at(self, request.parent)?;
       (&branch.history, branch.execution_state(self))
     };
     let mut environment = self.runtime_state.production_environment;
-    let parent_timestamp = history.optimistic_head().execution_parent().timestamp;
+    let parent_timestamp = history.head_record().execution_parent().timestamp;
     if let Some(timestamp) = request.timestamp {
       environment.set_next_block_timestamp(timestamp, parent_timestamp)?;
     } else {
@@ -692,14 +693,7 @@ impl NodeRuntime {
 
   /// Explicit pivot selection is a developer control, not network fork choice.
   pub(crate) fn switch_pivot(&mut self, pivot: H256) -> Result<ChainChange, ReorgError> {
-    if pivot
-      == self
-        .runtime_state
-        .history
-        .optimistic_head()
-        .state()
-        .epoch_id
-    {
+    if pivot == self.runtime_state.history.head_record().epoch_id() {
       return Ok(ChainChange::between(
         ChainChangeReason::Advance,
         &self.runtime_state,
@@ -707,12 +701,8 @@ impl NodeRuntime {
       ));
     }
     let mut branch = PreparedBranch::at(self, pivot)?;
-    let timestamp = branch
-      .history
-      .optimistic_head()
-      .execution_parent()
-      .timestamp;
-    if branch.shared + 1 == self.runtime_state.history.views().len() {
+    let timestamp = branch.history.head_record().execution_parent().timestamp;
+    if branch.shared + 1 == self.runtime_state.history.epochs().len() {
       branch.environment = branch.environment.at_timestamp(timestamp);
     } else {
       branch
@@ -724,8 +714,8 @@ impl NodeRuntime {
 
   fn rollback_target(&self, depth: u64) -> Result<H256, ReorgError> {
     let history = &self.runtime_state.history;
-    let head = history.optimistic_head().epoch_height();
-    let available = head - history.views()[0].epoch_height();
+    let head = history.optimistic_height();
+    let available = head - history.epochs()[0].epoch_height();
     if depth > available {
       return Err(ReorgError::InvalidDepth { depth, available });
     }
@@ -733,8 +723,7 @@ impl NodeRuntime {
       history
         .epoch_at_height(head - depth)
         .expect("a bounded rollback target belongs to the retained history")
-        .state()
-        .epoch_id,
+        .epoch_id(),
     )
   }
 
@@ -747,13 +736,9 @@ impl NodeRuntime {
       ));
     }
     let mut branch = PreparedBranch::at(self, self.rollback_target(depth)?)?;
-    branch.environment = branch.environment.at_timestamp(
-      branch
-        .history
-        .optimistic_head()
-        .execution_parent()
-        .timestamp,
-    );
+    branch.environment = branch
+      .environment
+      .at_timestamp(branch.history.head_record().execution_parent().timestamp);
     self.publish_branch(branch)
   }
 
@@ -775,13 +760,9 @@ impl NodeRuntime {
       return Ok(None);
     }
     let mut branch = PreparedBranch::at(self, self.rollback_target(depth)?)?;
-    branch.environment = branch.environment.at_timestamp(
-      branch
-        .history
-        .optimistic_head()
-        .execution_parent()
-        .timestamp,
-    );
+    branch.environment = branch
+      .environment
+      .at_timestamp(branch.history.head_record().execution_parent().timestamp);
     Ok(Some(ReorgExecution {
       runtime: self,
       branch,
@@ -800,15 +781,7 @@ impl NodeRuntime {
     if referees.is_empty() {
       return Ok(self.produce_and_commit_block(BlockTimestamp::Default)?);
     }
-    let mut branch = PreparedBranch::at(
-      self,
-      self
-        .runtime_state
-        .history
-        .optimistic_head()
-        .state()
-        .epoch_id,
-    )?;
+    let mut branch = PreparedBranch::at(self, self.runtime_state.history.head_record().epoch_id())?;
     let prepared = branch.prepare_block(self, &self.runtime_state.transaction_pool, referees)?;
     let transaction_pool_updates = branch.append_prepared(self, prepared)?;
     let change = self.publish_branch(branch)?;
@@ -837,14 +810,14 @@ impl NodeRuntime {
       ..
     } = branch;
     let current = &self.runtime_state.history;
-    let new_head = Arc::clone(history.optimistic_head());
-    let removed = &current.views()[shared + 1..];
+    let new_head = Arc::clone(history.execution_head());
+    let removed = &current.epochs()[shared + 1..];
     let reason = if removed.is_empty() {
       ChainChangeReason::Advance
     } else {
       ChainChangeReason::Reorg
     };
-    let advanced = removed.is_empty() && shared + 1 < history.views().len();
+    let advanced = removed.is_empty() && shared + 1 < history.epochs().len();
     let state_overlay = if advanced {
       StateOverlay::empty()
     } else {
@@ -852,15 +825,15 @@ impl NodeRuntime {
     };
     let effective_state = EffectiveState::prepare(new_head.state(), &state_overlay)?;
     let epoch_positions = derive_epoch_positions(
-      &self.reset_state.initial_view,
+      self.reset_state.initial_view.record(),
       Some(self.runtime_state.epoch_positions),
       history.latest_state_height(),
       self.confirmation_depths,
     );
     let (transaction_pool, reinserted, dropped) =
       self.reconcile_reorg_pool(&history, removed, &rejected, effective_state.state())?;
-    graph.prune_replaced_history(&history_past(current), new_head.state().epoch_id);
-    let next = RuntimeState {
+    graph.prune_replaced_history(&history_past(current), new_head.record().epoch_id());
+    let mut next = RuntimeState {
       history,
       graph,
       epoch_positions,
@@ -869,6 +842,7 @@ impl NodeRuntime {
       state_overlay,
       effective_state,
     };
+    next.retain_state_history(self.state_history_limit, self.confirmation_depths);
     let mut change = ChainChange::between(reason, &self.runtime_state, &next);
     change.reinserted = reinserted;
     change.dropped = dropped;
@@ -888,7 +862,7 @@ impl NodeRuntime {
     let PreparedChainChange { next, change } = prepared;
     self
       .checkpoints
-      .retain(|_, checkpoint| next.history.contains_view(&checkpoint.history_head));
+      .retain(|_, checkpoint| next.history.contains_epoch(checkpoint.history.head()));
     self.runtime_state = next;
     change
   }
@@ -896,11 +870,11 @@ impl NodeRuntime {
   fn reconcile_reorg_pool(
     &self,
     history: &ChainHistory,
-    removed: &[Arc<EpochView>],
+    removed: &[Arc<EpochRecord>],
     rejected: &BTreeMap<H256, String>,
     effective: &Arc<StateVersion>,
   ) -> StateResult<(TransactionPool, Vec<H256>, Vec<PoolDrop>)> {
-    let head = history.optimistic_head();
+    let head = history.head_record();
     let spec = self
       .chain_spec
       .machine()

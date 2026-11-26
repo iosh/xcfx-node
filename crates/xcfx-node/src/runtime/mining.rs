@@ -73,7 +73,7 @@ impl PreparedBlock {
       history.deferred_commitment_for_header_height(selection.epoch_height())?;
     let next_environment = environment.next_environment();
     let block = produce_block(
-      &history.optimistic_head().execution_parent(),
+      &history.head_record().execution_parent(),
       selection,
       params,
       environment,
@@ -120,7 +120,7 @@ pub(super) fn next_block_position(
   history: &ChainHistory,
   execution_block_count: usize,
 ) -> Result<(BlockHeight, BlockNumber), BlockPreparationError> {
-  let parent = history.optimistic_head();
+  let parent = history.head_record();
   let epoch_height = parent
     .epoch_height()
     .checked_add(1)
@@ -227,7 +227,7 @@ impl NodeRuntime {
     environment: &ProductionEnvironment,
     execution_block_count: usize,
   ) -> Result<BlockInputs, BlockPreparationError> {
-    let parent_block = history.optimistic_head().execution_parent();
+    let parent_block = history.head_record().execution_parent();
     let (epoch_height, block_number) = next_block_position(history, execution_block_count)?;
 
     let params = self.chain_spec.machine().params();
@@ -336,7 +336,7 @@ impl AutoMining<'_> {
     let history = &self.runtime.runtime_state.history;
     let latest_state = history.latest_state_height();
     history
-      .views()
+      .epochs()
       .iter()
       .rev()
       .take_while(|view| view.epoch_height() > latest_state)

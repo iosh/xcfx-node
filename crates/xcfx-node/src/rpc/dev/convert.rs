@@ -27,9 +27,9 @@ struct EpochSummary {
   epoch_number: U256,
 }
 
-fn epoch_summary(view: &crate::chain::EpochView) -> EpochSummary {
+fn epoch_summary(view: &crate::chain::EpochRecord) -> EpochSummary {
   EpochSummary {
-    hash: view.state().epoch_id,
+    hash: view.epoch_id(),
     epoch_number: U256::from(view.epoch_height()),
   }
 }
@@ -120,6 +120,7 @@ enum MiningInfo {
 struct Limits {
   max_transactions: U64,
   max_state_controls: U64,
+  state_history_limit: U64,
 }
 
 #[derive(Serialize)]
@@ -182,6 +183,7 @@ pub(super) fn node_info(info: node::NodeInfo) -> NodeInfo {
     limits: Limits {
       max_transactions: info.limits.max_transactions.into(),
       max_state_controls: info.limits.max_state_controls.into(),
+      state_history_limit: info.limits.state_history_limit.into(),
     },
     environment: Environment {
       time_offset: environment.time_offset().to_string(),

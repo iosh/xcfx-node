@@ -287,7 +287,7 @@ impl Worker<'_> {
       }
       match self.mine_block(request.timing.for_block(index)) {
         Ok(outcome) => {
-          hashes.push(outcome.change.history().new_head().state().epoch_id);
+          hashes.push(outcome.change.history().new_head().epoch_id());
           self.committed(MiningCause::Manual(id), outcome);
         }
         Err(reason) => return MiningOutcome::Interrupted { hashes, reason },

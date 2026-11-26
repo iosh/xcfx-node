@@ -349,7 +349,7 @@ impl NodeRuntime {
       .core_epoch_number(EpochSelector::Number(epoch_height))
       .ok_or(EpochNumberTooLarge)?;
 
-    if let Some(client) = self.reset_state.initial_view.fork_client()
+    if let Some(client) = self.reset_state.initial_view.record().fork_client()
       && epoch_height <= client.base().epoch_height
     {
       return Ok(CoreDebugTransactionsSource::ForkEpoch {
@@ -399,6 +399,7 @@ impl NodeRuntime {
     self
       .reset_state
       .initial_view
+      .record()
       .fork_client()
       .map(|client| CoreDebugTransactionsSource::ForkBlock { client, hash })
   }
@@ -420,8 +421,8 @@ impl NodeRuntime {
   }
 
   pub(crate) fn core_confirmation_risk(&self, hash: H256) -> Result<Option<U256>, ForkReadError> {
-    let initial = &self.reset_state.initial_view;
-    let height = if hash == initial.state().epoch_id {
+    let initial = self.reset_state.initial_view.record();
+    let height = if hash == initial.epoch_id() {
       Some(initial.epoch_height())
     } else if let Some(block) = self.runtime_state.history.mined_block_by_hash(&hash) {
       Some(block.epoch_height())
@@ -449,7 +450,7 @@ impl NodeRuntime {
     selector: CoreBlockSelector,
   ) -> Result<Option<CoreBlockSource<'_>>, EpochNumberTooLarge> {
     let history = &self.runtime_state.history;
-    let client = self.reset_state.initial_view.fork_client();
+    let client = self.reset_state.initial_view.record().fork_client();
     Ok(match selector {
       CoreBlockSelector::Hash(hash) => {
         if let Some(block) = history.mined_block_by_hash(&hash) {
@@ -478,7 +479,7 @@ impl NodeRuntime {
             .expect("a resolved local block epoch must be retained");
           Some(CoreBlockSource::Local(
             history
-              .mined_block_by_hash(&epoch.state().epoch_id)
+              .mined_block_by_hash(&epoch.epoch_id())
               .expect("a local pivot must be indexed"),
           ))
         }
@@ -511,7 +512,7 @@ impl NodeRuntime {
       .ok_or(EpochNumberTooLarge)?;
     let history = &self.runtime_state.history;
 
-    if let Some(client) = self.reset_state.initial_view.fork_client()
+    if let Some(client) = self.reset_state.initial_view.record().fork_client()
       && epoch_height <= client.base().epoch_height
     {
       if history.mined_block_by_hash(&hash).is_some()
@@ -530,7 +531,7 @@ impl NodeRuntime {
     let epoch = history
       .epoch_at_height(epoch_height)
       .expect("a selected local block epoch must be retained");
-    if epoch.state().epoch_id != pivot {
+    if epoch.epoch_id() != pivot {
       return Err(CoreBlockSelectionError::PivotAssumption);
     }
     let block = history
@@ -560,6 +561,7 @@ impl NodeRuntime {
     self
       .reset_state
       .initial_view
+      .record()
       .fork_client()
       .map(|client| CoreTransactionSource::Fork { client, hash })
   }
@@ -596,7 +598,7 @@ impl NodeRuntime {
     if height > self.runtime_state.history.latest_state_height() {
       return Ok(None);
     }
-    if let Some(client) = self.reset_state.initial_view.fork_client()
+    if let Some(client) = self.reset_state.initial_view.record().fork_client()
       && height <= client.base().epoch_height
     {
       return Ok(Some(CoreEpochReceiptsSource::Fork {

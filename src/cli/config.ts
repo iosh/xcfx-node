@@ -47,6 +47,8 @@ function mergeNodeOptions(file: NodeConfig, args: CliArguments): NodeConfig {
     node.confirmedDepth = args.confirmedDepth;
   if (args.finalizedDepth !== undefined)
     node.finalizedDepth = args.finalizedDepth;
+  if (args.stateHistoryLimit !== undefined)
+    node.stateHistoryLimit = args.stateHistoryLimit;
 
   node.accounts = mergeAccounts(file.accounts, args);
   node.mining = mergeMining(file.mining, args);

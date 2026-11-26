@@ -5,7 +5,7 @@ use std::num::NonZeroU64;
 use cfx_parameters::consensus::ERA_DEFAULT_EPOCH_COUNT;
 use primitives::block::BlockHeight;
 
-use crate::chain::EpochView;
+use crate::chain::EpochRecord;
 
 const LOCAL_ERA_EPOCH_COUNT: NonZeroU64 =
   NonZeroU64::new(ERA_DEFAULT_EPOCH_COUNT).expect("the local era length must be nonzero");
@@ -58,18 +58,18 @@ pub(super) struct ConfirmationDepths {
   pub(super) finalized: u64,
 }
 
-/// Computes positions without modifying the chain or its initial view.
+/// Computes positions from initial metadata without modifying the chain.
 ///
 /// `None` initializes from Genesis or Fork metadata on startup and reset.
 /// Otherwise only confirmed may retreat; finalized and checkpoint never retreat.
 /// Snapshot revert restores saved positions without deriving them.
 pub(super) fn derive_epoch_positions(
-  initial_view: &EpochView,
+  initial: &EpochRecord,
   previous: Option<EpochPositions>,
   latest_state: BlockHeight,
   depths: ConfirmationDepths,
 ) -> EpochPositions {
-  let (baseline, era_epoch_count) = if let Some(base) = initial_view.fork_base() {
+  let (baseline, era_epoch_count) = if let Some(base) = initial.fork_base() {
     let position = |height| EpochPosition {
       height,
       source: EpochPositionSource::Fork,
@@ -88,7 +88,7 @@ pub(super) fn derive_epoch_positions(
     )
   } else {
     let genesis = EpochPosition {
-      height: initial_view.epoch_height(),
+      height: initial.epoch_height(),
       source: EpochPositionSource::Genesis,
     };
     (
