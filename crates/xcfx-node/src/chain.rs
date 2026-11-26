@@ -1,4 +1,4 @@
-//! Immutable epoch views, retained execution artifacts, and indexed queries.
+//! Immutable epoch execution views, retained records, and indexed queries.
 
 mod espace;
 mod graph;
@@ -8,7 +8,7 @@ pub(crate) use espace::{
   EspaceBlockView, EspaceReceiptRef, EspaceTransactionRef, EspaceTransactionView,
 };
 pub(crate) use graph::{BlockGraph, GraphError, OrderedEpoch};
-pub(crate) use history::ChainHistory;
+pub(crate) use history::{ChainHistory, ChainHistoryCheckpoint};
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -247,13 +247,18 @@ enum EpochSource {
 /// Immutable state and execution context for one retained epoch.
 ///
 /// A Fork origin carries remote parent metadata without local execution artifacts.
-pub(crate) struct EpochView {
-  source: EpochSource,
+pub(crate) struct EpochExecutionView {
+  record: Arc<EpochRecord>,
   state: CommittedStateVersion,
   pos_context: PosContext,
 }
 
-impl EpochView {
+/// Block and receipt history retained independently of executable state versions.
+pub(crate) struct EpochRecord {
+  source: EpochSource,
+}
+
+impl EpochExecutionView {
   pub(crate) fn from_genesis(genesis: ExecutedGenesisWithPos) -> Self {
     let ExecutedGenesisWithPos {
       execution,
@@ -264,13 +269,15 @@ impl EpochView {
     let block = EpochBlock::new(RuntimeBlock::from_system_block(block), Some(receipts));
 
     Self {
-      source: EpochSource::Executed(EpochArtifacts {
-        start_block_number: 0,
-        ordered_blocks: vec![block],
-        skipped_blocks: Vec::new(),
-        commitment,
-        espace: EspaceProjection::default(),
-        has_state_controls: false,
+      record: Arc::new(EpochRecord {
+        source: EpochSource::Executed(EpochArtifacts {
+          start_block_number: 0,
+          ordered_blocks: vec![block],
+          skipped_blocks: Vec::new(),
+          commitment,
+          espace: EspaceProjection::default(),
+          has_state_controls: false,
+        }),
       }),
       state: committed_state,
       pos_context: PosContext::Full(Arc::new(committed_pos_state)),
@@ -304,7 +311,9 @@ impl EpochView {
     };
 
     Ok(Self {
-      source: EpochSource::ForkBase(client),
+      record: Arc::new(EpochRecord {
+        source: EpochSource::ForkBase(client),
+      }),
       state,
       pos_context,
     })
@@ -331,20 +340,43 @@ impl EpochView {
     );
 
     Self {
-      source: EpochSource::Executed(EpochArtifacts {
-        start_block_number,
-        ordered_blocks,
-        skipped_blocks,
-        commitment,
-        espace,
-        has_state_controls,
+      record: Arc::new(EpochRecord {
+        source: EpochSource::Executed(EpochArtifacts {
+          start_block_number,
+          ordered_blocks,
+          skipped_blocks,
+          commitment,
+          espace,
+          has_state_controls,
+        }),
       }),
       state,
       pos_context,
     }
   }
 
-  /// The remote base has state and parent inputs, but no local execution artifacts.
+  pub(crate) fn record(&self) -> &Arc<EpochRecord> {
+    &self.record
+  }
+
+  pub(crate) fn state(&self) -> &CommittedStateVersion {
+    &self.state
+  }
+
+  pub(crate) fn pos_context(&self) -> &PosContext {
+    &self.pos_context
+  }
+}
+
+impl EpochRecord {
+  pub(crate) fn epoch_id(&self) -> H256 {
+    match &self.source {
+      EpochSource::ForkBase(client) => client.base().pivot_hash,
+      EpochSource::Executed(artifacts) => artifacts.pivot_runtime_block().hash(),
+    }
+  }
+
+  /// The remote base has parent inputs, but no local execution artifacts.
   pub(crate) fn artifacts(&self) -> Option<&EpochArtifacts> {
     match &self.source {
       EpochSource::Executed(artifacts) => Some(artifacts),
@@ -360,7 +392,7 @@ impl EpochView {
         .map(BlockIndex::Ordered)
         .chain((0..artifacts.skipped_blocks.len()).map(BlockIndex::Skipped))
         .map(move |block_index| MinedBlockView {
-          epoch_view: Arc::clone(self),
+          epoch: Arc::clone(self),
           block_index,
         })
     })
@@ -419,14 +451,6 @@ impl EpochView {
       .expect("a committed parent must permit a subsequent block number")
   }
 
-  pub(crate) fn state(&self) -> &CommittedStateVersion {
-    &self.state
-  }
-
-  pub(crate) fn pos_context(&self) -> &PosContext {
-    &self.pos_context
-  }
-
   pub(crate) fn fork_base(&self) -> Option<&ForkBase> {
     self.fork_client().map(ForkClient::base)
   }
@@ -440,10 +464,10 @@ impl EpochView {
 }
 
 /// History can be retained locally or read from the fixed remote baseline.
-/// Only locally executed history includes a local state version and artifacts.
+/// Locally executed history includes artifacts, independently of state retention.
 #[derive(Clone)]
 pub(crate) enum EpochHistoryView {
-  Local(Arc<EpochView>),
+  Local(Arc<EpochRecord>),
   Fork {
     client: ForkClient,
     epoch_height: BlockHeight,
@@ -471,7 +495,7 @@ impl EpochHistoryView {
 
 #[derive(Clone)]
 pub(crate) struct MinedBlockView {
-  epoch_view: Arc<EpochView>,
+  epoch: Arc<EpochRecord>,
   block_index: BlockIndex,
 }
 
@@ -483,7 +507,7 @@ enum BlockIndex {
 
 impl MinedBlockView {
   fn epoch_block(&self) -> &EpochBlock {
-    let artifacts = self.epoch_view.local_artifacts();
+    let artifacts = self.epoch.local_artifacts();
     let block = match self.block_index {
       BlockIndex::Ordered(index) => artifacts.ordered_blocks.get(index),
       BlockIndex::Skipped(index) => artifacts.skipped_blocks.get(index),
@@ -529,11 +553,11 @@ impl MinedBlockView {
 
   /// Every block receipt refers to the execution commitment of its containing epoch.
   pub(crate) fn epoch_state_root(&self) -> Option<H256> {
-    self.epoch_view.local_artifacts().commitment().state_root
+    self.epoch.local_artifacts().commitment().state_root
   }
 
   pub(crate) fn epoch_base_price(&self) -> Option<cfx_types::SpaceMap<U256>> {
-    self.epoch_view.execution_parent().base_price
+    self.epoch.execution_parent().base_price
   }
 
   fn core_transaction_indices(&self) -> &[usize] {
@@ -562,19 +586,19 @@ impl MinedBlockView {
   }
 
   pub(crate) fn epoch_height(&self) -> BlockHeight {
-    self.epoch_view.epoch_height()
+    self.epoch.epoch_height()
   }
 
   /// Pivot hash of the epoch containing this block in the retained view.
   pub(crate) fn epoch_id(&self) -> H256 {
-    self.epoch_view.state().epoch_id
+    self.epoch.epoch_id()
   }
 
   /// Core execution-order number; skipped blocks have no number.
   pub(crate) fn block_number(&self) -> Option<BlockNumber> {
     match self.block_index {
       BlockIndex::Ordered(index) => {
-        Some(self.epoch_view.local_artifacts().start_block_number + index as u64)
+        Some(self.epoch.local_artifacts().start_block_number + index as u64)
       }
       BlockIndex::Skipped(_) => None,
     }

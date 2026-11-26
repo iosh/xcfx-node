@@ -11,7 +11,7 @@ use cfx_types::{H128, H256, Space};
 use primitives::{filter::LogFilter, log_entry::LocalizedLogEntry};
 
 use crate::{
-  chain::EpochView,
+  chain::EpochRecord,
   logs::{
     EpochCursor, FilterChanges, LogChanges, LogFilterInput, LogIndexScope, LogQueryError,
     PendingTransactionFilter, visit_local_logs,
@@ -35,7 +35,7 @@ enum FilterKind {
   Logs {
     filter: LogFilter,
     cursor: EpochCursor,
-    removed: Vec<Arc<EpochView>>,
+    removed: Vec<Arc<EpochRecord>>,
   },
   Blocks {
     space: Space,
@@ -194,7 +194,7 @@ impl Filters {
             if next.report(epoch) {
               match space {
                 Space::Native => hashes.extend(runtime.log_block_hashes(epoch)?),
-                Space::Ethereum => hashes.push(view.state().epoch_id),
+                Space::Ethereum => hashes.push(view.epoch_id()),
               }
             }
           }

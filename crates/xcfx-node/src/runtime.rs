@@ -16,7 +16,7 @@ use mining::PreparedBlock;
 
 use crate::{
   block_producer::RuntimeBlock,
-  chain::{BlockGraph, ChainHistory, EpochView},
+  chain::{BlockGraph, ChainHistory, ChainHistoryCheckpoint, EpochExecutionView},
   chain_spec::ChainSpec,
   execution::{TransactionExecutionDisposition, execute_ordered_epoch},
   fork::ForkClient,
@@ -37,6 +37,7 @@ use crate::{
     AccountKey, TransactionPool, TransactionPoolCheckpoint, TransactionPoolPolicy,
   },
 };
+use cfx_parameters::consensus::DEFERRED_STATE_EPOCH_COUNT;
 use cfx_statedb::{Result as StateResult, global_params::TOTAL_GLOBAL_PARAMS};
 use cfx_types::{Address, AddressWithSpace, H256, U256};
 use cfxkey::KeyPair;
@@ -64,6 +65,7 @@ pub(crate) use reorg::{
 pub(crate) use simulation::RuntimeSimulationError;
 use std::{
   collections::BTreeMap,
+  num::NonZeroUsize,
   sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -153,8 +155,36 @@ struct RuntimeState {
   effective_state: EffectiveState,
 }
 
+impl RuntimeState {
+  fn retain_state_history(&mut self, limit: Option<NonZeroUsize>, depths: ConfirmationDepths) {
+    let Some(limit) = limit else { return };
+    let latest_state = self.history.latest_state_height();
+    let recent_depth = (limit.get() - 1) as u64;
+    let recent_from = latest_state.saturating_sub(recent_depth);
+    // Start from latest_state after the deepest permitted rollback. Retain
+    // its recent window and every following state that will become confirmed
+    // as the chain advances; evicted versions cannot be reconstructed.
+    let recovery_from = self
+      .epoch_positions
+      .reorg_boundary()
+      .saturating_sub(DEFERRED_STATE_EPOCH_COUNT - 1)
+      .saturating_sub(recent_depth.max(depths.confirmed));
+    let initial = self.history.epochs()[0].epoch_height();
+    // Stable selectors and the reset origin can lie outside this window.
+    let pinned = [
+      initial,
+      self.epoch_positions.confirmed.height,
+      self.epoch_positions.finalized.height,
+      self.epoch_positions.checkpoint.height,
+    ];
+    self
+      .history
+      .retain_states_from(recent_from.min(recovery_from).max(initial), &pinned);
+  }
+}
+
 struct ResetState {
-  initial_view: Arc<EpochView>,
+  initial_view: Arc<EpochExecutionView>,
 }
 
 impl ResetState {
@@ -164,14 +194,14 @@ impl ResetState {
     production_defaults: &ProductionDefaults,
     confirmation_depths: ConfirmationDepths,
   ) -> RuntimeState {
-    let reset_base_timestamp = self.initial_view.execution_parent().timestamp;
+    let reset_base_timestamp = self.initial_view.record().execution_parent().timestamp;
     let history = ChainHistory::from_initial(Arc::clone(&self.initial_view));
-    let effective_state = EffectiveState::from_committed(history.optimistic_head().state());
+    let effective_state = EffectiveState::from_committed(history.execution_head().state());
 
     RuntimeState {
-      graph: BlockGraph::new(self.initial_view.execution_parent()),
+      graph: BlockGraph::new(self.initial_view.record().execution_parent()),
       epoch_positions: derive_epoch_positions(
-        &self.initial_view,
+        self.initial_view.record(),
         None,
         history.latest_state_height(),
         confirmation_depths,
@@ -186,7 +216,7 @@ impl ResetState {
 }
 
 struct Checkpoint {
-  history_head: Arc<EpochView>,
+  history: ChainHistoryCheckpoint,
   graph: BlockGraph,
   epoch_positions: EpochPositions,
   transaction_pool: TransactionPoolCheckpoint,
@@ -198,7 +228,7 @@ struct Checkpoint {
 impl Checkpoint {
   fn capture(runtime_state: &RuntimeState) -> Self {
     Self {
-      history_head: Arc::clone(runtime_state.history.optimistic_head()),
+      history: runtime_state.history.capture_checkpoint(),
       graph: runtime_state.graph.clone(),
       epoch_positions: runtime_state.epoch_positions,
       transaction_pool: runtime_state.transaction_pool.capture_checkpoint(),
@@ -215,7 +245,7 @@ impl Checkpoint {
   ) -> RuntimeState {
     let history = current_runtime_state
       .history
-      .rebuild_through(&self.history_head);
+      .restore_checkpoint(&self.history);
 
     RuntimeState {
       history,
@@ -238,6 +268,7 @@ pub(crate) struct RuntimeConfig {
   pub(crate) production_defaults: ProductionDefaults,
   pub(crate) transaction_pool_policy: TransactionPoolPolicy,
   pub(crate) max_state_controls: usize,
+  pub(crate) state_history_limit: Option<NonZeroUsize>,
   pub(crate) confirmed_depth: u64,
   pub(crate) finalized_depth: u64,
 }
@@ -249,6 +280,7 @@ pub(crate) struct NodeRuntime {
   impersonation: ImpersonationState,
   transaction_pool_policy: TransactionPoolPolicy,
   max_state_controls: usize,
+  state_history_limit: Option<NonZeroUsize>,
   confirmation_depths: ConfirmationDepths,
   reset_state: ResetState,
   runtime_state: RuntimeState,
@@ -274,7 +306,7 @@ impl NodeRuntime {
 
     Ok(Self::from_initial(
       config,
-      Arc::new(EpochView::from_genesis(genesis)),
+      Arc::new(EpochExecutionView::from_genesis(genesis)),
     ))
   }
 
@@ -287,17 +319,18 @@ impl NodeRuntime {
     globals: [U256; TOTAL_GLOBAL_PARAMS],
     allocations: BTreeMap<AddressWithSpace, U256>,
   ) -> Result<Self, BalanceChangeError> {
-    let initial_view = EpochView::from_fork(client, globals, allocations)?;
+    let initial_view = EpochExecutionView::from_fork(client, globals, allocations)?;
     Ok(Self::from_initial(config, Arc::new(initial_view)))
   }
 
-  fn from_initial(config: RuntimeConfig, initial_view: Arc<EpochView>) -> Self {
+  fn from_initial(config: RuntimeConfig, initial_view: Arc<EpochExecutionView>) -> Self {
     let RuntimeConfig {
       chain_spec,
       signing_keys,
       production_defaults,
       transaction_pool_policy,
       max_state_controls,
+      state_history_limit,
       confirmed_depth,
       finalized_depth,
     } = config;
@@ -319,6 +352,7 @@ impl NodeRuntime {
       impersonation: ImpersonationState::default(),
       transaction_pool_policy,
       max_state_controls,
+      state_history_limit,
       confirmation_depths,
       reset_state,
       runtime_state,
@@ -433,7 +467,7 @@ impl NodeRuntime {
 
     let next_overlay = self.runtime_state.state_overlay.with_appended(batch);
     let next_effective_state = EffectiveState::prepare(
-      self.runtime_state.history.optimistic_head().state(),
+      self.runtime_state.history.execution_head().state(),
       &next_overlay,
     )?;
     let account_nonces = self.read_nonces_for_pool_reconciliation(batch, &next_effective_state)?;
@@ -531,7 +565,7 @@ impl NodeRuntime {
     self
       .runtime_state
       .history
-      .optimistic_head()
+      .head_record()
       .execution_parent()
       .timestamp
   }
@@ -590,8 +624,8 @@ impl NodeRuntime {
     prepared: PreparedBlock,
   ) -> Result<RuntimeCommitOutcome, RuntimeBlockProductionError> {
     let (runtime_block, next_environment, transactions_to_drop) = prepared.into_parts();
-    let parent = Arc::clone(self.runtime_state.history.optimistic_head());
-    let parent_block = parent.execution_parent();
+    let parent = Arc::clone(self.runtime_state.history.execution_head());
+    let parent_block = parent.record().execution_parent();
     let block_timestamp = runtime_block.header().timestamp();
     let block_gas_limit = *runtime_block.header().gas_limit();
 
@@ -619,7 +653,7 @@ impl NodeRuntime {
       "block gas limit {block_gas_limit} must be within [{gas_lower}, {gas_upper}]",
     );
 
-    let start_block_number = parent.next_epoch_start_block_number();
+    let start_block_number = parent.record().next_epoch_start_block_number();
     let execution_state = Arc::clone(self.runtime_state.effective_state.state());
 
     let (executed, account_nonces) = execute_ordered_epoch(
@@ -662,7 +696,7 @@ impl NodeRuntime {
       );
 
     let graph_block = executed.pivot_block().clone();
-    let next_head = Arc::new(EpochView::from_executed_epoch(
+    let next_head = Arc::new(EpochExecutionView::from_executed_epoch(
       self.chain_spec.machine(),
       executed,
       Vec::new(),
@@ -680,7 +714,7 @@ impl NodeRuntime {
       .history
       .append_executed_epoch(Arc::clone(&next_head));
     self.runtime_state.epoch_positions = derive_epoch_positions(
-      &self.reset_state.initial_view,
+      self.reset_state.initial_view.record(),
       Some(self.runtime_state.epoch_positions),
       self.runtime_state.history.latest_state_height(),
       self.confirmation_depths,
@@ -694,6 +728,9 @@ impl NodeRuntime {
 
     self.runtime_state.state_overlay = StateOverlay::empty();
     self.runtime_state.effective_state = EffectiveState::from_committed(next_head.state());
+    self
+      .runtime_state
+      .retain_state_history(self.state_history_limit, self.confirmation_depths);
 
     Ok(RuntimeCommitOutcome {
       change: before_append.finish(&self.runtime_state, block_is_new),

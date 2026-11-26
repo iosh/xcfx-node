@@ -195,7 +195,7 @@ impl NodeCall<'_, '_> {
       .runtime_mut()
       .mine_with_referees(referees)
       .map_err(|error| ChainControlError::Operation { error, network })?;
-    let hash = outcome.change.history().new_head().state().epoch_id;
+    let hash = outcome.change.history().new_head().epoch_id();
     self.worker.committed(MiningCause::Manual(self.id), outcome);
     Ok(hash)
   }

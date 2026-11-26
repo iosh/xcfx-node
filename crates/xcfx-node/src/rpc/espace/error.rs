@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::{
   rpc::protocol::RpcError,
-  runtime::{RuntimeSimulationError, RuntimeTransactionError, StateSelectionError},
+  runtime::{RuntimeSimulationError, RuntimeTransactionError},
   state::balance::BalanceChangeError,
   virtual_execution::{SimulationFailure, VirtualExecutionError},
 };
@@ -58,11 +58,6 @@ pub(in crate::rpc) fn transaction_error(error: RuntimeTransactionError) -> RpcEr
 
 pub(super) fn simulation_error(error: RuntimeSimulationError) -> RpcError {
   match error {
-    RuntimeSimulationError::Selection(StateSelectionError::Unavailable(error)) => RpcError {
-      code: -32602,
-      message: error.to_string(),
-      data: None,
-    },
     RuntimeSimulationError::Selection(error) => state_selection_error(error),
     RuntimeSimulationError::Simulation(error) => virtual_execution_error(error),
   }

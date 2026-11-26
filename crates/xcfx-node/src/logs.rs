@@ -11,7 +11,7 @@ use primitives::{
 use thiserror::Error;
 
 use crate::{
-  chain::EpochView, fork::ForkReadError, runtime::ChainChange,
+  chain::EpochRecord, fork::ForkReadError, runtime::ChainChange,
   runtime_transaction::RuntimeTransaction,
 };
 
@@ -73,7 +73,7 @@ pub(crate) enum LogIndexScope {
 /// Assigns positions before matching and clones only matching entries.
 /// A consumer can stop projection without materializing the remaining logs.
 pub(crate) fn visit_local_logs(
-  view: &Arc<EpochView>,
+  view: &Arc<EpochRecord>,
   filter: &LogFilterParams,
   index_scope: LogIndexScope,
   mut visit: impl FnMut(LocalizedLogEntry) -> ControlFlow<()>,
@@ -173,7 +173,7 @@ impl EpochCursor {
 
   /// Returns only previously reported epochs, newest first, while the change
   /// still pins their old execution results.
-  pub(crate) fn retract(&mut self, change: &ChainChange) -> Vec<Arc<EpochView>> {
+  pub(crate) fn retract(&mut self, change: &ChainChange) -> Vec<Arc<EpochRecord>> {
     let removed = change
       .history()
       .removed()

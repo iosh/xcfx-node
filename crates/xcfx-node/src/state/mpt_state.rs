@@ -104,7 +104,7 @@ impl MptStateVersion {
           .collect::<BTreeMap<_, _>>();
 
         for (delta_key, value) in intermediate.mpt.iter() {
-          let snapshot_key = StorageKeyWithSpace::from_delta_mpt_key(delta_key).to_key_bytes();
+          let snapshot_key = StorageKeyWithSpace::from_delta_mpt_key(&delta_key).to_key_bytes();
 
           match value {
             MptValue::None => {

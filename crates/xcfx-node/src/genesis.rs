@@ -880,6 +880,7 @@ mod tests {
         signing_keys: Default::default(),
         transaction_pool_policy: TransactionPoolPolicy::new(1_024),
         max_state_controls: 0,
+        state_history_limit: config.state_history_limit,
         confirmed_depth: config.confirmed_depth,
         finalized_depth: config.finalized_depth,
       },
@@ -892,13 +893,14 @@ mod tests {
     let sender = DEV_GENESIS_KEY_PAIR.address().with_native_space();
     let receiver = DEV_GENESIS_KEY_PAIR_2.address().with_native_space();
 
-    let parent_view = runtime.optimistic_head();
+    let parent_view = runtime.execution_head();
     let parent_state = open_committed_state(&parent_view.state().version);
     let parent_sender_balance = parent_state.balance(&sender).unwrap();
     let parent_receiver_balance = parent_state.balance(&receiver).unwrap();
     let parent_total_issued = parent_state.total_issued_tokens();
 
     let parent_artifacts = parent_view
+      .record()
       .artifacts()
       .expect("Local Genesis must retain its execution artifacts");
     let genesis_hash = parent_artifacts.pivot_block().hash();
@@ -906,8 +908,9 @@ mod tests {
     let commit_outcome = runtime
       .execute_and_commit_single_block_epoch(RuntimeBlock::from_recovered_block(block))
       .expect("the fixed Core transfer block must execute");
-    let executed_view = runtime.optimistic_head();
+    let executed_view = runtime.execution_head();
     let artifacts = executed_view
+      .record()
       .artifacts()
       .expect("local block execution must retain its epoch artifacts");
 

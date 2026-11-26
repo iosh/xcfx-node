@@ -1,6 +1,9 @@
 //! JavaScript startup options and their conversion to the core configuration.
 
-use std::{num::NonZeroU64, time::Duration};
+use std::{
+  num::{NonZeroU64, NonZeroUsize},
+  time::Duration,
+};
 
 use cfx_types::U256;
 use napi_derive::napi;
@@ -29,6 +32,9 @@ pub struct NativeNodeOptions {
   pub fork: Option<NativeForkOptions>,
   pub max_transactions: Option<i64>,
   pub max_state_controls: Option<i64>,
+  /// Recent queryable epochs whose states are retained; defaults to 4096. Zero keeps all.
+  /// Execution dependencies and saved snapshots retain additional states as needed.
+  pub state_history_limit: Option<i64>,
   pub filter_idle_timeout_ms: Option<i64>,
   /// Enables this instance's runtime logs on stderr.
   pub logging: Option<bool>,
@@ -134,6 +140,9 @@ impl NativeNodeOptions {
     }
     if let Some(value) = self.max_state_controls {
       config.max_state_controls = value as usize;
+    }
+    if let Some(value) = self.state_history_limit {
+      config.state_history_limit = NonZeroUsize::new(value as usize);
     }
     if let Some(value) = self.filter_idle_timeout_ms {
       config.filter_idle_timeout = Duration::from_millis(value as u64);

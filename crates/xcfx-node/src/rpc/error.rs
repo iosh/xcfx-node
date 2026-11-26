@@ -36,9 +36,12 @@ pub(super) fn state_error(error: StateQueryError) -> RpcError {
 
 pub(super) fn state_selection_error(error: StateSelectionError) -> RpcError {
   match error {
-    StateSelectionError::Unavailable(_) | StateSelectionError::UnknownBlock(_) => {
-      RpcError::invalid_params()
-    }
+    StateSelectionError::Unavailable(error) => RpcError {
+      code: -32602,
+      message: error.to_string(),
+      data: None,
+    },
+    StateSelectionError::UnknownBlock(_) => RpcError::invalid_params(),
     StateSelectionError::Fork(error) => fork_error(error),
   }
 }

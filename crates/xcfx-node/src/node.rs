@@ -192,6 +192,7 @@ impl Node {
       production_defaults: ProductionDefaults::default(),
       transaction_pool_policy: TransactionPoolPolicy::new(config.max_transactions),
       max_state_controls: config.max_state_controls,
+      state_history_limit: config.state_history_limit,
       confirmed_depth: config.confirmed_depth,
       finalized_depth: config.finalized_depth,
     };

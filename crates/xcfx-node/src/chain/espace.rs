@@ -14,7 +14,7 @@ use primitives::{
 use crate::runtime_transaction::RuntimeTransaction;
 
 use super::{
-  BlockIndex, EpochArtifacts, EpochBlock, EpochTransactionIndex, EpochView, MinedBlockView,
+  BlockIndex, EpochArtifacts, EpochBlock, EpochRecord, EpochTransactionIndex, MinedBlockView,
   MinedTransactionView,
 };
 use phantom::{PhantomTransaction, recover_phantom};
@@ -253,26 +253,26 @@ impl EspaceProjection {
 /// This view does not imply that the epoch is visible to a particular RPC query.
 #[derive(Clone)]
 pub(crate) struct EspaceBlockView {
-  epoch_view: Arc<EpochView>,
+  epoch: Arc<EpochRecord>,
 }
 
 impl EspaceBlockView {
-  pub(super) fn new(epoch_view: Arc<EpochView>) -> Option<Self> {
-    epoch_view.artifacts()?;
-    Some(Self { epoch_view })
+  pub(super) fn new(epoch: Arc<EpochRecord>) -> Option<Self> {
+    epoch.artifacts()?;
+    Some(Self { epoch })
   }
 
   fn artifacts(&self) -> &EpochArtifacts {
-    self.epoch_view.local_artifacts()
+    self.epoch.local_artifacts()
   }
 
   pub(crate) fn hash(&self) -> H256 {
-    self.epoch_view.state().epoch_id
+    self.epoch.epoch_id()
   }
 
   /// An eSpace block number is its epoch height, not a Core block number.
   pub(crate) fn epoch_height(&self) -> BlockHeight {
-    self.epoch_view.epoch_height()
+    self.epoch.epoch_height()
   }
 
   pub(crate) fn pivot_header(&self) -> &BlockHeader {
@@ -445,7 +445,7 @@ impl EspaceTransactionView {
     let source = self.projected().source();
     MinedTransactionView {
       block: MinedBlockView {
-        epoch_view: Arc::clone(&self.block.epoch_view),
+        epoch: Arc::clone(&self.block.epoch),
         block_index: BlockIndex::Ordered(source.block_index),
       },
       transaction_index: source.transaction_index,

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::{
   block_producer::RuntimeBlock,
-  chain::EpochView,
+  chain::EpochRecord,
   logs::{EpochCursor, LogFilterInput, LogIndexScope, PendingTransactionFilter, visit_local_logs},
   node::{Observation, ObservationRequest},
   runtime::ChainChange,
@@ -346,7 +346,7 @@ impl SubscriptionEvents {
 }
 
 fn emit_epoch_logs(
-  view: &Arc<EpochView>,
+  view: &Arc<EpochRecord>,
   filter: &LogFilterParams,
   network: Network,
   removed: bool,

@@ -109,7 +109,7 @@ impl<'a> TransactionPreparation<'a> {
   ) -> Result<Transaction, RuntimeTransactionError> {
     let transaction_type = submission_type(&request);
     let fees = self.submission_fees(&request, transaction_type)?;
-    let view = self.history.optimistic_head();
+    let view = self.history.execution_head();
     let nonce = match request.nonce {
       Some(nonce) => nonce,
       None => {
@@ -118,8 +118,10 @@ impl<'a> TransactionPreparation<'a> {
       }
     };
     let epoch_height = match request.space {
-      RequestSpace::Native { epoch_height, .. } => epoch_height.unwrap_or(view.epoch_height()),
-      RequestSpace::Ethereum { .. } => view.epoch_height(),
+      RequestSpace::Native { epoch_height, .. } => {
+        epoch_height.unwrap_or(view.record().epoch_height())
+      }
+      RequestSpace::Ethereum { .. } => view.record().epoch_height(),
     };
     let chain_id = request.chain_id.unwrap_or_else(|| {
       self
@@ -127,7 +129,7 @@ impl<'a> TransactionPreparation<'a> {
         .chain_spec
         .machine()
         .params()
-        .chain_id(view.epoch_height(), request.space())
+        .chain_id(view.record().epoch_height(), request.space())
     });
     let template = TransactionTemplate::new(
       &request,
@@ -219,14 +221,14 @@ impl<'a> TransactionPreparation<'a> {
   }
 
   fn with_validation<T>(&self, callback: impl FnOnce(&TransactionValidationContext<'_>) -> T) -> T {
-    let view = self.history.optimistic_head();
-    let epoch_height = view.epoch_height();
+    let head = self.history.head_record();
+    let epoch_height = head.epoch_height();
     let params = self.runtime.chain_spec.machine().params();
     let spec = self
       .runtime
       .chain_spec
       .machine()
-      .spec(view.pivot_block_number(), epoch_height);
+      .spec(head.pivot_block_number(), epoch_height);
     callback(&TransactionValidationContext::new(
       params,
       &spec,

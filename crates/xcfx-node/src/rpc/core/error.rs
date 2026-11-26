@@ -52,7 +52,9 @@ pub(super) fn state<E: Into<StateQueryError>>(error: CoreStateQueryError<E>) -> 
 pub(super) fn storage_root(error: CoreStateQueryError<CoreStorageRootError>) -> RpcError {
   match error {
     CoreStateQueryError::Network(error) => invalid(error),
-    CoreStateQueryError::Query(CoreStorageRootError::Unavailable(_)) => RpcError::invalid_params(),
+    CoreStateQueryError::Query(CoreStorageRootError::Unavailable(error)) => {
+      state_selection_error(error.into())
+    }
     CoreStateQueryError::Query(error @ CoreStorageRootError::Unsupported) => RpcError {
       code: -32000,
       message: error.to_string(),

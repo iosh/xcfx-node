@@ -1,12 +1,11 @@
 //! In-memory Conflux MPT construction and access.
 
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use cfx_mpt::{
-  CompressedPathRaw, CompressedPathTrait, TrieNodeTrait, TrieProof, TrieProofNode,
-  VanillaChildrenTable, VanillaTrieNode,
+  CompressedPathRaw, CompressedPathTrait, TrieProof, TrieProofNode, VanillaChildrenTable,
   children_table::CHILDREN_COUNT,
-  merkle::compute_merkle,
+  merkle::{compute_merkle, compute_node_merkle},
   walk::{GetChildTrait, WalkStop, walk},
 };
 use cfx_storage_types::access_mode;
@@ -54,76 +53,114 @@ fn compressed_path_from_key(key: &[u8], nibble_range: Range<usize>) -> Compresse
   CompressedPathRaw::new_and_apply_mask(&key[byte_start..byte_end], path_mask)
 }
 
-/// Identifies one node occurrence within a single in-memory trie.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct NodeId(usize);
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 struct ChildLink {
   child_index: u8,
-  node_id: NodeId,
+  node: Arc<Node>,
 }
 
-/// Couples a Conflux protocol node with its in-memory child occurrences.
-struct StoredNode {
-  protocol_node: VanillaTrieNode<MerkleHash>,
-  child_links: Box<[ChildLink]>,
+/// An immutable node with a valid Merkle hash and shared subtrees and values.
+struct Node {
+  compressed_path: CompressedPathRaw,
+  // Some(empty) is Conflux's tombstone encoding; None means no physical value.
+  value: Option<Arc<[u8]>>,
+  children: Box<[ChildLink]>,
+  merkle: MerkleHash,
 }
 
-impl StoredNode {
-  fn new(protocol_node: VanillaTrieNode<MerkleHash>, child_links: Vec<ChildLink>) -> Self {
+impl Node {
+  fn new(
+    compressed_path: CompressedPathRaw,
+    value: Option<Arc<[u8]>>,
+    children: Box<[ChildLink]>,
+  ) -> Self {
+    let merkle = if value.is_none() && children.is_empty() {
+      // Only the explicit empty root has neither a value nor children.
+      MERKLE_NULL_NODE
+    } else {
+      let child_merkles = children_merkles(&children);
+      compute_merkle(
+        compressed_path.as_ref(),
+        CompressedPathRaw::second_nibble(compressed_path.path_mask()) != 0,
+        (!children.is_empty()).then_some(&child_merkles),
+        value.as_deref(),
+      )
+    };
+
     Self {
-      protocol_node,
-      child_links: child_links.into_boxed_slice(),
+      compressed_path,
+      value,
+      children,
+      merkle,
     }
   }
 
-  fn child(&self, child_index: u8) -> Option<NodeId> {
+  fn empty_root() -> Arc<Self> {
+    Arc::new(Self::new(Default::default(), None, Box::default()))
+  }
+
+  fn value_as_slice(&self) -> MptValue<&[u8]> {
+    match self.value.as_deref() {
+      None => MptValue::None,
+      Some([]) => MptValue::TombStone,
+      Some(value) => MptValue::Some(value),
+    }
+  }
+
+  fn child(&self, child_index: u8) -> Option<&Arc<Self>> {
     self
-      .child_links
+      .children
       .iter()
       .find(|link| link.child_index == child_index)
-      .map(|link| link.node_id)
+      .map(|link| &link.node)
+  }
+
+  fn with_child(&self, child_index: u8, node: Arc<Self>) -> Arc<Self> {
+    let mut children = self.children.to_vec();
+    match children.binary_search_by_key(&child_index, |link| link.child_index) {
+      Ok(index) => children[index].node = node,
+      Err(index) => children.insert(index, ChildLink { child_index, node }),
+    }
+
+    Arc::new(Self::new(
+      self.compressed_path.clone(),
+      self.value.clone(),
+      children.into_boxed_slice(),
+    ))
+  }
+
+  fn node_merkle(&self) -> MerkleHash {
+    let child_merkles = children_merkles(&self.children);
+    compute_node_merkle(
+      (!self.children.is_empty()).then_some(&child_merkles),
+      self.value.as_deref(),
+    )
   }
 
   fn proof_node(&self, path_without_first_nibble: bool) -> TrieProofNode {
     TrieProofNode::new(
-      self.protocol_node.get_children_table_ref().clone(),
-      self
-        .protocol_node
-        .value_as_slice()
-        .into_option()
-        .map(|value| value.into()),
-      self.protocol_node.compressed_path_ref().into(),
+      VanillaChildrenTable::from(children_merkles(&self.children)),
+      self.value.as_deref().map(Into::into),
+      self.compressed_path.clone(),
       path_without_first_nibble,
     )
   }
 }
 
-impl<'node> GetChildTrait<'node> for StoredNode {
-  type ChildIdType = NodeId;
+impl<'node> GetChildTrait<'node> for Node {
+  type ChildIdType = &'node Arc<Node>;
 
   fn get_child(&'node self, child_index: u8) -> Option<Self::ChildIdType> {
     self.child(child_index)
   }
 }
 
-/// Owns every node occurrence in one in-memory trie.
-#[derive(Default)]
-struct NodeArena {
-  nodes: Vec<StoredNode>,
-}
-
-impl NodeArena {
-  fn insert(&mut self, node: StoredNode) -> NodeId {
-    let node_id = NodeId(self.nodes.len());
-    self.nodes.push(node);
-    node_id
+fn children_merkles(children: &[ChildLink]) -> [MerkleHash; CHILDREN_COUNT] {
+  let mut merkles = [MERKLE_NULL_NODE; CHILDREN_COUNT];
+  for child in children {
+    merkles[usize::from(child.child_index)] = child.node.merkle;
   }
-
-  fn node(&self, node_id: NodeId) -> &StoredNode {
-    &self.nodes[node_id.0]
-  }
+  merkles
 }
 
 /// One borrowed key-value entry consumed by MPT construction.
@@ -132,55 +169,75 @@ pub(crate) struct MptEntry<'a> {
   pub(crate) value: &'a [u8],
 }
 
-/// In-memory MPT built from one complete ordered entry set.
+/// An immutable Conflux MPT whose versions share unchanged subtrees.
+#[derive(Clone)]
 pub(crate) struct Mpt {
-  arena: NodeArena,
-  root: NodeId,
+  root: Arc<Node>,
 }
 
 impl Mpt {
   pub(crate) fn build<'a>(entries: impl IntoIterator<Item = MptEntry<'a>>) -> Self {
     let ordered_entries = entries.into_iter().collect::<Vec<_>>();
 
-    let mut arena = NodeArena::default();
     let root = if ordered_entries.is_empty() {
-      arena.insert(StoredNode::new(VanillaTrieNode::default(), Vec::new()))
+      Node::empty_root()
     } else {
-      build_node(&mut arena, &ordered_entries, 0, true).0
+      build_node(&ordered_entries, 0, true)
     };
 
-    Self { arena, root }
+    Self { root }
+  }
+
+  /// Applies physical changes without modifying this version.
+  ///
+  /// None removes the key; Some(empty) stores a tombstone. Each changed path
+  /// is copied and hashed, while untouched nodes and their values stay shared.
+  pub(crate) fn apply(
+    &self,
+    changes: impl IntoIterator<Item = (Vec<u8>, Option<Box<[u8]>>)>,
+  ) -> Self {
+    let mut root = Arc::clone(&self.root);
+    for (key, value) in changes {
+      root = match value {
+        Some(value) => insert_value(&root, &key, Arc::from(value)),
+        None => remove_value(&root, &key, true)
+          .expect("physical deletion always preserves the explicit MPT root"),
+      };
+    }
+    Self { root }
   }
 
   pub(crate) fn merkle_root(&self) -> MerkleHash {
-    *self.arena.node(self.root).protocol_node.get_merkle()
+    self.root.merkle
   }
 
   pub(crate) fn get(&self, key: &[u8]) -> MptValue<&[u8]> {
     self
       .node_at(key)
-      .map_or(MptValue::None, |node| node.protocol_node.value_as_slice())
+      .map_or(MptValue::None, Node::value_as_slice)
   }
 
   /// Hashes an exact trie node's value and children, excluding its compressed path.
   pub(crate) fn node_merkle(&self, key: &[u8]) -> Option<MerkleHash> {
-    self
-      .node_at(key)
-      .map(|node| node.protocol_node.get_merkle_hash_wo_compressed_path())
+    self.node_at(key).map(Node::node_merkle)
   }
 
-  fn node_at(&self, key: &[u8]) -> Option<&StoredNode> {
-    let mut node_id = self.root;
+  /// Looks up an exact node hash while preserving a tombstone at that key.
+  /// Like `node_merkle`, the hash excludes the node's compressed path.
+  pub(crate) fn node_merkle_or_tombstone(&self, key: &[u8]) -> MptValue<MerkleHash> {
+    match self.node_at(key) {
+      None => MptValue::None,
+      Some(node) if node.value_as_slice().is_tombstone() => MptValue::TombStone,
+      Some(node) => MptValue::Some(node.node_merkle()),
+    }
+  }
+
+  fn node_at(&self, key: &[u8]) -> Option<&Node> {
+    let mut node = self.root.as_ref();
     let mut key_remaining = key;
 
     loop {
-      let node = self.arena.node(node_id);
-
-      match walk::<access_mode::Read, _>(
-        key_remaining,
-        &node.protocol_node.compressed_path_ref(),
-        node,
-      ) {
+      match walk::<access_mode::Read, _>(key_remaining, &node.compressed_path, node) {
         WalkStop::Arrived => return Some(node),
         WalkStop::PathDiverted { .. } | WalkStop::ChildNotFound { .. } => {
           return None;
@@ -190,7 +247,7 @@ impl Mpt {
           child_node,
           ..
         } => {
-          node_id = child_node;
+          node = child_node.as_ref();
           key_remaining = remaining;
         }
       }
@@ -203,17 +260,12 @@ impl Mpt {
     }
 
     let mut proof_nodes = Vec::new();
-    let mut node_id = self.root;
+    let mut node = self.root.as_ref();
     let mut key_remaining = key;
     let mut path_without_first_nibble = false;
 
     loop {
-      let node = self.arena.node(node_id);
-      let stop = walk::<access_mode::Read, _>(
-        key_remaining,
-        &node.protocol_node.compressed_path_ref(),
-        node,
-      );
+      let stop = walk::<access_mode::Read, _>(key_remaining, &node.compressed_path, node);
 
       proof_nodes.push(node.proof_node(path_without_first_nibble));
 
@@ -224,16 +276,232 @@ impl Mpt {
           child_node,
           ..
         } => {
-          path_without_first_nibble = CompressedPathRaw::has_second_nibble(
-            node.protocol_node.compressed_path_ref().path_mask(),
-          );
-          node_id = child_node;
+          path_without_first_nibble =
+            CompressedPathRaw::has_second_nibble(node.compressed_path.path_mask());
+          node = child_node.as_ref();
           key_remaining = remaining;
         }
       }
     }
     TrieProof::new(proof_nodes).expect("nodes collected from an MPT path form a valid proof")
   }
+
+  pub(crate) fn iter(&self) -> MptIterator<'_> {
+    MptIterator::from_subtree(&self.root, Default::default())
+  }
+
+  pub(crate) fn iter_prefix(&self, prefix: &[u8]) -> MptIterator<'_> {
+    let mut node = self.root.as_ref();
+    let mut path = CompressedPathRaw::default();
+    let mut key_remaining = prefix;
+
+    loop {
+      match walk::<access_mode::Write, _>(key_remaining, &node.compressed_path, node) {
+        WalkStop::Arrived
+        | WalkStop::PathDiverted {
+          key_child_index: None,
+          ..
+        } => return MptIterator::from_subtree(node, path),
+        WalkStop::PathDiverted { .. } | WalkStop::ChildNotFound { .. } => {
+          return MptIterator {
+            pending: Vec::new(),
+          };
+        }
+        WalkStop::Descent {
+          child_index,
+          child_node,
+          key_remaining: remaining,
+        } => {
+          path = CompressedPathRaw::join_connected_paths(
+            &path,
+            child_index,
+            &child_node.compressed_path,
+          );
+          node = child_node.as_ref();
+          key_remaining = remaining;
+        }
+      }
+    }
+  }
+}
+
+/// Ordered physical entries; reconstructed keys are owned and values borrow the trie.
+pub(crate) struct MptIterator<'a> {
+  pending: Vec<(&'a Node, CompressedPathRaw)>,
+}
+
+impl<'a> MptIterator<'a> {
+  fn from_subtree(node: &'a Node, path: CompressedPathRaw) -> Self {
+    Self {
+      pending: vec![(node, path)],
+    }
+  }
+}
+
+impl<'a> Iterator for MptIterator<'a> {
+  type Item = (Vec<u8>, MptValue<&'a [u8]>);
+
+  fn next(&mut self) -> Option<Self::Item> {
+    while let Some((node, path)) = self.pending.pop() {
+      for child in node.children.iter().rev() {
+        let child_path = CompressedPathRaw::join_connected_paths(
+          &path,
+          child.child_index,
+          &child.node.compressed_path,
+        );
+        self.pending.push((&child.node, child_path));
+      }
+
+      if node.value.is_some() {
+        return Some((path.path_slice().to_vec(), node.value_as_slice()));
+      }
+    }
+    None
+  }
+}
+
+fn insert_value(node: &Arc<Node>, key: &[u8], value: Arc<[u8]>) -> Arc<Node> {
+  match walk::<access_mode::Write, _>(key, &node.compressed_path, node.as_ref()) {
+    WalkStop::Arrived => {
+      if node.value.as_deref() == Some(value.as_ref()) {
+        return Arc::clone(node);
+      }
+      Arc::new(Node::new(
+        node.compressed_path.clone(),
+        Some(value),
+        node.children.clone(),
+      ))
+    }
+    WalkStop::ChildNotFound {
+      child_index,
+      key_remaining,
+    } => {
+      let child = Arc::new(Node::new(key_remaining.into(), Some(value), Box::default()));
+      node.with_child(child_index, child)
+    }
+    WalkStop::Descent {
+      key_remaining,
+      child_index,
+      child_node,
+    } => {
+      let child = insert_value(child_node, key_remaining, value);
+      if Arc::ptr_eq(child_node, &child) {
+        Arc::clone(node)
+      } else {
+        node.with_child(child_index, child)
+      }
+    }
+    WalkStop::PathDiverted {
+      key_child_index,
+      key_remaining,
+      matched_path,
+      unmatched_child_index,
+      unmatched_path_remaining,
+    } => {
+      let old_child = Arc::new(Node::new(
+        unmatched_path_remaining,
+        node.value.clone(),
+        node.children.clone(),
+      ));
+      let mut children = vec![ChildLink {
+        child_index: unmatched_child_index,
+        node: old_child,
+      }];
+      let parent_value = match key_child_index {
+        None => Some(value),
+        Some(child_index) => {
+          children.push(ChildLink {
+            child_index,
+            node: Arc::new(Node::new(key_remaining.into(), Some(value), Box::default())),
+          });
+          children.sort_unstable_by_key(|link| link.child_index);
+          None
+        }
+      };
+      Arc::new(Node::new(
+        matched_path,
+        parent_value,
+        children.into_boxed_slice(),
+      ))
+    }
+  }
+}
+
+fn remove_value(node: &Arc<Node>, key: &[u8], is_root: bool) -> Option<Arc<Node>> {
+  let children = match walk::<access_mode::Read, _>(key, &node.compressed_path, node.as_ref()) {
+    WalkStop::Arrived => {
+      if node.value.is_none() {
+        return Some(Arc::clone(node));
+      }
+      return normalize_node(
+        node.compressed_path.clone(),
+        None,
+        node.children.clone(),
+        is_root,
+      );
+    }
+    WalkStop::PathDiverted { .. } | WalkStop::ChildNotFound { .. } => {
+      return Some(Arc::clone(node));
+    }
+    WalkStop::Descent {
+      key_remaining,
+      child_index,
+      child_node,
+    } => {
+      let child = remove_value(child_node, key_remaining, false);
+      if child
+        .as_ref()
+        .is_some_and(|child| Arc::ptr_eq(child_node, child))
+      {
+        return Some(Arc::clone(node));
+      }
+
+      let mut children = node.children.to_vec();
+      let index = children
+        .binary_search_by_key(&child_index, |link| link.child_index)
+        .expect("a descended child must exist in the node's child links");
+      match child {
+        Some(child) => children[index].node = child,
+        None => {
+          children.remove(index);
+        }
+      }
+      children.into_boxed_slice()
+    }
+  };
+  normalize_node(
+    node.compressed_path.clone(),
+    node.value.clone(),
+    children,
+    is_root,
+  )
+}
+
+fn normalize_node(
+  path: CompressedPathRaw,
+  value: Option<Arc<[u8]>>,
+  children: Box<[ChildLink]>,
+  is_root: bool,
+) -> Option<Arc<Node>> {
+  if !is_root && value.is_none() {
+    match children.as_ref() {
+      [] => return None,
+      [child] => {
+        let path = CompressedPathRaw::join_connected_paths(
+          &path,
+          child.child_index,
+          &child.node.compressed_path,
+        );
+        return Some(Arc::new(Node::new(
+          path,
+          child.node.value.clone(),
+          child.node.children.clone(),
+        )));
+      }
+      _ => {}
+    }
+  }
+  Some(Arc::new(Node::new(path, value, children)))
 }
 
 fn index_key_byte_len(value_count: usize) -> usize {
@@ -280,33 +548,21 @@ pub(crate) fn indexed_mpt_root<'a>(values: impl ExactSizeIterator<Item = &'a [u8
       .map(|(key, value)| MptEntry { key, value }),
   );
 
-  let root = mpt.arena.node(mpt.root);
-
   // Conflux list commitments omit an explicit root whose only child is zero.
-  if let [only_child] = root.child_links.as_ref() {
+  if let [only_child] = mpt.root.children.as_ref() {
     assert_eq!(
       only_child.child_index, 0,
       "an indexed MPT's only root child must have index zero",
     );
 
-    return *mpt
-      .arena
-      .node(only_child.node_id)
-      .protocol_node
-      .get_merkle();
+    return only_child.node.merkle;
   }
 
   mpt.merkle_root()
 }
 
-/// Builds one node from a non-empty ordered entry range and returns
-/// both its arena identity and protocol Merkle hash.
-fn build_node(
-  arena: &mut NodeArena,
-  entries: &[MptEntry<'_>],
-  path_start: usize,
-  is_root: bool,
-) -> (NodeId, MerkleHash) {
+/// Builds from the complete ordered range independently of incremental updates.
+fn build_node(entries: &[MptEntry<'_>], path_start: usize, is_root: bool) -> Arc<Node> {
   let path_end = if is_root {
     path_start
   } else {
@@ -320,14 +576,13 @@ fn build_node(
   };
 
   let mut next_entry = 0;
-  let node_value: Option<Box<[u8]>> = if nibble_len(entries[0].key) == path_end {
+  let node_value = if nibble_len(entries[0].key) == path_end {
     next_entry = 1;
-    Some(entries[0].value.into())
+    Some(Arc::<[u8]>::from(entries[0].value))
   } else {
     None
   };
 
-  let mut child_merkles = [MERKLE_NULL_NODE; CHILDREN_COUNT];
   let mut child_links = Vec::new();
 
   while next_entry < entries.len() {
@@ -340,77 +595,45 @@ fn build_node(
       next_entry += 1;
     }
 
-    let (node_id, merkle) = build_node(
-      arena,
-      &entries[group_start..next_entry],
-      path_end + 1,
-      false,
-    );
-
-    child_merkles[usize::from(child_index)] = merkle;
     child_links.push(ChildLink {
       child_index,
-      node_id,
+      node: build_node(&entries[group_start..next_entry], path_end + 1, false),
     });
   }
 
-  let children = (!child_links.is_empty()).then_some(&child_merkles);
-  let merkle = compute_merkle(
-    compressed_path.as_ref(),
-    !path_start.is_multiple_of(2),
-    children,
-    node_value.as_deref(),
-  );
-
-  let node = VanillaTrieNode::new(
-    merkle,
-    VanillaChildrenTable::from(child_merkles),
-    node_value,
+  Arc::new(Node::new(
     compressed_path,
-  );
-  let node_id = arena.insert(StoredNode::new(node, child_links));
-
-  (node_id, merkle)
+    node_value,
+    child_links.into_boxed_slice(),
+  ))
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
-  use cfx_mpt::{CompressedPathTrait, TrieNodeTrait, VanillaChildrenTable, merkle::compute_merkle};
-
   use hex_literal::hex;
 
-  fn masked_leaf(raw_path: u8) -> VanillaTrieNode<MerkleHash> {
+  fn masked_leaf(raw_path: u8) -> Arc<Node> {
     const VALUE: &[u8] = &[0xaa];
 
     let compressed_path =
       CompressedPathRaw::new(&[raw_path], CompressedPathRaw::first_nibble_mask());
-    let merkle = compute_merkle(compressed_path.as_ref(), true, None, Some(VALUE));
-
-    VanillaTrieNode::new(
-      merkle,
-      VanillaChildrenTable::default(),
-      Some(VALUE.into()),
+    Arc::new(Node::new(
       compressed_path,
-    )
+      Some(VALUE.into()),
+      Box::default(),
+    ))
   }
 
   #[test]
-  fn arena_preserves_distinct_nodes_with_the_same_merkle_hash() {
+  fn nodes_preserve_distinct_paths_with_the_same_merkle_hash() {
     let first_leaf = masked_leaf(0x10);
     let second_leaf = masked_leaf(0x20);
-    let mut arena = NodeArena::default();
-    let first_leaf_id = arena.insert(StoredNode::new(first_leaf, Vec::new()));
-    let second_leaf_id = arena.insert(StoredNode::new(second_leaf, Vec::new()));
 
-    let first_leaf = &arena.node(first_leaf_id).protocol_node;
-    let second_leaf = &arena.node(second_leaf_id).protocol_node;
-
-    assert_eq!(first_leaf.get_merkle(), second_leaf.get_merkle());
-    assert_eq!(first_leaf.compressed_path_ref().path_slice, &[0x10]);
-    assert_eq!(second_leaf.compressed_path_ref().path_slice, &[0x20]);
-
-    assert_ne!(first_leaf_id, second_leaf_id);
+    assert_eq!(first_leaf.merkle, second_leaf.merkle);
+    assert_eq!(first_leaf.compressed_path.path_slice(), &[0x10]);
+    assert_eq!(second_leaf.compressed_path.path_slice(), &[0x20]);
+    assert!(!Arc::ptr_eq(&first_leaf, &second_leaf));
   }
 
   #[test]

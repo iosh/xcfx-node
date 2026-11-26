@@ -333,7 +333,7 @@ impl NodeRuntime {
       }
       return Ok(block.epoch_height());
     }
-    if let Some(client) = self.reset_state.initial_view.fork_client() {
+    if let Some(client) = self.reset_state.initial_view.record().fork_client() {
       if let Some(epoch) = client.history_epoch_by_hash(hash, space == Space::Ethereum)? {
         return Ok(epoch);
       }
@@ -345,7 +345,7 @@ impl NodeRuntime {
     if let Some(block) = self.mined_block_by_number(number) {
       return Ok((block.epoch_height(), block.hash()));
     }
-    if let Some(client) = self.reset_state.initial_view.fork_client() {
+    if let Some(client) = self.reset_state.initial_view.record().fork_client() {
       if let Some(block) = client.core_block(HistoryBlockId::Number(number), false)? {
         let epoch = block
           .epoch_number

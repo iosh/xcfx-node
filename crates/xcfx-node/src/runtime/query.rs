@@ -21,8 +21,8 @@ use thiserror::Error;
 
 use crate::{
   chain::{
-    EpochHistoryView, EpochView, EspaceTransactionView, MinedBlockView, MinedTransactionView,
-    TransactionReceiptView,
+    EpochExecutionView, EpochHistoryView, EpochRecord, EspaceTransactionView, MinedBlockView,
+    MinedTransactionView, TransactionReceiptView,
   },
   chain_spec::{ChainIds, ChainSpec},
   fork::{ForkBase, ForkClient, ForkReadError},
@@ -34,7 +34,7 @@ use super::{CheckpointId, EpochPositions, NodeRuntime};
 
 /// Chain identity, positions and pool count captured during one Runtime operation.
 pub(crate) struct ChainStatus {
-  head: Arc<EpochView>,
+  head: Arc<EpochRecord>,
   chain_ids: ChainIds,
   positions: EpochPositions,
   latest_state: BlockHeight,
@@ -43,7 +43,7 @@ pub(crate) struct ChainStatus {
 
 impl ChainStatus {
   pub(crate) fn best_hash(&self) -> H256 {
-    self.head.state().epoch_id
+    self.head.epoch_id()
   }
 
   pub(crate) fn epoch_height(&self) -> BlockHeight {
@@ -82,6 +82,7 @@ impl ChainStatus {
 pub(crate) struct RuntimeLimits {
   pub(crate) max_transactions: usize,
   pub(crate) max_state_controls: usize,
+  pub(crate) state_history_limit: usize,
 }
 
 /// Describes a live checkpoint without retaining its recoverable state.
@@ -145,7 +146,7 @@ impl From<StateReadError> for StateQueryError {
 }
 
 enum StateSource<'a> {
-  Local(&'a EpochView),
+  Local(&'a EpochExecutionView),
   Fork {
     client: &'a ForkClient,
     epoch_height: BlockHeight,
@@ -164,6 +165,7 @@ impl NodeRuntime {
     RuntimeLimits {
       max_transactions: self.transaction_pool_policy.max_transactions,
       max_state_controls: self.max_state_controls,
+      state_history_limit: self.state_history_limit.map_or(0, |limit| limit.get()),
     }
   }
 
@@ -173,18 +175,18 @@ impl NodeRuntime {
 
   pub(crate) fn checkpoints(&self) -> impl Iterator<Item = CheckpointInfo> + '_ {
     self.checkpoints.iter().map(|(&sequence, checkpoint)| {
-      let head = &checkpoint.history_head;
+      let head = checkpoint.history.head();
       CheckpointInfo {
         id: self.checkpoint_id(sequence),
         epoch_height: head.epoch_height(),
         core_block_number: head.pivot_block_number(),
-        hash: head.state().epoch_id,
+        hash: head.epoch_id(),
       }
     })
   }
 
   pub(crate) fn chain_status(&self) -> ChainStatus {
-    let head = Arc::clone(self.runtime_state.history.optimistic_head());
+    let head = Arc::clone(self.runtime_state.history.head_record());
     let params = self.chain_spec.machine().params();
     let chain_ids = ChainIds {
       chain_id: params.chain_id(head.epoch_height(), Space::Native),
@@ -206,7 +208,7 @@ impl NodeRuntime {
   }
 
   pub(super) fn espace_gas_price_at(history: &crate::chain::ChainHistory) -> U256 {
-    let prices = history.optimistic_head().execution_parent().base_price;
+    let prices = history.head_record().execution_parent().base_price;
     prices.map_or(U256::from(GAS_PRICE_DEFAULT_VALUE), |prices| {
       prices[Space::Ethereum]
     })
@@ -229,27 +231,23 @@ impl NodeRuntime {
 
   /// Returns the pivot hash at the current mined tip, including a fixed fork base.
   pub(crate) fn best_block_hash(&self) -> H256 {
-    self
-      .runtime_state
-      .history
-      .optimistic_head()
-      .state()
-      .epoch_id
+    self.runtime_state.history.head_record().epoch_id()
   }
 
-  pub(crate) fn optimistic_head(&self) -> Arc<EpochView> {
-    Arc::clone(self.runtime_state.history.optimistic_head())
+  /// The executed tip, including states not yet queryable through standard selectors.
+  pub(crate) fn execution_head(&self) -> Arc<EpochExecutionView> {
+    Arc::clone(self.runtime_state.history.execution_head())
   }
 
   /// The original remote identity, unchanged by local execution or reset.
   pub(crate) fn fork_base(&self) -> Option<&ForkBase> {
-    self.reset_state.initial_view.fork_base()
+    self.reset_state.initial_view.record().fork_base()
   }
 
-  /// A retained state view, starting at Local Genesis or the fixed Fork Base.
+  /// A retained epoch record, starting at Local Genesis or the fixed Fork Base.
   /// Earlier remote epochs are available only through `epoch_history_at_height`.
   /// This may return epochs beyond `latest_state`; use `state_at` for visible state.
-  pub(crate) fn epoch_at_height(&self, epoch_height: BlockHeight) -> Option<Arc<EpochView>> {
+  pub(crate) fn epoch_at_height(&self, epoch_height: BlockHeight) -> Option<Arc<EpochRecord>> {
     self
       .runtime_state
       .history
@@ -334,7 +332,7 @@ impl NodeRuntime {
     }
   }
 
-  pub(crate) fn latest_state_epoch(&self) -> Arc<EpochView> {
+  pub(crate) fn latest_state_epoch(&self) -> Arc<EpochRecord> {
     Arc::clone(self.runtime_state.history.latest_state_epoch())
   }
 
@@ -342,11 +340,11 @@ impl NodeRuntime {
     self.runtime_state.history.latest_header_committed_epoch()
   }
 
-  /// Retained views in ascending epoch order, starting at Genesis or the Fork Base.
+  /// Retained records in ascending epoch order, starting at Genesis or the Fork Base.
   ///
   /// Includes epochs beyond `latest_state`; use `state_at` for visible state.
-  pub(crate) fn local_views(&self) -> &[Arc<EpochView>] {
-    self.runtime_state.history.views()
+  pub(crate) fn local_epochs(&self) -> &[Arc<EpochRecord>] {
+    self.runtime_state.history.epochs()
   }
 
   pub(crate) fn chain_spec(&self) -> &ChainSpec {
@@ -391,8 +389,8 @@ impl NodeRuntime {
   ///
   /// # Errors
   ///
-  /// Returns an error if the selected epoch precedes the initial view or exceeds
-  /// the selector's readable range.
+  /// Returns an error if the selected epoch is outside the readable range or
+  /// its state version has been evicted.
   pub(crate) fn state_at(
     &self,
     selector: EpochSelector,
@@ -408,7 +406,7 @@ impl NodeRuntime {
 
   fn state_epoch_source(&self, epoch: EpochSelector) -> Result<StateSource<'_>, StateUnavailable> {
     let height = self.epoch_height(epoch);
-    if let Some(client) = self.reset_state.initial_view.fork_client()
+    if let Some(client) = self.reset_state.initial_view.record().fork_client()
       && height < client.base().epoch_height
     {
       return Ok(StateSource::Fork {
@@ -437,7 +435,7 @@ impl NodeRuntime {
   pub(in crate::runtime) fn epoch_for_simulation(
     &self,
     selector: StateSelector,
-  ) -> Result<&EpochView, StateSelectionError> {
+  ) -> Result<&EpochExecutionView, StateSelectionError> {
     Ok(self.epoch_for_state(self.state_epoch_selector(selector)?)?)
   }
 
@@ -446,8 +444,8 @@ impl NodeRuntime {
     hash: H256,
     require_pivot: bool,
   ) -> Result<BlockHeight, StateSelectionError> {
-    let initial = &self.reset_state.initial_view;
-    if hash == initial.state().epoch_id {
+    let initial = self.reset_state.initial_view.record();
+    if hash == initial.epoch_id() {
       return Ok(initial.epoch_height());
     }
     if let Some(block) = self.runtime_state.history.mined_block_by_hash(&hash) {
@@ -470,9 +468,9 @@ impl NodeRuntime {
   pub(super) fn epoch_for_state(
     &self,
     selector: EpochSelector,
-  ) -> Result<&EpochView, StateUnavailable> {
+  ) -> Result<&EpochExecutionView, StateUnavailable> {
     let epoch_height = self.epoch_height(selector);
-    let earliest = self.reset_state.initial_view.epoch_height();
+    let earliest = self.reset_state.initial_view.record().epoch_height();
     let latest_readable = match selector {
       EpochSelector::Confirmed | EpochSelector::Finalized | EpochSelector::Checkpoint => {
         self.runtime_state.history.optimistic_height()
@@ -490,8 +488,8 @@ impl NodeRuntime {
     let epoch = self
       .runtime_state
       .history
-      .epoch_at_height(epoch_height)
-      .expect("retained history must contain every epoch in the queryable state range");
+      .execution_view_at_height(epoch_height)
+      .ok_or(StateUnavailable { epoch_height })?;
 
     Ok(epoch.as_ref())
   }

@@ -1,6 +1,9 @@
 //! Typed startup input shared by embedded and network entry points.
 
-use std::{num::NonZeroU64, time::Duration};
+use std::{
+  num::{NonZeroU64, NonZeroUsize},
+  time::Duration,
+};
 
 use cfx_types::U256;
 use reqwest::Url;
@@ -129,6 +132,9 @@ pub struct NodeConfig {
   pub max_transactions: usize,
   /// Maximum number of pending persistent state controls.
   pub max_state_controls: usize,
+  /// Recent queryable epochs whose executable states are retained. None keeps all.
+  /// Execution anchors and saved checkpoints retain their required states separately.
+  pub state_history_limit: Option<NonZeroUsize>,
   /// Idle time before a polling filter may be reclaimed.
   pub filter_idle_timeout: Duration,
   /// Enables this instance's runtime logs on stderr. Disabled by default.
@@ -152,6 +158,7 @@ impl Default for NodeConfig {
       fork: None,
       max_transactions: 4_096,
       max_state_controls: 4_096,
+      state_history_limit: NonZeroUsize::new(4_096),
       filter_idle_timeout: Duration::from_secs(300),
       logging: false,
       log_color: LogColor::default(),
