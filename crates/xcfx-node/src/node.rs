@@ -34,15 +34,18 @@ use std::{
 use cfx_parameters::genesis::GENESIS_ACCOUNT_ADDRESS;
 use cfx_types::{AddressSpaceUtil, AddressWithSpace, H256, Space, U256};
 use thiserror::Error;
-use tokio::{runtime::Handle, task::JoinError};
+use tokio::{runtime::Handle, sync::mpsc, task::JoinError};
 
 use crate::{
   chain_spec::{ChainIds, ChainSpec},
   config::{ConfigError, NodeConfig},
-  fork::{ForkBase, ForkCacheConfig, ForkLoadError, ForkReadError, ForkReadTask, ForkRpc},
+  fork::{
+    ForkBase, ForkCacheConfig, ForkLoadError, ForkReadError, ForkReadTask, ForkRpc,
+    HiddenWhitelistReadCallback,
+  },
   genesis::{GenesisError, GenesisHeaderInput},
   pos::GenesisPosDefinition,
-  production_environment::{ProductionDefaults, ProductionTimeError},
+  production_environment::{ProductionDefaults, ProductionTimeError, block_gas_limit_bounds},
   rpc_client::ConfluxRpcClient,
   runtime::{ChainChange, NodeRuntime, RuntimeConfig},
   signing::AccountConfigError,
@@ -174,7 +177,11 @@ impl Node {
   ///
   /// # Panics
   /// Fork startup panics if called inside an async task.
-  fn start(io: Handle, config: NodeConfig) -> Result<Self, NodeStartError> {
+  fn start(
+    io: Handle,
+    config: NodeConfig,
+    events: &mpsc::UnboundedSender<NodeEvent>,
+  ) -> Result<Self, NodeStartError> {
     let balance = config.accounts.balance;
     let signing_keys = config.accounts.source.build_signing_keys()?;
     let allocations = [Space::Native, Space::Ethereum]
@@ -223,12 +230,23 @@ impl Node {
           espace_chain_id: config.espace_chain_id.unwrap_or(source.espace_chain_id),
           network_id: config.network_id.unwrap_or(source.network_id),
         };
+        // Startup uses the read service only for initial funding. Whitelist
+        // reads start with Runtime operations after the worker publishes Ready.
+        let on_hidden_whitelist_read = config.logging.then(|| -> HiddenWhitelistReadCallback {
+          let events = events.downgrade();
+          Box::new(move |read| {
+            if let Some(events) = events.upgrade() {
+              let _ = events.send(NodeEvent::HiddenWhitelistRead(read));
+            }
+          })
+        });
         Self::from_fork(
           io,
           rpc,
           make_runtime_config(chain_ids),
           fork.cache,
           allocations,
+          on_hidden_whitelist_read,
         )
       }
     }
@@ -275,11 +293,12 @@ impl Node {
     runtime_config: RuntimeConfig,
     cache: ForkCacheConfig,
     allocations: BTreeMap<AddressWithSpace, U256>,
+    on_hidden_whitelist_read: Option<HiddenWhitelistReadCallback>,
   ) -> Result<Self, NodeStartError> {
     validate_execution_config(&runtime_config, rpc.base())?;
     let instance_id = H256::random();
     let globals = io.block_on(rpc.global_parameters())?;
-    let (client, mut read_task) = ForkReadTask::spawn(rpc, &io, cache);
+    let (client, mut read_task) = ForkReadTask::spawn(rpc, &io, cache, on_hidden_whitelist_read);
     let runtime = match NodeRuntime::from_fork(runtime_config, client, globals, allocations) {
       Ok(runtime) => runtime,
       Err(source) => {
@@ -370,6 +389,12 @@ fn validate_execution_config(
       "remote parent gas limit is below the local minimum",
     ));
   }
+
+  block_gas_limit_bounds(base.header_gas_limit, next_height, params).ok_or(
+    NodeStartError::UnsupportedConfiguration(
+      "remote parent gas limit exceeds the local adjustment range",
+    ),
+  )?;
 
   config
     .production_defaults

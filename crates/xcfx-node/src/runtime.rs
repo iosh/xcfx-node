@@ -644,7 +644,8 @@ impl NodeRuntime {
       parent_block.gas_limit,
       runtime_block.header().height(),
       self.chain_spec.machine().params(),
-    );
+    )
+    .expect("the execution parent must have a representable gas limit range");
 
     assert!(
       block_gas_limit >= gas_lower && block_gas_limit <= gas_upper,

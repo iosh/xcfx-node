@@ -28,6 +28,14 @@ use super::{
 const READ_QUEUE_CAPACITY: usize = 64;
 const MAX_PENDING_READERS: usize = 64;
 
+pub(crate) struct HiddenWhitelistRead {
+  pub(crate) epoch: BlockHeight,
+  pub(crate) contract: Address,
+  pub(crate) user: Address,
+}
+
+pub(crate) type HiddenWhitelistReadCallback = Box<dyn Fn(HiddenWhitelistRead) + Send>;
+
 /// Owns service shutdown. Cloned clients cannot stop the service.
 pub(crate) struct ForkReadTask {
   stop: watch::Sender<bool>,
@@ -35,7 +43,12 @@ pub(crate) struct ForkReadTask {
 }
 
 impl ForkReadTask {
-  pub(crate) fn spawn(rpc: ForkRpc, io: &Handle, config: ForkCacheConfig) -> (ForkClient, Self) {
+  pub(crate) fn spawn(
+    rpc: ForkRpc,
+    io: &Handle,
+    config: ForkCacheConfig,
+    on_hidden_whitelist_read: Option<HiddenWhitelistReadCallback>,
+  ) -> (ForkClient, Self) {
     let base = Arc::clone(&rpc.base);
     let (requests, receiver) = mpsc::channel(READ_QUEUE_CAPACITY);
     let (stop, stopping) = watch::channel(false);
@@ -46,6 +59,7 @@ impl ForkReadTask {
       cache: ForkCache::new(config),
       pending: PendingReads::default(),
       reads: JoinSet::new(),
+      on_hidden_whitelist_read,
     };
     let task = io.spawn(service.run());
     (
@@ -93,6 +107,7 @@ struct ForkService {
   cache: ForkCache,
   pending: PendingReads,
   reads: JoinSet<CompletedRead>,
+  on_hidden_whitelist_read: Option<HiddenWhitelistReadCallback>,
 }
 
 impl ForkService {
@@ -338,6 +353,18 @@ impl ForkService {
       CompletedRead::StateValue { key, result } => {
         if let Ok(value) = &result {
           self.cache.insert_state_value(key, value.clone());
+          if let (
+            Some(on_hidden_whitelist_read),
+            StateKey::SponsorWhitelist { contract, user },
+            Some(StateValue::HiddenWhitelistEntry),
+          ) = (&self.on_hidden_whitelist_read, key, value)
+          {
+            on_hidden_whitelist_read(HiddenWhitelistRead {
+              epoch: self.rpc.base.epoch_height,
+              contract,
+              user,
+            });
+          }
         }
         reply_to_waiters(
           &mut self.pending.state_values,
@@ -526,6 +553,7 @@ mod tests {
       cache: ForkCache::new(ForkCacheConfig::default()),
       pending: PendingReads::default(),
       reads: JoinSet::new(),
+      on_hidden_whitelist_read: None,
     }
   }
 
@@ -622,6 +650,7 @@ mod tests {
       rpc(&responses),
       &Handle::current(),
       ForkCacheConfig::default(),
+      None,
     );
     task.close().await.unwrap();
     let result = tokio::task::spawn_blocking(move || {

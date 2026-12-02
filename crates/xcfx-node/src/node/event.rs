@@ -1,9 +1,10 @@
-//! Facts and observation boundaries in the execution thread's publication order.
+//! Instance facts and ordered observation boundaries.
 
 use std::sync::Arc;
 
 use crate::{
   block_producer::RuntimeBlock,
+  fork::HiddenWhitelistRead,
   logs::{LogFilterInput, LogQueryError},
   runtime::{ChainChange, RuntimeCommitOutcome},
   runtime_transaction::RuntimeTransaction,
@@ -35,7 +36,9 @@ pub(crate) enum Observation {
 /// The consumer must drain it independently of response and notification output.
 pub(crate) enum NodeEvent {
   /// The first fact after successful initialization, before any Runtime operation.
-  Ready { network: Network },
+  Ready {
+    network: Network,
+  },
   /// A newly registered detached block; it has no selected execution position yet.
   BlockAccepted {
     call: CallId,
@@ -57,6 +60,7 @@ pub(crate) enum NodeEvent {
     cause: MiningCause,
     error: Arc<MiningError>,
   },
+  HiddenWhitelistRead(HiddenWhitelistRead),
   Observation {
     call: CallId,
     result: Result<Observation, LogQueryError>,

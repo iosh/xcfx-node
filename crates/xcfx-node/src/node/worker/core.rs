@@ -16,7 +16,7 @@ use crate::{
   block_producer::RuntimeBlock,
   chain::{MinedBlockView, MinedTransactionView, TransactionReceiptView},
   fee_history::{FeeHistory, RewardPercentiles},
-  fork::{ForkEpochReceipts, ForkReadError},
+  fork::{ForkEpochReceipts, ForkReadError, HistoryBlockId},
   logs::network,
   native_state,
   runtime::{
@@ -106,7 +106,11 @@ fn capture_block(
     Some(CoreBlockSource::Local(block)) => Some(CoreBlock::Local(block)),
     Some(CoreBlockSource::Detached(block)) => Some(CoreBlock::Detached(block)),
     Some(CoreBlockSource::Fork { client, selector }) => {
-      client.core_block(selector, full)?.map(CoreBlock::Fork)
+      let block = client.core_block(selector, full)?;
+      if matches!(selector, HistoryBlockId::Number(_)) && block.is_none() {
+        return Err(ForkReadError::Unavailable("numbered block"));
+      }
+      block.map(CoreBlock::Fork)
     }
   })
 }

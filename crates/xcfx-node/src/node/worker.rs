@@ -75,7 +75,9 @@ pub(super) fn run(
 ) -> Result<(), NodeError> {
   let mode = config.mining;
   let filter_idle_timeout = config.filter_idle_timeout;
-  let startup = catch_unwind(AssertUnwindSafe(|| Node::start(io.clone(), config)));
+  let startup = catch_unwind(AssertUnwindSafe(|| {
+    Node::start(io.clone(), config, &events)
+  }));
   let mut node = match startup {
     Ok(Ok(node)) => node,
     Ok(Err(error)) => {

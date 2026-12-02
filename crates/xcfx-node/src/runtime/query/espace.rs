@@ -142,10 +142,7 @@ impl NodeRuntime {
     selector: StateSelector,
   ) -> Result<U256, StateQueryError> {
     match self.state_source(selector)? {
-      StateSource::Local(epoch) => Ok(
-        State::from_database(epoch.state().version.open_database())?
-          .balance(&address.with_evm_space())?,
-      ),
+      StateSource::Local(epoch) => Ok(epoch.state().version.balance(&address.with_evm_space())?),
       StateSource::Fork {
         client,
         epoch_height,

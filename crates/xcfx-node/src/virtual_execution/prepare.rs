@@ -267,10 +267,11 @@ impl<'a> Simulation<'a> {
       burnt_gas_price,
       transaction_hash: transaction.hash(),
     };
-    environment.apply(&mut env);
+    environment.apply(&mut env, sender.space);
     let context = SimulationContext {
       state,
       spec: machine.spec(env.number, epoch_height),
+      validation_height: epoch_height,
       env,
       machine,
       options,

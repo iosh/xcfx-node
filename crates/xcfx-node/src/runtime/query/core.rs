@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use cfx_types::{Address, H256, Space, U256};
+use cfx_types::{Address, AddressSpaceUtil, H256, Space, U256};
 use primitives::{BlockNumber, block::BlockHeight};
 use thiserror::Error;
 
@@ -714,7 +714,12 @@ impl NodeRuntime {
     selector: StateSelector,
   ) -> Result<U256, StateQueryError> {
     match self.state_source(selector)? {
-      StateSource::Local(epoch) => Ok(epoch.state().version.native_balance(address)?),
+      StateSource::Local(epoch) => Ok(
+        epoch
+          .state()
+          .version
+          .balance(&address.with_native_space())?,
+      ),
       StateSource::Fork {
         client,
         epoch_height,

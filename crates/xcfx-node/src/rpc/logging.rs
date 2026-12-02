@@ -218,6 +218,18 @@ impl Logger {
           mining_error_message(error).escape_debug()
         );
       }
+      NodeEvent::HiddenWhitelistRead(read) => {
+        let style = self.styles.pending;
+        self.begin(&mut text, self.styles.heading, "fork");
+        let _ = writeln!(
+          text,
+          "{style}warning{style:#}  Fork epoch {} enables all-address sponsorship for {:#x}, \
+           hiding the individual entry for {:#x}. Treating the hidden entry as unregistered. \
+           Eligibility and who pays after disabling all-address sponsorship may differ. \
+           Adding the entry charges new collateral. Deleting it cannot refund its hidden historical collateral.",
+          read.epoch, read.contract, read.user,
+        );
+      }
       NodeEvent::Ready { .. } | NodeEvent::Observation { .. } => return,
     }
     self.write(text);

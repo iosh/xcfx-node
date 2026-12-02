@@ -370,7 +370,7 @@ impl Dispatcher {
       logger.event(&event);
     }
     match event {
-      NodeEvent::Ready { .. } => {}
+      NodeEvent::Ready { .. } | NodeEvent::HiddenWhitelistRead(_) => {}
       NodeEvent::BlockAccepted { call, block } => {
         self.connections.block_accepted(&block, call.message);
       }

@@ -56,6 +56,15 @@ impl LocalChanges {
     }
   }
 
+  fn account(&self, address: &AddressWithSpace) -> LocalLookup<&Account> {
+    let key = StorageKey::new_account_key(&address.address).with_space(address.space);
+    match self.get(key) {
+      LocalLookup::Value(value) => LocalLookup::Value(value.account()),
+      LocalLookup::Absent => LocalLookup::Absent,
+      LocalLookup::Inherit => LocalLookup::Inherit,
+    }
+  }
+
   fn remove_prefix(&mut self, prefix: &[u8]) {
     let keys = self
       .entries
@@ -112,7 +121,10 @@ impl ForkStateVersion {
   }
 
   pub(super) fn inherits_native_account(&self, address: Address) -> bool {
-    matches!(self.local_native_account(address), LocalLookup::Inherit)
+    matches!(
+      self.changes.account(&address.with_native_space()),
+      LocalLookup::Inherit
+    )
   }
 
   pub(crate) fn new(client: ForkClient, globals: [U256; TOTAL_GLOBAL_PARAMS]) -> Self {
@@ -151,25 +163,16 @@ impl ForkStateVersion {
     Self { client, changes }
   }
 
-  fn local_native_account(&self, address: Address) -> LocalLookup<&Account> {
-    let key = StorageKey::new_account_key(&address).with_native_space();
-    match self.changes.get(key) {
-      LocalLookup::Value(value) => LocalLookup::Value(value.account()),
-      LocalLookup::Absent => LocalLookup::Absent,
-      LocalLookup::Inherit => LocalLookup::Inherit,
-    }
-  }
-
-  pub(super) fn native_balance(&self, address: Address) -> Result<U256, StateReadError> {
-    match self.local_native_account(address) {
+  pub(super) fn balance(&self, address: &AddressWithSpace) -> Result<U256, ForkReadError> {
+    match self.changes.account(address) {
       LocalLookup::Value(account) => Ok(account.balance),
       LocalLookup::Absent => Ok(U256::zero()),
-      LocalLookup::Inherit => Ok(self.client.balance(&address.with_native_space())?),
+      LocalLookup::Inherit => self.client.balance(address),
     }
   }
 
   pub(super) fn native_nonce(&self, address: Address) -> Result<U256, StateReadError> {
-    match self.local_native_account(address) {
+    match self.changes.account(&address.with_native_space()) {
       LocalLookup::Value(account) => Ok(account.nonce),
       LocalLookup::Absent => Ok(U256::zero()),
       LocalLookup::Inherit => Ok(
@@ -181,7 +184,7 @@ impl ForkStateVersion {
   }
 
   pub(super) fn native_code(&self, address: Address) -> Result<Arc<Vec<u8>>, StateReadError> {
-    let expected_hash = match self.local_native_account(address) {
+    let expected_hash = match self.changes.account(&address.with_native_space()) {
       LocalLookup::Absent => return Ok(Arc::default()),
       LocalLookup::Value(account) => {
         let key = StorageKey::new_code_key(&address, &account.code_hash).with_native_space();
@@ -299,9 +302,8 @@ impl Database for ForkStateCandidate {
   }
 
   fn get_account_balance(&self, address: &AddressWithSpace) -> StateResult<U256> {
-    let key = StorageKey::new_account_key(&address.address).with_space(address.space);
-    match self.changes.get(key) {
-      LocalLookup::Value(value) => Ok(value.account().balance),
+    match self.changes.account(address) {
+      LocalLookup::Value(account) => Ok(account.balance),
       LocalLookup::Absent => Ok(U256::zero()),
       LocalLookup::Inherit => self.client.balance(address).map_err(state_error),
     }

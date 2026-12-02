@@ -75,7 +75,7 @@ impl NativeStateReader<'_> {
   fn balance(&self, address: Address) -> Result<U256, StateReadError> {
     match &self.backend {
       Backend::Mpt(database) => Ok(database.get_account_balance(&address.with_native_space())?),
-      Backend::Fork(version) => version.native_balance(address),
+      Backend::Fork(version) => Ok(version.balance(&address.with_native_space())?),
     }
   }
 
