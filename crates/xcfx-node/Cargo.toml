@@ -46,7 +46,6 @@ serde_json.workspace = true
 solidity-abi.workspace = true
 tokio.workspace = true
 thiserror.workspace = true
-log.workspace = true
 anstyle.workspace = true
 anstream.workspace = true
 tracing-appender.workspace = true

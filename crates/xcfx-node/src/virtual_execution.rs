@@ -24,7 +24,9 @@ use xcfx_state::State;
 
 use cfx_types::{Address, U256, U512};
 use cfx_vm_types::{Env, Spec};
-use primitives::{AccessList, SignedTransaction, transaction::TransactionError};
+use primitives::{
+  AccessList, SignedTransaction, block::BlockHeight, transaction::TransactionError,
+};
 use thiserror::Error;
 
 use crate::state::balance::BalanceChangeError;
@@ -127,6 +129,7 @@ struct SimulationContext<'a> {
   state: State<'static>,
   env: Env,
   spec: Spec,
+  validation_height: BlockHeight,
   machine: &'a Machine,
   options: SimulationOptions,
 }

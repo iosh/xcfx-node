@@ -7483,7 +7483,6 @@ dependencies = [
  "hyper-util",
  "imbl",
  "keccak-hash",
- "log",
  "pow-types",
  "primitives",
  "rand 0.8.7",

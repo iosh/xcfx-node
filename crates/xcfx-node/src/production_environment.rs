@@ -162,7 +162,8 @@ impl ProductionEnvironment {
       "prepared timestamp {timestamp} must not be lower than parent timestamp {parent_timestamp}",
     );
 
-    let (gas_lower, gas_upper) = block_gas_limit_bounds(parent_gas_limit, epoch_height, params);
+    let (gas_lower, gas_upper) = block_gas_limit_bounds(parent_gas_limit, epoch_height, params)
+      .expect("the execution parent must have a representable gas limit range");
 
     let block_gas_target = U256::from(self.block_gas_target);
 
@@ -182,17 +183,16 @@ impl ProductionEnvironment {
   }
 }
 
+/// Computes the child gas range, returning `None` on overflow in the adjustment.
 pub(crate) fn block_gas_limit_bounds(
   parent_gas_limit: U256,
   epoch_height: BlockHeight,
   params: &CommonParams,
-) -> (U256, U256) {
+) -> Option<(U256, U256)> {
   let elasticity_multiplier = U256::from(ELASTICITY_MULTIPLIER as u64);
 
   let parent_gas_limit = if epoch_height == params.transition_heights.cip1559 {
-    parent_gas_limit
-      .checked_mul(elasticity_multiplier)
-      .expect("a parent gas limit adjusted at the CIP-1559 transition must fit U256")
+    parent_gas_limit.checked_mul(elasticity_multiplier)?
   } else {
     parent_gas_limit
   };
@@ -223,10 +223,7 @@ pub(crate) fn block_gas_limit_bounds(
     params.min_gas_limit,
   );
 
-  let gas_upper = parent_gas_limit
-    .checked_add(adjustment)
-    .and_then(|limit| limit.checked_sub(U256::one()))
-    .expect("the upper block gas limit bound must fit U256");
+  let gas_upper = parent_gas_limit.checked_add(adjustment)? - U256::one();
 
-  (gas_lower, gas_upper)
+  Some((gas_lower, gas_upper))
 }

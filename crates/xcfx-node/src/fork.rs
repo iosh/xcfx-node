@@ -17,13 +17,11 @@ pub use cache::ForkCacheConfig;
 pub(crate) use client::ForkClient;
 pub(crate) use history::HistoryBlockId;
 pub(crate) use rpc::ForkRpc;
-pub(crate) use service::ForkReadTask;
+pub(crate) use service::{ForkReadTask, HiddenWhitelistRead, HiddenWhitelistReadCallback};
 
 use history::{CoreStateQuery, EspaceStateQuery, HistoryQuery, HistoryResult};
 use std::{fmt, num::NonZeroU64, sync::Arc};
 
-use alloy_provider::Provider;
-use alloy_rpc_types_eth::BlockNumberOrTag;
 use alloy_transport::TransportError;
 use cfx_parameters::{
   RATIO_BASE_TEN,
@@ -170,7 +168,8 @@ impl fmt::Debug for ForkLoadError {
 
 /// Loads a fixed remote epoch and the parent inputs for local execution.
 ///
-/// `LatestState` is resolved once. Core and eSpace must identify the same pivot.
+/// `LatestState` is resolved once. Core and eSpace must identify the same pivot
+/// at the selected epoch.
 ///
 /// # Errors
 /// Returns an error if required data is unavailable, inconsistent, out of range,
@@ -242,12 +241,17 @@ pub(crate) async fn load_fork_base(
     u64::try_from(pivot.timestamp).map_err(|_| ForkLoadError::OutOfRange("Core timestamp"))?;
 
   let espace = rpc
-    .espace()
-    .get_block_by_number(BlockNumberOrTag::Number(epoch_height))
+    .eth_get_block_by_number(epoch_height.into(), false)
     .await?
     .ok_or_else(|| ForkLoadError::Unavailable(format!("eSpace block at epoch {epoch_height}")))?
     .header;
-  let espace_hash = H256::from(espace.hash.0);
+  let espace_height = espace.number.as_u64();
+  if espace_height != epoch_height {
+    return Err(ForkLoadError::InvalidBase(format!(
+      "eSpace block number mismatch: expected {epoch_height}, received {espace_height}",
+    )));
+  }
+  let espace_hash = espace.hash;
   if espace_hash != pivot.hash {
     return Err(ForkLoadError::InvalidBase(format!(
       "Core/eSpace pivot mismatch at epoch {epoch_height}: {:?} / {espace_hash:?}",
@@ -255,20 +259,7 @@ pub(crate) async fn load_fork_base(
     )));
   }
 
-  let base_price = match (pivot.base_fee_per_gas, espace.base_fee_per_gas) {
-    (Some(core), Some(espace)) => Some(SpaceMap::new(core, U256::from(espace))),
-    (None, None) => None,
-    _ => {
-      return Err(ForkLoadError::InvalidBase(
-        "Core and eSpace disagree on baseFeePerGas presence".into(),
-      ));
-    }
-  };
-  let header_gas_limit = header_gas_limit_from_rpc(
-    pivot.gas_limit,
-    U256::from(espace.gas_limit),
-    base_price.is_some(),
-  )?;
+  let (base_price, header_gas_limit_lower_bound) = fork_gas_parameters(&pivot, &espace)?;
 
   let pos_reference = pivot.pos_reference.ok_or(ForkLoadError::Unsupported(
     "local extension requires a fixed PoS reference",
@@ -294,7 +285,7 @@ pub(crate) async fn load_fork_base(
     pivot_block_number: block_number,
     timestamp,
     author: pivot.miner.hex_address,
-    header_gas_limit,
+    header_gas_limit: header_gas_limit_lower_bound,
     base_price,
     pos_reference,
     pos_view,
@@ -333,34 +324,52 @@ async fn load_pivot(
     .ok_or_else(|| ForkLoadError::Unavailable(format!("Core pivot at epoch {epoch_height}")))
 }
 
-fn header_gas_limit_from_rpc(
-  core_gas_limit: U256,
-  espace_gas_limit: U256,
-  has_base_fee: bool,
-) -> Result<U256, ForkLoadError> {
+/// Returns source base prices and the header gas-limit lower bound.
+///
+/// The caller must establish that both responses identify the same pivot.
+/// RPC projections can leave adjacent header limits indistinguishable; the
+/// returned limit is at most one gas below the source header.
+fn fork_gas_parameters(
+  core: &CoreBlock,
+  espace: &cfx_rpc_eth_types::Header,
+) -> Result<(Option<SpaceMap<U256>>, U256), ForkLoadError> {
   let ratio_base = U512::from(RATIO_BASE_TEN);
-  let header_gas_limit = if has_base_fee {
-    // Core RPC reports floor(9 * header_limit / 10); use the interval's lower bound.
-    let divisor = U512::from(CIP1559_CORE_TRANSACTION_GAS_RATIO);
-    let numerator = U512::from(core_gas_limit) * ratio_base;
-    let lower_bound = (numerator + divisor - U512::one()) / divisor;
-    U256::try_from(lower_bound).map_err(|_| ForkLoadError::OutOfRange("Core gasLimit"))?
-  } else {
-    core_gas_limit
-  };
+  let (base_price, header_gas_limit_lower_bound) =
+    match (core.base_fee_per_gas, espace.base_fee_per_gas) {
+      (Some(core_base_price), Some(espace_base_price)) => {
+        // Core RPC reports floor(9 * header_limit / 10); use the interval's lower bound.
+        let divisor = U512::from(CIP1559_CORE_TRANSACTION_GAS_RATIO);
+        let numerator = U512::from(core.gas_limit) * ratio_base;
+        let lower_bound = (numerator + divisor - U512::one()) / divisor;
+        let lower_bound =
+          U256::try_from(lower_bound).map_err(|_| ForkLoadError::OutOfRange("Core gasLimit"))?;
+        (
+          Some(SpaceMap::new(core_base_price, espace_base_price)),
+          lower_bound,
+        )
+      }
+      (None, None) => (None, core.gas_limit),
+      _ => {
+        return Err(ForkLoadError::InvalidBase(
+          "Core and eSpace disagree on baseFeePerGas presence".into(),
+        ));
+      }
+    };
 
-  let espace_projection =
-    U512::from(header_gas_limit) * U512::from(CIP1559_ESPACE_TRANSACTION_GAS_RATIO) / ratio_base;
-  if header_gas_limit.is_zero() {
+  if header_gas_limit_lower_bound.is_zero() {
     return Err(ForkLoadError::InvalidBase(
       "Core gasLimit must be nonzero".into(),
     ));
   }
-  if espace_projection != U512::from(espace_gas_limit) {
+  let espace_projection = U512::from(header_gas_limit_lower_bound)
+    * U512::from(CIP1559_ESPACE_TRANSACTION_GAS_RATIO)
+    / ratio_base;
+  if espace_projection != U512::from(espace.gas_limit) {
     return Err(ForkLoadError::InvalidBase(format!(
-      "eSpace gasLimit mismatch: expected {espace_projection}, received {espace_gas_limit}",
+      "eSpace gasLimit mismatch: expected {espace_projection}, received {}",
+      espace.gas_limit,
     )));
   }
 
-  Ok(header_gas_limit)
+  Ok((base_price, header_gas_limit_lower_bound))
 }

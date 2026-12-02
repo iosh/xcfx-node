@@ -120,16 +120,6 @@ impl ForkRpc {
     if core_read {
       self.validate_base().await?;
     }
-    if let (StateKey::SponsorWhitelist { contract, user }, Some(StateValue::HiddenWhitelistEntry)) =
-      (key, &value)
-    {
-      log::warn!(
-        "Fork epoch {} enables all-address sponsorship for {:?}, hiding the individual entry for {:?}. Treating the hidden entry as unregistered: eligibility after disabling all-address sponsorship may differ; adding it charges new collateral, and deleting it cannot refund its hidden historical collateral.",
-        self.base.epoch_height,
-        contract,
-        user,
-      );
-    }
     Ok(value)
   }
 

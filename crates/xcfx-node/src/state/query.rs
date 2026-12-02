@@ -1,8 +1,8 @@
-//! Native field reads that do not reconstruct remote execution records.
+//! Field reads from committed state versions.
 
 use std::sync::Arc;
 
-use cfx_types::{Address, AddressSpaceUtil, BigEndianHash, H256, U256};
+use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, BigEndianHash, H256, U256};
 use thiserror::Error;
 use xcfx_state::database::Database;
 
@@ -32,14 +32,10 @@ impl StateVersion {
   ///
   /// # Errors
   /// Propagates state decoding and required fixed-base reads.
-  pub(crate) fn native_balance(&self, address: Address) -> Result<U256, StateReadError> {
+  pub(crate) fn balance(&self, address: &AddressWithSpace) -> Result<U256, StateReadError> {
     match self {
-      Self::Mpt(version) => Ok(
-        version
-          .open_database()
-          .get_account_balance(&address.with_native_space())?,
-      ),
-      Self::Fork(version) => version.native_balance(address),
+      Self::Mpt(version) => Ok(version.open_database().get_account_balance(address)?),
+      Self::Fork(version) => Ok(version.balance(address)?),
     }
   }
 

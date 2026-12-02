@@ -45,7 +45,8 @@ impl SimulationContext<'_> {
       &ValidationContext {
         // CHAINID remains the selected environment's value during execution.
         chain_id: AllChainID::fake_for_virtual(transaction.chain_id().unwrap_or(1)),
-        height: self.env.epoch_height,
+        // Activation follows the selected view, even when NUMBER is overridden.
+        height: self.validation_height,
         transitions: &self.machine.params().transition_heights,
         transaction_epoch_bound: TRANSACTION_DEFAULT_EPOCH_BOUND,
         max_nonce: Some(U256::from(u64::MAX - 1)),
