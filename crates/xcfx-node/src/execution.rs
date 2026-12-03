@@ -230,7 +230,11 @@ pub(crate) fn execute_ordered_epoch(
   let epoch_height = pivot.header().height();
   let epoch_timestamp = pivot.header().timestamp();
   let epoch_id = pivot.hash();
-  let mut candidate = StateCandidate::new(Arc::clone(execution_state));
+  let mut candidate = StateCandidate::for_next_epoch(
+    Arc::clone(execution_state),
+    parent_state.epoch_id,
+    parent_block.height,
+  );
   let mut state = candidate.open_state()?;
 
   for (slot, hash) in genesis_hash_storage_entries(machine, parent_block, &parent_state.version) {

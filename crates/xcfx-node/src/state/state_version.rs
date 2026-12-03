@@ -3,9 +3,10 @@
 use std::sync::Arc;
 
 use cfx_internal_common::StateRootWithAuxInfo;
+use cfx_parameters::consensus::SNAPSHOT_EPOCHS_CAPACITY;
 use cfx_statedb::global_params::TOTAL_GLOBAL_PARAMS;
 use cfx_types::U256;
-use primitives::EpochId;
+use primitives::{EpochId, block::BlockHeight};
 use xcfx_state::database::MptDatabase;
 use xcfx_state::{State, database::Database};
 
@@ -66,6 +67,28 @@ impl StateCandidate {
     match parent.as_ref() {
       StateVersion::Mpt(version) => Self::Mpt(MptStateCandidate::new(Arc::clone(version))),
       StateVersion::Fork(version) => Self::Fork(ForkStateCandidate::new(Arc::clone(version))),
+    }
+  }
+
+  /// Opens the next epoch's candidate, rotating local MPT layers when due.
+  ///
+  /// The identity and height refer to the committed parent. The execution state
+  /// may include local controls applied at that position.
+  pub(crate) fn for_next_epoch(
+    execution_state: Arc<StateVersion>,
+    parent_epoch_id: EpochId,
+    parent_epoch_height: BlockHeight,
+  ) -> Self {
+    match execution_state.as_ref() {
+      StateVersion::Mpt(version)
+        if parent_epoch_height != 0
+          && parent_epoch_height.is_multiple_of(u64::from(SNAPSHOT_EPOCHS_CAPACITY)) =>
+      {
+        Self::Mpt(MptStateCandidate::new(Arc::new(
+          version.rotate_snapshot(parent_epoch_id),
+        )))
+      }
+      _ => Self::new(execution_state),
     }
   }
 
