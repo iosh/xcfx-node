@@ -1,0 +1,34 @@
+---
+title: Home
+layout: minimal
+showSearch: false
+showAskAi: false
+---
+
+import { Link } from "vocs";
+
+<div className="vocs:mx-auto vocs:max-w-3xl vocs:py-20 vocs:text-center vocs:sm:py-28">
+  <p className="vocs:mb-4 vocs:text-sm vocs:font-medium vocs:text-secondary">
+    Conflux · Node.js · Rust
+  </p>
+  <h1 className="vocs:text-5xl vocs:font-semibold vocs:tracking-tight vocs:text-heading vocs:sm:text-6xl">
+    xcfx-node
+  </h1>
+  <p className="vocs:mx-auto vocs:mt-6 vocs:max-w-xl vocs:text-lg vocs:leading-relaxed vocs:text-secondary">
+    A Conflux development node and embeddable runtime for Node.js.
+  </p>
+  <div className="vocs:mt-8 vocs:flex vocs:flex-wrap vocs:justify-center vocs:gap-3">
+    <Link
+      to="/docs"
+      className="vocs:inline-flex vocs:items-center vocs:justify-center vocs:rounded-lg vocs:bg-accent vocs:px-6 vocs:py-3 vocs:text-sm vocs:font-medium vocs:text-accentInvert vocs:transition-opacity vocs:hover:opacity-90 vocs:focus-visible:outline-2 vocs:focus-visible:outline-offset-4 vocs:focus-visible:outline-accent8"
+    >
+      Read the docs
+    </Link>
+    <Link
+      to="https://github.com/iosh/xcfx-node"
+      className="vocs:inline-flex vocs:items-center vocs:justify-center vocs:rounded-lg vocs:border vocs:border-primary vocs:px-6 vocs:py-3 vocs:text-sm vocs:font-medium vocs:text-heading vocs:transition-colors vocs:hover:bg-surfaceTint vocs:focus-visible:outline-2 vocs:focus-visible:outline-offset-4 vocs:focus-visible:outline-accent8"
+    >
+      GitHub
+    </Link>
+  </div>
+</div>
