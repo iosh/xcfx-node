@@ -1,1 +1,134 @@
-# Hello World
+---
+title: Quickstart
+description: Start a local Conflux node with the CLI or inside Node.js.
+---
+
+# Quickstart
+
+`xcfx-node` (`@xcfx/node`) is a local Conflux development node with both **Core Space** and **eSpace**. Start it in under a minute using the CLI or the Node.js API. Requires **Node.js >= 22.13.0**.
+
+## Run with the CLI
+
+Start a local node with default settings:
+
+```bash
+$ npx @xcfx/node
+```
+
+If you install `@xcfx/node` locally or globally, you can also run `xcfx-node` directly.
+
+By default, the CLI starts with:
+
+- **Core Space**: `http://127.0.0.1:12537` and `ws://127.0.0.1:12537` (Chain ID `201029`, Network ID `201029`)
+- **eSpace**: `http://127.0.0.1:8545` and `ws://127.0.0.1:8545` (Chain ID `31337`)
+- **Accounts**: 10 public development accounts, each with `10,000 CFX` in Core Space and `10,000 CFX` in eSpace
+
+Send a test request to each Space in another terminal:
+
+:::code-group
+
+```bash [Core Space]
+$ curl -s http://127.0.0.1:12537 \
+  -H "content-type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"cfx_epochNumber","params":[]}'
+```
+
+```bash [eSpace]
+$ curl -s http://127.0.0.1:8545 \
+  -H "content-type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}'
+```
+
+:::
+
+### Fork a live network
+
+Pass both `--fork-core` and `--fork-espace` to fork a remote Conflux network:
+
+```bash
+$ npx @xcfx/node \
+  --fork-core https://main.confluxrpc.com \
+  --fork-espace https://evm.confluxrpc.com
+```
+
+## Use in Node.js
+
+### Install
+
+Install `@xcfx/node` (ESM package):
+
+:::code-group
+
+```bash [npm]
+$ npm install @xcfx/node
+```
+
+```bash [pnpm]
+$ pnpm add @xcfx/node
+```
+
+```bash [yarn]
+$ yarn add @xcfx/node
+```
+
+```bash [bun]
+$ bun add @xcfx/node
+```
+
+:::
+
+### Run a node in-process
+
+`createNode()` starts a node in memory without opening any network ports. The example below sends `1 CFX` between two default eSpace accounts, reads the receipt, and checks the Core Space epoch:
+
+```ts
+import { createNode } from "@xcfx/node";
+
+const node = await createNode();
+const [sender, receiver] = node.info.espaceAccounts;
+
+const txHash = await node.espace.request({
+  method: "eth_sendTransaction",
+  params: [
+    {
+      from: sender,
+      to: receiver,
+      value: "0xde0b6b3a7640000", // 1 CFX (1e18 Drip)
+    },
+  ],
+});
+
+const receipt = await node.espace.request({
+  method: "eth_getTransactionReceipt",
+  params: [txHash],
+});
+const epoch = await node.core.request({ method: "cfx_epochNumber" });
+
+console.log({ txHash, receipt, epoch });
+await node.close();
+```
+
+Because `auto` mining is enabled by default, the transaction is mined before `eth_sendTransaction` returns. The receipt is ready right away, and the Core Space epoch advances on the same chain.
+
+### Expose HTTP and WebSocket endpoints
+
+When a wallet, frontend, or external tool needs an RPC URL, call `node.listen()`. Pass `0` to let the operating system pick a free port for each Space:
+
+```ts
+import { createNode } from "@xcfx/node";
+
+const node = await createNode();
+const listener = await node.listen({ core: 0, espace: 0 });
+
+console.log("Core HTTP:", listener.urls.core?.http);
+console.log("eSpace HTTP:", listener.urls.espace?.http);
+
+await listener.close();
+await node.close();
+```
+
+Each port serves both HTTP and WebSocket requests for its Space.
+
+## Next steps
+
+Read [How It Works](/docs/how-it-works) to see how Core Space, eSpace, listeners, mining, and development RPCs work together.

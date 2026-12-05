@@ -1,0 +1,57 @@
+---
+title: How It Works
+description: How xcfx-node runs Core Space, eSpace, listeners, mining, and development RPCs.
+---
+
+# How It Works
+
+`xcfx-node` runs a local Conflux node inside your Node.js process or behind the CLI. This page explains how Spaces, network listeners, mining, and RPC namespaces work together.
+
+## One node, two Spaces
+
+Conflux runs two execution spaces inside one network:
+
+- **Core Space** uses `cfx_*` RPC methods and CIP-37 base32 addresses (for example, `net201029:...` on a default local node).
+- **eSpace** is EVM-compatible. It uses `eth_*` RPC methods and standard `0x` addresses.
+
+In `xcfx-node`, both Spaces run on the **same underlying chain**, while keeping separate account state:
+
+- Mining new blocks moves both Core Space and eSpace forward together.
+- Each Space has its own balances, nonces, and contracts. By default, each startup account starts with `10,000 CFX` in each Space.
+- Each Space has its own entry point: `node.core` and `node.espace` in Node.js, or separate ports when using HTTP/WS.
+
+## In-process first, network optional
+
+`createNode()` starts a node inside your Node.js process without opening any network ports.
+
+`node.core` and `node.espace` send JSON-RPC requests directly in memory. This avoids port conflicts and makes parallel tests easier to isolate.
+
+When an external client (such as a wallet, browser, or another process) needs a URL, attach network endpoints with `node.listen()` or run the CLI:
+
+- One port handles both **HTTP** and **WebSocket** requests for its Space.
+- Listeners are separate from the in-process providers. Calling `listener.close()` stops network endpoints without shutting down the node.
+- Call `node.close()` when you finish to stop the node and release resources.
+
+## Epochs, blocks, and mining
+
+In Conflux, blocks form a Tree-Graph and are grouped into **epochs**. Core Space methods usually query by epoch (such as `cfx_epochNumber`), while eSpace maps to familiar Ethereum block numbers (`eth_blockNumber`).
+
+On Conflux, state execution happens several epochs after a block is mined. In `xcfx-node`, **auto-mining** (`mode: "auto"`) is on by default: after a transaction is accepted, the node produces enough blocks for the receipt and state changes to be visible right away.
+
+When you need tighter control over block timing or transaction order, you can switch mining modes:
+
+- **Interval mining** (`mode: "interval"`): produce blocks on a fixed timer.
+- **Manual mining** (`mode: "manual"`): produce blocks only when you call a mining RPC such as `xcfx_mine`.
+
+## Standard RPC vs development controls
+
+`xcfx-node` keeps standard protocol methods separate from local testing controls:
+
+- **Standard RPCs** (`cfx_*`, `eth_*`, `txpool_*`, `net_*`, `web3_*`) follow Conflux protocol behavior so your app runs as close to a real network as possible.
+- **Development controls** live under the `xcfx_*` namespace. Use them to mine blocks, move block time, take and revert snapshots, impersonate accounts, override state, and trigger rollbacks, reorgs, or custom Tree-Graph blocks.
+
+To work smoothly with existing Ethereum tools, many `xcfx_*` methods also accept common `anvil_*`, `evm_*`, and `hardhat_*` aliases (such as `anvil_mine`, `evm_snapshot`, and `anvil_setBalance`).
+
+:::note
+`xcfx_*` methods are the primary names used in these docs. Aliases such as `anvil_*` and `evm_*` run the same behavior.
+:::

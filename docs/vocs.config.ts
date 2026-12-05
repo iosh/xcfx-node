@@ -22,7 +22,15 @@ export default defineConfig({
     { text: "Documentation", link: "/docs", match: "/docs" },
   ],
   sidebar: {
-    "/docs": [{ text: "Hello World", link: "/docs" }],
+    "/docs": [
+      {
+        text: "Getting Started",
+        items: [
+          { text: "Quickstart", link: "/docs" },
+          { text: "How It Works", link: "/docs/how-it-works" },
+        ],
+      },
+    ],
   },
   socials: [{ icon: "github", link: "https://github.com/iosh/xcfx-node" }],
 });
