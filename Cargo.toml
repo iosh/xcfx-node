@@ -41,6 +41,7 @@ cfx-addr = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
 cfxkey = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
 cfx-executor = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
 cfx-internal-common = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
+cfxcore-pow = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
 cfx-math = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
 cfx-mpt = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
 cfx-parameters = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }

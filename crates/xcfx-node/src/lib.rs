@@ -12,6 +12,7 @@ mod native_state;
 mod node;
 mod pos;
 mod production_environment;
+mod rewards;
 mod rpc;
 mod rpc_client;
 mod runtime;

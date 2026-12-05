@@ -118,6 +118,11 @@ pub(super) enum CoreRequest {
     deserialize_with = "protocol::deserialize_single"
   )]
   SkippedBlocksByEpoch(EpochNumber),
+  #[serde(
+    rename = "cfx_getBlockRewardInfo",
+    deserialize_with = "protocol::deserialize_single"
+  )]
+  BlockRewardInfo(EpochNumber),
   #[serde(rename = "cfx_getBlockByHash")]
   BlockByHash(H256, bool),
   #[serde(rename = "cfx_getBlockByEpochNumber")]
@@ -502,6 +507,13 @@ impl CoreRequest {
         Operation::on_node(
           move |node| node.core_skipped_blocks_by_epoch(selector),
           query::encode_epoch_blocks,
+        )
+      }
+      Self::BlockRewardInfo(epoch) => {
+        let selector = params::epoch_selector(epoch);
+        Operation::on_node(
+          move |node| node.core_block_rewards(selector),
+          query::encode_block_rewards,
         )
       }
       Self::BlockByHash(hash, full) => Operation::on_node(

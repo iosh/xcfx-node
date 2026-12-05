@@ -18,11 +18,13 @@ use cfx_statedb::Result as StateResult;
 use cfx_types::{H256, U256};
 use cfx_vm_types::{Env, Spec};
 use rlp::Encodable;
+use thiserror::Error;
 
 use crate::{
   block_producer::{BlockParent, RuntimeBlock},
   mpt::indexed_mpt_root,
   pos::PosContext,
+  rewards::{PendingRewardSettlement, RewardSettlementError, SettledEpochReward},
   runtime_transaction::RuntimeTransaction,
   state::state_version::{CommittedStateVersion, StateCandidate, StateVersion},
 };
@@ -34,6 +36,37 @@ pub(crate) struct ExecutionCommitment {
   pub(crate) state_root: Option<H256>,
   pub(crate) receipts_root: H256,
   pub(crate) logs_bloom_hash: H256,
+}
+
+/// State-vote validity within the controlled, blame-zero local graph.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DeferredStateValidity {
+  Valid,
+  Invalid,
+}
+
+impl DeferredStateValidity {
+  pub(crate) fn from_header(
+    header: &primitives::BlockHeader,
+    parent: Self,
+    expected: &ExecutionCommitment,
+  ) -> Self {
+    // Fork headers use the existing zero placeholder where a real state root is absent.
+    let matches = parent == Self::Valid
+      && header.blame() == 0
+      && *header.deferred_state_root() == expected.state_root.unwrap_or_default()
+      && *header.deferred_receipts_root() == expected.receipts_root
+      && *header.deferred_logs_bloom_hash() == expected.logs_bloom_hash;
+    if matches { Self::Valid } else { Self::Invalid }
+  }
+}
+
+#[derive(Debug, Error)]
+pub(crate) enum EpochExecutionError {
+  #[error(transparent)]
+  State(#[from] cfx_statedb::Error),
+  #[error(transparent)]
+  Reward(#[from] RewardSettlementError),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -63,6 +96,19 @@ pub(crate) struct ExecutedEpoch {
   state: CommittedStateVersion,
   commitment: ExecutionCommitment,
   pos_context: PosContext,
+  deferred_state_validity: DeferredStateValidity,
+  settled_reward: Option<SettledEpochReward>,
+}
+
+/// Owned fields unpacked from a completed epoch execution.
+pub(crate) struct ExecutedEpochParts {
+  pub(crate) start_block_number: BlockNumber,
+  pub(crate) blocks: Vec<ExecutedBlock>,
+  pub(crate) state: CommittedStateVersion,
+  pub(crate) commitment: ExecutionCommitment,
+  pub(crate) pos_context: PosContext,
+  pub(crate) deferred_state_validity: DeferredStateValidity,
+  pub(crate) settled_reward: Option<SettledEpochReward>,
 }
 
 /// Block-local correspondence is established by the executor's transaction loop.
@@ -95,22 +141,16 @@ impl ExecutedEpoch {
   }
 
   /// Transfers the execution context together with its paired block results.
-  pub(crate) fn into_parts(
-    self,
-  ) -> (
-    BlockNumber,
-    Vec<ExecutedBlock>,
-    CommittedStateVersion,
-    ExecutionCommitment,
-    PosContext,
-  ) {
-    (
-      self.start_block_number,
-      self.blocks,
-      self.state,
-      self.commitment,
-      self.pos_context,
-    )
+  pub(crate) fn into_parts(self) -> ExecutedEpochParts {
+    ExecutedEpochParts {
+      start_block_number: self.start_block_number,
+      blocks: self.blocks,
+      state: self.state,
+      commitment: self.commitment,
+      pos_context: self.pos_context,
+      deferred_state_validity: self.deferred_state_validity,
+      settled_reward: self.settled_reward,
+    }
   }
 }
 
@@ -205,7 +245,9 @@ pub(crate) fn execute_ordered_epoch(
   parent_pos_context: &PosContext,
   start_block_number: BlockNumber,
   ordered_blocks: Vec<RuntimeBlock>,
-) -> StateResult<(ExecutedEpoch, Vec<AccountNonce>)> {
+  deferred_state_validity: DeferredStateValidity,
+  pending_reward: Option<PendingRewardSettlement>,
+) -> Result<(ExecutedEpoch, Vec<AccountNonce>), EpochExecutionError> {
   let pivot = ordered_blocks
     .last()
     .expect("an ordered epoch contains its pivot");
@@ -318,6 +360,15 @@ pub(crate) fn execute_ordered_epoch(
     });
   }
 
+  let settled_reward = pending_reward
+    .map(|pending| {
+      let end_block_number = start_block_number
+        .checked_add(executed_blocks.len() as u64 - 1)
+        .expect("a prepared epoch has a representable final block number");
+      let reward_spec = machine.spec(end_block_number, epoch_height);
+      pending.settle(&mut state, &reward_spec)
+    })
+    .transpose()?;
   let account_nonces = state.apply_changes_to_storage(None)?;
   drop(state);
   let version = Arc::new(candidate.into_version());
@@ -339,6 +390,8 @@ pub(crate) fn execute_ordered_epoch(
       state: CommittedStateVersion { epoch_id, version },
       commitment,
       pos_context: parent_pos_context.clone(),
+      deferred_state_validity,
+      settled_reward,
     },
     account_nonces,
   ))

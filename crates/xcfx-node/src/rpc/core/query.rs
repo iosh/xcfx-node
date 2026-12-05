@@ -3,20 +3,51 @@
 use std::sync::Arc;
 
 use cfx_addr::Network;
+use cfx_rpc_cfx_types::RewardInfo;
 use cfx_types::{H256, U256};
 use serde_json::json;
 
 use crate::{
   fork::ForkReadError,
   node::{
-    CoreBlock, CoreBlockQueryError, CoreDebugTransactions, CoreEpochReceipts,
-    CoreEpochReceiptsError, CoreReceipt, CoreTransaction, NativeNonceError,
+    CoreBlock, CoreBlockQueryError, CoreBlockRewards, CoreBlockRewardsError, CoreDebugTransactions,
+    CoreEpochReceipts, CoreEpochReceiptsError, CoreReceipt, CoreTransaction, NativeNonceError,
   },
   rpc::{error::fork_error, operation::RpcResult, protocol::RpcError},
   runtime::CoreEpochQueryError,
 };
 
 use super::{convert, error};
+
+pub(super) fn encode_block_rewards(
+  result: Result<(CoreBlockRewards, Network), CoreBlockRewardsError>,
+) -> RpcResult {
+  let (result, network) = result.map_err(error::reward)?;
+  let rewards: Vec<RewardInfo> = match result {
+    CoreBlockRewards::Empty => Vec::new(),
+    CoreBlockRewards::Local(view) => view
+      .reward()
+      .blocks()
+      .iter()
+      .map(|reward| RewardInfo {
+        block_hash: reward.hash,
+        author: convert::address(reward.author, network),
+        total_reward: reward.total_reward,
+        base_reward: reward.base_reward,
+        tx_fee: reward.tx_fee,
+      })
+      .collect(),
+    CoreBlockRewards::Fork(results) => results
+      .iter()
+      .cloned()
+      .map(|mut result| {
+        result.author = convert::address(result.author.hex_address, network);
+        result
+      })
+      .collect(),
+  };
+  Ok(json!(rewards))
+}
 
 pub(super) fn encode_debug_epoch(
   result: Result<(CoreDebugTransactions, Network), CoreEpochQueryError>,

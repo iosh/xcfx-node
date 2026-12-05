@@ -4,8 +4,9 @@ mod core;
 mod dev;
 mod reorg;
 pub(crate) use core::{
-  CoreBlock, CoreBlockQueryError, CoreDebugTransactions, CoreEpochReceipts, CoreEpochReceiptsError,
-  CoreOperationError, CoreReceipt, CoreStateQueryError, CoreTransaction,
+  CoreBlock, CoreBlockQueryError, CoreBlockRewards, CoreBlockRewardsError, CoreDebugTransactions,
+  CoreEpochReceipts, CoreEpochReceiptsError, CoreOperationError, CoreReceipt, CoreStateQueryError,
+  CoreTransaction,
 };
 pub(crate) use dev::{AccountAddress, AccountControlError};
 pub(crate) use reorg::{ChainControlError, TransactionInput};

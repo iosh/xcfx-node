@@ -10,10 +10,12 @@ use thiserror::Error;
 use crate::{
   block_producer::{RuntimeBlock, produce_block},
   chain::ChainHistory,
+  execution::{EpochExecutionError, ExecutionCommitment},
   fork::ForkReadError,
   production_environment::{
     BlockTimestamp, PreparedProductionEnvironment, ProductionEnvironment, ProductionTimeError,
   },
+  rewards::RewardSettlementError,
   runtime_transaction::RuntimeTransaction,
   state::state_version::StateVersion,
   transaction_ingress::TransactionValidationContext,
@@ -51,12 +53,25 @@ pub(crate) enum RuntimeBlockProductionError {
 
   #[error(transparent)]
   Fork(#[from] ForkReadError),
+
+  #[error(transparent)]
+  Reward(#[from] RewardSettlementError),
+}
+
+impl From<EpochExecutionError> for RuntimeBlockProductionError {
+  fn from(error: EpochExecutionError) -> Self {
+    match error {
+      EpochExecutionError::State(error) => Self::State(error),
+      EpochExecutionError::Reward(error) => Self::Reward(error),
+    }
+  }
 }
 
 pub(super) struct PreparedBlock {
   block: RuntimeBlock,
   next_environment: ProductionEnvironment,
   transactions_to_drop: Vec<RuntimeTransaction>,
+  deferred_commitment: Option<ExecutionCommitment>,
 }
 
 impl PreparedBlock {
@@ -85,6 +100,7 @@ impl PreparedBlock {
       block,
       next_environment,
       transactions_to_drop,
+      deferred_commitment: Some(deferred_commitment),
     })
   }
 
@@ -98,11 +114,24 @@ impl PreparedBlock {
       block,
       next_environment,
       transactions_to_drop: Vec::new(),
+      deferred_commitment: None,
     }
   }
 
-  pub(super) fn into_parts(self) -> (RuntimeBlock, ProductionEnvironment, Vec<RuntimeTransaction>) {
-    (self.block, self.next_environment, self.transactions_to_drop)
+  pub(super) fn into_parts(
+    self,
+  ) -> (
+    RuntimeBlock,
+    ProductionEnvironment,
+    Vec<RuntimeTransaction>,
+    Option<ExecutionCommitment>,
+  ) {
+    (
+      self.block,
+      self.next_environment,
+      self.transactions_to_drop,
+      self.deferred_commitment,
+    )
   }
 
   pub(super) fn into_block(self) -> RuntimeBlock {

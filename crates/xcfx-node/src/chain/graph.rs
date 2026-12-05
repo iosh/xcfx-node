@@ -6,7 +6,7 @@ use std::{
 };
 
 use cfx_parameters::consensus_internal::EPOCH_EXECUTED_BLOCK_BOUND;
-use cfx_types::H256;
+use cfx_types::{H256, U512};
 use imbl::OrdMap;
 use thiserror::Error;
 
@@ -185,6 +185,94 @@ impl BlockGraph {
   fn predecessors(&self, hash: &H256) -> impl Iterator<Item = H256> + '_ {
     let header = self.blocks[hash].header();
     std::iter::once(*header.parent_hash()).chain(header.referee_hashes().iter().copied())
+  }
+
+  /// Finds the LCA along parent links; referee links do not define a block's vote.
+  pub(crate) fn common_parent_ancestor(&self, mut left: H256, mut right: H256) -> H256 {
+    while left != right {
+      let left_height = self
+        .parent_input(left)
+        .expect("a block in the graph must have known parent ancestry")
+        .height;
+      let right_height = self
+        .parent_input(right)
+        .expect("a block in the graph must have known parent ancestry")
+        .height;
+      if left_height >= right_height {
+        left = *self.blocks[&left].header().parent_hash();
+      } else {
+        right = *self.blocks[&right].header().parent_hash();
+      }
+    }
+    left
+  }
+
+  fn past_after_prefix(&self, tip: H256, in_prefix: &impl Fn(&H256) -> bool) -> HashSet<H256> {
+    let mut pending = vec![tip];
+    let mut found = HashSet::new();
+    while let Some(hash) = pending.pop() {
+      if hash == self.origin.hash || in_prefix(&hash) || !found.insert(hash) {
+        continue;
+      }
+      pending.extend(self.predecessors(&hash));
+    }
+    found
+  }
+
+  /// Sums unrelated block weights inside the cutoff's past.
+  /// `in_shared_prefix` identifies an execution prefix ancestral to both tips.
+  /// Pruning that prefix avoids revisiting the full chain for every settlement.
+  pub(crate) fn reward_anticone_difficulty(
+    &self,
+    block: H256,
+    cutoff: H256,
+    in_shared_prefix: impl Fn(&H256) -> bool,
+  ) -> U512 {
+    let older = self.past_after_prefix(block, &in_shared_prefix);
+    let candidates = self.past_after_prefix(cutoff, &in_shared_prefix);
+    let mut descends_from_block = HashMap::from([(block, true)]);
+    for ancestor in &older {
+      if *ancestor != block {
+        descends_from_block.insert(*ancestor, false);
+      }
+    }
+    let mut total = U512::zero();
+    for hash in candidates {
+      if hash == block || older.contains(&hash) {
+        continue;
+      }
+      let mut work = vec![(hash, false)];
+      while let Some((cursor, expanded)) = work.pop() {
+        if descends_from_block.contains_key(&cursor) {
+          continue;
+        }
+        if cursor == self.origin.hash || in_shared_prefix(&cursor) {
+          descends_from_block.insert(cursor, false);
+        } else if expanded {
+          let related = self
+            .predecessors(&cursor)
+            .any(|predecessor| descends_from_block[&predecessor]);
+          descends_from_block.insert(cursor, related);
+        } else {
+          work.push((cursor, true));
+          work.extend(
+            self
+              .predecessors(&cursor)
+              .filter(|predecessor| !descends_from_block.contains_key(predecessor))
+              .map(|predecessor| (predecessor, false)),
+          );
+        }
+      }
+      if !descends_from_block[&hash] {
+        let header = self.blocks[&hash].header();
+        assert!(
+          !header.adaptive(),
+          "locally constructed blocks use nonadaptive weights"
+        );
+        total += U512::from(*header.difficulty());
+      }
+    }
+    total
   }
 
   pub(crate) fn execution_block_count(

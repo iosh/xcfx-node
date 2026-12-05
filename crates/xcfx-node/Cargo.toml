@@ -28,6 +28,7 @@ cfx-addr.workspace = true
 cfxkey.workspace = true
 cfx-executor.workspace = true
 cfx-internal-common.workspace = true
+cfxcore-pow.workspace = true
 cfx-mpt.workspace = true
 cfx-parameters.workspace = true
 cfx-parity-trace-types.workspace = true

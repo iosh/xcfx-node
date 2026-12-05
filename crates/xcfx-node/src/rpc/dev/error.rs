@@ -42,7 +42,8 @@ pub(super) fn chain_control(error: ChainControlError, space: Space) -> RpcError 
     error @ (ReorgError::BlockNumberExhausted
     | ReorgError::Production(RuntimeBlockProductionError::Preparation(
       BlockPreparationError::PositionExhausted(_),
-    ))) => RpcError {
+    ))
+    | ReorgError::Production(RuntimeBlockProductionError::Reward(_))) => RpcError {
       code: -32000,
       message: error.to_string(),
       data: None,

@@ -6,7 +6,7 @@ mod espace;
 pub(crate) use core::{
   CoreBlockSelectionError, CoreBlockSelector, CoreBlockSource, CoreBlockWithPivotSource,
   CoreDebugTransactionsSource, CoreEpochQueryError, CoreEpochReceiptsSource, CoreReceiptSource,
-  CoreStorageRootError, CoreTransactionSource,
+  CoreRewardSelectionError, CoreRewardSource, CoreStorageRootError, CoreTransactionSource,
 };
 pub(crate) use espace::{
   EspaceBlockSelector, EspaceBlockSource, EspaceTransactionSource, LocalEspaceTransactionSource,

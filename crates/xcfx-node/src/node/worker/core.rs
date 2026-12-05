@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use cfx_addr::Network;
 use cfx_rpc_cfx_types::{
-  Block, Receipt, RpcAddress, Transaction,
+  Block, Receipt, RewardInfo, RpcAddress, Transaction,
   address::{UnexpectedRpcAddressNetwork, check_rpc_address_network},
 };
 use cfx_types::{Address, AddressSpaceUtil, H256, Space, U256};
@@ -14,7 +14,7 @@ use thiserror::Error;
 
 use crate::{
   block_producer::RuntimeBlock,
-  chain::{MinedBlockView, MinedTransactionView, TransactionReceiptView},
+  chain::{MinedBlockView, MinedTransactionView, SettledRewardView, TransactionReceiptView},
   fee_history::{FeeHistory, RewardPercentiles},
   fork::{ForkEpochReceipts, ForkReadError, HistoryBlockId},
   logs::network,
@@ -22,9 +22,9 @@ use crate::{
   runtime::{
     CoreBlockSelectionError, CoreBlockSelector, CoreBlockSource, CoreBlockWithPivotSource,
     CoreDebugTransactionsSource, CoreEpochQueryError, CoreEpochReceiptsSource, CoreReceiptSource,
-    CoreStorageRootError, CoreTransactionSource, EpochSelector, FeeQueryError,
-    RuntimeSimulationError, RuntimeTransactionError, StateQueryError, StateSelectionError,
-    StateSelector,
+    CoreRewardSelectionError, CoreRewardSource, CoreStorageRootError, CoreTransactionSource,
+    EpochSelector, FeeQueryError, RuntimeSimulationError, RuntimeTransactionError, StateQueryError,
+    StateSelectionError, StateSelector,
   },
   runtime_transaction::RuntimeTransaction,
   signing::MessageSigningError,
@@ -38,6 +38,12 @@ pub(crate) enum CoreBlock {
   Local(MinedBlockView),
   Detached(Arc<RuntimeBlock>),
   Fork(Arc<Block>),
+}
+
+pub(crate) enum CoreBlockRewards {
+  Empty,
+  Local(SettledRewardView),
+  Fork(Arc<[RewardInfo]>),
 }
 
 pub(crate) enum CoreTransaction {
@@ -65,6 +71,14 @@ pub(crate) enum CoreDebugTransactions {
 pub(crate) enum CoreBlockQueryError {
   #[error(transparent)]
   Selection(#[from] CoreBlockSelectionError),
+  #[error(transparent)]
+  Fork(#[from] ForkReadError),
+}
+
+#[derive(Debug, Error)]
+pub(crate) enum CoreBlockRewardsError {
+  #[error(transparent)]
+  Selection(#[from] CoreRewardSelectionError),
   #[error(transparent)]
   Fork(#[from] ForkReadError),
 }
@@ -133,6 +147,22 @@ fn capture_debug_transactions(
 }
 
 impl NodeCall<'_, '_> {
+  pub(crate) fn core_block_rewards(
+    self,
+    selector: EpochSelector,
+  ) -> Result<(CoreBlockRewards, Network), CoreBlockRewardsError> {
+    let runtime = self.worker.node.runtime();
+    let result = match runtime.core_block_reward_source(selector)? {
+      CoreRewardSource::Empty => CoreBlockRewards::Empty,
+      CoreRewardSource::Local(reward) => CoreBlockRewards::Local(reward),
+      CoreRewardSource::Fork {
+        client,
+        epoch_height,
+      } => CoreBlockRewards::Fork(client.core_block_rewards(epoch_height)?),
+    };
+    Ok((result, network(runtime.network_id())))
+  }
+
   pub(crate) fn core_balance_at(
     self,
     address: RpcAddress,

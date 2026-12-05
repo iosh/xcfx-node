@@ -38,6 +38,18 @@ pub(crate) struct ForkClient {
 }
 
 impl ForkClient {
+  pub(crate) fn core_block_rewards(
+    &self,
+    epoch_height: BlockHeight,
+  ) -> Result<Arc<[cfx_rpc_cfx_types::RewardInfo]>, ForkReadError> {
+    let HistoryResult::CoreBlockRewards(rewards) =
+      self.history(HistoryQuery::CoreBlockRewards { epoch_height })?
+    else {
+      unreachable!("a block reward query returns its declared result type");
+    };
+    Ok(rewards)
+  }
+
   pub(crate) fn core_admin_at(
     &self,
     address: Address,

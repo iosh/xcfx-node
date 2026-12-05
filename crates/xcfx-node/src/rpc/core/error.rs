@@ -8,16 +8,16 @@ use serde_json::json;
 
 use crate::{
   node::{
-    CoreBlockQueryError, CoreEpochReceiptsError, CoreOperationError, CoreStateQueryError,
-    NativeNonceError,
+    CoreBlockQueryError, CoreBlockRewardsError, CoreEpochReceiptsError, CoreOperationError,
+    CoreStateQueryError, NativeNonceError,
   },
   rpc::{
     error::{fork_error, processing_error, state_error, state_selection_error},
     protocol::RpcError,
   },
   runtime::{
-    CoreBlockSelectionError, CoreEpochQueryError, CoreStorageRootError, RuntimeSimulationError,
-    RuntimeTransactionError, StateQueryError,
+    CoreBlockSelectionError, CoreEpochQueryError, CoreRewardSelectionError, CoreStorageRootError,
+    RuntimeSimulationError, RuntimeTransactionError, StateQueryError,
   },
   signing::MessageSigningError,
   state::balance::BalanceChangeError,
@@ -67,6 +67,20 @@ pub(super) fn epoch(error: CoreEpochQueryError) -> RpcError {
   match error {
     CoreEpochQueryError::Epoch(_) => RpcError::invalid_params(),
     CoreEpochQueryError::Fork(error) => fork_error(error),
+  }
+}
+
+pub(super) fn reward(error: CoreBlockRewardsError) -> RpcError {
+  match error {
+    CoreBlockRewardsError::Fork(error) => fork_error(error),
+    CoreBlockRewardsError::Selection(
+      error @ CoreRewardSelectionError::HistoricalSettlementUnsupported,
+    ) => RpcError {
+      code: -32000,
+      message: error.to_string(),
+      data: None,
+    },
+    CoreBlockRewardsError::Selection(error) => invalid(error),
   }
 }
 

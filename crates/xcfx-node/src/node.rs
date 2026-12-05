@@ -19,9 +19,10 @@ pub(crate) use request::{BatchResult, CallId, Cancellation, MessageId, NodeTask}
 pub(crate) use service::{NodeEvents, NodeHandle, NodeRequest, NodeService};
 pub(crate) use worker::{
   AccountAddress, AccountControlError, ChainControlError, CoreBlock, CoreBlockQueryError,
-  CoreDebugTransactions, CoreEpochReceipts, CoreEpochReceiptsError, CoreOperationError,
-  CoreReceipt, CoreStateQueryError, CoreTransaction, EspaceBlock, EspaceBlockReceipts,
-  EspaceReceipt, EspaceTransaction, NativeNonceError, NodeCall, TransactionInput,
+  CoreBlockRewards, CoreBlockRewardsError, CoreDebugTransactions, CoreEpochReceipts,
+  CoreEpochReceiptsError, CoreOperationError, CoreReceipt, CoreStateQueryError, CoreTransaction,
+  EspaceBlock, EspaceBlockReceipts, EspaceReceipt, EspaceTransaction, NativeNonceError, NodeCall,
+  TransactionInput,
 };
 
 use std::{
