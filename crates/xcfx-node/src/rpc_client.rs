@@ -9,8 +9,9 @@ use alloy_rpc_client::{ClientBuilder, RpcClient};
 use alloy_transport::{TransportResult, layers::RetryBackoffLayer};
 
 use cfx_rpc_cfx_types::{
-  Account, Block, Bytes, EpochNumber, Log, PoSEconomics, Receipt, RpcAddress, SponsorInfo, Status,
-  StorageCollateralInfo, TokenSupplyInfo, Transaction, TransactionRequest, VoteParamsInfo,
+  Account, Block, Bytes, EpochNumber, Log, PoSEconomics, Receipt, RewardInfo, RpcAddress,
+  SponsorInfo, Status, StorageCollateralInfo, TokenSupplyInfo, Transaction, TransactionRequest,
+  VoteParamsInfo,
 };
 
 use cfx_types::{Address, H256, U64, U256};
@@ -67,6 +68,19 @@ pub(crate) struct ConfluxRpcClient {
 }
 
 impl ConfluxRpcClient {
+  pub(crate) async fn cfx_get_block_reward_info(
+    &self,
+    epoch_height: u64,
+  ) -> TransportResult<Vec<RewardInfo>> {
+    self
+      .core
+      .request(
+        "cfx_getBlockRewardInfo",
+        (EpochNumber::Num(epoch_height.into()),),
+      )
+      .await
+  }
+
   pub(crate) async fn debug_get_transactions_by_block(
     &self,
     hash: H256,

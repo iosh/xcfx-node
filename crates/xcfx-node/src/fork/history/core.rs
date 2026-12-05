@@ -5,7 +5,9 @@
 
 use std::{collections::HashSet, sync::Arc};
 
-use cfx_rpc_cfx_types::{Block, BlockTransactions, EpochNumber, Log, Receipt, Transaction};
+use cfx_rpc_cfx_types::{
+  Block, BlockTransactions, EpochNumber, Log, Receipt, RewardInfo, Transaction,
+};
 use cfx_types::{H256, Space, U256};
 use primitives::{TransactionStatus, block::BlockHeight};
 
@@ -15,6 +17,38 @@ use super::{ForkReadError, ForkRpc, HistoryBlockId};
 const MAX_CORE_LOG_BLOCK_HASHES: usize = 128;
 
 impl ForkRpc {
+  pub(super) async fn read_core_block_rewards(
+    &self,
+    epoch_height: BlockHeight,
+  ) -> Result<Vec<RewardInfo>, ForkReadError> {
+    let pivot = self.load_historical_pivot(epoch_height).await?;
+    let hashes = self.load_block_hashes(epoch_height, pivot.hash).await?;
+    let members: HashSet<_> = hashes.into_iter().collect();
+    let expected_network = crate::logs::network(self.base.network.chain_ids.network_id);
+    let results = self.rpc.cfx_get_block_reward_info(epoch_height).await?;
+    let mut seen = HashSet::new();
+    for reward in &results {
+      if !members.contains(&reward.block_hash) || !seen.insert(reward.block_hash) {
+        return Err(ForkReadError::Inconsistent(
+          "historical reward block membership",
+        ));
+      }
+      if reward.author.network != expected_network {
+        return Err(ForkReadError::Inconsistent(
+          "historical reward author network",
+        ));
+      }
+      if reward
+        .base_reward
+        .checked_add(reward.tx_fee)
+        .is_none_or(|minimum| reward.total_reward < minimum)
+      {
+        return Err(ForkReadError::Inconsistent("historical reward amounts"));
+      }
+    }
+    Ok(results)
+  }
+
   pub(super) async fn read_core_skipped_blocks(
     &self,
     epoch_height: BlockHeight,

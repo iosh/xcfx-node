@@ -118,6 +118,15 @@ impl ChainHistory {
     &self.epochs
   }
 
+  /// Membership in a retained execution prefix, including skipped blocks.
+  pub(crate) fn is_in_epoch_prefix(&self, hash: &H256, height: BlockHeight) -> bool {
+    *hash == self.initial_epoch().epoch_id()
+      || self
+        .block_locations
+        .get(hash)
+        .is_some_and(|location| location.epoch_height <= height)
+  }
+
   pub(crate) fn contains_epoch(&self, view: &Arc<EpochRecord>) -> bool {
     self
       .epoch_at_height(view.epoch_height())

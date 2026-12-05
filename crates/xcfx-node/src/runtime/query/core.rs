@@ -8,7 +8,10 @@ use thiserror::Error;
 
 use crate::{
   block_producer::RuntimeBlock,
-  chain::{EpochHistoryView, MinedBlockView, MinedTransactionView, TransactionReceiptView},
+  chain::{
+    EpochHistoryView, MinedBlockView, MinedTransactionView, SettledRewardView,
+    TransactionReceiptView,
+  },
   fork::{ForkClient, ForkReadError, HistoryBlockId},
   native_state,
   runtime_transaction::RuntimeTransaction,
@@ -28,6 +31,25 @@ pub(crate) enum CoreEpochQueryError {
   Epoch(#[from] EpochNumberTooLarge),
   #[error(transparent)]
   Fork(#[from] ForkReadError),
+}
+
+#[derive(Debug, Error)]
+pub(crate) enum CoreRewardSelectionError {
+  #[error(transparent)]
+  Epoch(#[from] EpochNumberTooLarge),
+  #[error("Reward not calculated yet!")]
+  NotCalculated,
+  #[error("historical rewards unpaid at the fork origin are not settled locally")]
+  HistoricalSettlementUnsupported,
+}
+
+pub(crate) enum CoreRewardSource<'a> {
+  Empty,
+  Local(SettledRewardView),
+  Fork {
+    client: &'a ForkClient,
+    epoch_height: BlockHeight,
+  },
 }
 
 #[derive(Debug, Error)]
@@ -105,6 +127,46 @@ pub(crate) enum CoreDebugTransactionsSource<'a> {
 }
 
 impl NodeRuntime {
+  pub(crate) fn core_block_reward_source(
+    &self,
+    selector: EpochSelector,
+  ) -> Result<CoreRewardSource<'_>, CoreRewardSelectionError> {
+    let height = self
+      .core_epoch_number(selector)
+      .ok_or(EpochNumberTooLarge)?;
+    let paying_height = height.checked_add(crate::rewards::REWARD_EPOCH_DELAY);
+    if let Some(client) = self.reset_state.initial_view.record().fork_client()
+      && height != 0
+      && height <= client.base().epoch_height
+    {
+      if paying_height.is_none_or(|paying| paying > client.base().epoch_height) {
+        return Err(CoreRewardSelectionError::HistoricalSettlementUnsupported);
+      }
+      return Ok(CoreRewardSource::Fork {
+        client,
+        epoch_height: height,
+      });
+    }
+    let Some(paying_height) =
+      paying_height.filter(|&paying| paying <= self.runtime_state.history.optimistic_height())
+    else {
+      return Err(CoreRewardSelectionError::NotCalculated);
+    };
+    if height == 0 {
+      return Ok(CoreRewardSource::Empty);
+    }
+    let paying = Arc::clone(
+      self
+        .runtime_state
+        .history
+        .epoch_at_height(paying_height)
+        .expect("a due local reward has a retained paying epoch"),
+    );
+    let view = SettledRewardView::new(paying)
+      .expect("the paying epoch must retain its settled local reward");
+    Ok(CoreRewardSource::Local(view))
+  }
+
   pub(crate) fn core_admin_at(
     &self,
     address: Address,

@@ -21,10 +21,13 @@ use espace::EspaceProjection;
 
 use crate::{
   block_producer::{BlockParent, RuntimeBlock},
-  execution::{ExecutedBlock, ExecutedEpoch, ExecutionCommitment},
+  execution::{
+    DeferredStateValidity, ExecutedBlock, ExecutedEpoch, ExecutedEpochParts, ExecutionCommitment,
+  },
   fork::{ForkBase, ForkClient, ForkReadError},
   genesis::ExecutedGenesisWithPos,
   pos::{PosContext, PosEnvInput},
+  rewards::SettledEpochReward,
   runtime_transaction::RuntimeTransaction,
   state::{
     balance::{BalanceChangeError, prepare_initial_balances},
@@ -40,6 +43,8 @@ pub(crate) struct EpochArtifacts {
   commitment: ExecutionCommitment,
   espace: EspaceProjection,
   has_state_controls: bool,
+  deferred_state_validity: DeferredStateValidity,
+  settled_reward: Option<SettledEpochReward>,
 }
 
 /// A block and its results in one retained epoch, including Genesis and skipped blocks.
@@ -190,6 +195,10 @@ impl EpochArtifacts {
     &self.commitment
   }
 
+  pub(crate) fn settled_reward(&self) -> Option<&SettledEpochReward> {
+    self.settled_reward.as_ref()
+  }
+
   fn transaction(&self, index: EpochTransactionIndex) -> &RuntimeTransaction {
     self
       .ordered_blocks
@@ -277,6 +286,8 @@ impl EpochExecutionView {
           commitment,
           espace: EspaceProjection::default(),
           has_state_controls: false,
+          deferred_state_validity: DeferredStateValidity::Valid,
+          settled_reward: None,
         }),
       }),
       state: committed_state,
@@ -326,7 +337,15 @@ impl EpochExecutionView {
     has_state_controls: bool,
   ) -> Self {
     let epoch_height = executed.pivot_block().header().height();
-    let (start_block_number, blocks, state, commitment, pos_context) = executed.into_parts();
+    let ExecutedEpochParts {
+      start_block_number,
+      blocks,
+      state,
+      commitment,
+      pos_context,
+      deferred_state_validity,
+      settled_reward,
+    } = executed.into_parts();
     let ordered_blocks: Vec<_> = blocks.into_iter().map(EpochBlock::from_executed).collect();
     let skipped_blocks = skipped_blocks
       .into_iter()
@@ -348,6 +367,8 @@ impl EpochExecutionView {
           commitment,
           espace,
           has_state_controls,
+          deferred_state_validity,
+          settled_reward,
         }),
       }),
       state,
@@ -369,6 +390,14 @@ impl EpochExecutionView {
 }
 
 impl EpochRecord {
+  /// The fixed origin is trusted only as a local execution anchor.
+  pub(crate) fn deferred_state_validity(&self) -> DeferredStateValidity {
+    match &self.source {
+      EpochSource::ForkBase(_) => DeferredStateValidity::Valid,
+      EpochSource::Executed(artifacts) => artifacts.deferred_state_validity,
+    }
+  }
+
   pub(crate) fn epoch_id(&self) -> H256 {
     match &self.source {
       EpochSource::ForkBase(client) => client.base().pivot_hash,
@@ -701,5 +730,26 @@ impl TransactionReceiptView {
       .epoch_block()
       .transaction_receipt_at(self.transaction.transaction_index)
       .expect("a receipt view must retain its original transaction and receipt")
+  }
+}
+
+/// Pins the paying epoch across subsequent branch changes and response conversion.
+#[derive(Clone)]
+pub(crate) struct SettledRewardView {
+  paying_epoch: Arc<EpochRecord>,
+}
+
+impl SettledRewardView {
+  pub(crate) fn new(paying_epoch: Arc<EpochRecord>) -> Option<Self> {
+    paying_epoch.artifacts()?.settled_reward()?;
+    Some(Self { paying_epoch })
+  }
+
+  pub(crate) fn reward(&self) -> &SettledEpochReward {
+    self
+      .paying_epoch
+      .artifacts()
+      .and_then(EpochArtifacts::settled_reward)
+      .expect("a settled reward view retains its settlement")
   }
 }

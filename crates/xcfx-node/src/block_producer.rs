@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use crate::execution::ExecutionCommitment;
 use crate::{
   mpt::indexed_mpt_root, production_environment::PreparedProductionEnvironment,
@@ -5,10 +7,25 @@ use crate::{
 };
 use cfx_executor::spec::CommonParams;
 use cfx_types::{Address, H256, SpaceMap, U256};
+use cfxcore_pow::{PowComputer, pow_hash_to_quality};
 use primitives::{
   Block, BlockHeader, BlockHeaderBuilder, Cip112TransitionHeight, block::BlockHeight,
   pos::PosBlockId,
 };
+
+static LOCAL_POW_COMPUTER: LazyLock<PowComputer> = LazyLock::new(|| PowComputer::new(false));
+
+pub(crate) fn local_header_digest(header: &BlockHeader) -> H256 {
+  let nonce = header.nonce();
+  LOCAL_POW_COMPUTER.compute(&nonce, &header.problem_hash(), header.height())
+}
+
+pub(crate) fn local_header_quality(header: &BlockHeader) -> U256 {
+  let digest = header
+    .pow_hash
+    .unwrap_or_else(|| local_header_digest(header));
+  pow_hash_to_quality(&digest, &header.nonce())
+}
 
 /// Inputs needed to extend a local block or a fixed remote pivot.
 /// The remote hash is preserved without reconstructing a header or block body.
@@ -147,7 +164,7 @@ pub(crate) fn produce_block(
   let transactions_root = indexed_mpt_root(transaction_hashes.iter().map(|hash| hash.as_bytes()));
 
   let custom = params.custom_prefix(epoch_height).unwrap_or_default();
-  let block_header = BlockHeaderBuilder::new()
+  let mut block_header = BlockHeaderBuilder::new()
     .with_parent_hash(parent.hash)
     .with_height(epoch_height)
     .with_timestamp(prepared_environment.timestamp())
@@ -168,6 +185,7 @@ pub(crate) fn produce_block(
     .build_with_cip112(Cip112TransitionHeight::new(
       params.transition_heights.cip112,
     ));
+  block_header.pow_hash = Some(local_header_digest(&block_header));
 
   let standard_transactions = transactions
     .iter()

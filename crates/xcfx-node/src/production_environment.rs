@@ -14,7 +14,7 @@ use cfx_types::{Address, U256};
 use primitives::block::BlockHeight;
 use thiserror::Error;
 
-const DEFAULT_LOCAL_BLOCK_DIFFICULTY: u64 = 4;
+const DEFAULT_LOCAL_BLOCK_DIFFICULTY: u64 = 1;
 
 /// Stable production settings used when constructing or resetting a Runtime.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

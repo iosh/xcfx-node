@@ -296,7 +296,7 @@ impl PreparedBranch {
       accepted: Vec::new(),
     };
     for hash in path.into_iter().skip(shared) {
-      branch.execute_pivot(runtime, hash)?;
+      branch.execute_pivot(runtime, hash, None)?;
     }
     Ok(branch)
   }
@@ -314,6 +314,7 @@ impl PreparedBranch {
     &mut self,
     runtime: &NodeRuntime,
     pivot: H256,
+    deferred_commitment: Option<ExecutionCommitment>,
   ) -> Result<TransactionPoolUpdates, ReorgError> {
     let parent = Arc::clone(self.history.execution_head());
     let OrderedEpoch { blocks, skipped } = self.graph.ordered_epoch(pivot, &self.past);
@@ -327,6 +328,29 @@ impl PreparedBranch {
       .ok_or(ReorgError::BlockNumberExhausted)?;
     let applies_controls = Arc::ptr_eq(&parent, runtime.runtime_state.history.execution_head())
       && !runtime.runtime_state.state_overlay.is_empty();
+    let pivot_header = blocks
+      .last()
+      .expect("an ordered epoch has a pivot")
+      .header();
+    let expected_commitment = match deferred_commitment {
+      Some(commitment) => commitment,
+      None => self
+        .history
+        .deferred_commitment_for_header_height(pivot_header.height())
+        .map_err(RuntimeBlockProductionError::from)?,
+    };
+    let deferred_state_validity = DeferredStateValidity::from_header(
+      pivot_header,
+      parent.record().deferred_state_validity(),
+      &expected_commitment,
+    );
+    let pending_reward = PendingRewardSettlement::prepare(
+      &self.history,
+      &self.graph,
+      pivot_header.height(),
+      runtime.chain_spec.machine().params().anticone_penalty_ratio,
+    )
+    .map_err(RuntimeBlockProductionError::from)?;
     let (executed, account_nonces) = execute_ordered_epoch(
       runtime.chain_spec.machine(),
       &parent.record().execution_parent(),
@@ -335,7 +359,10 @@ impl PreparedBranch {
       parent.pos_context(),
       start,
       blocks,
-    )?;
+      deferred_state_validity,
+      pending_reward,
+    )
+    .map_err(RuntimeBlockProductionError::from)?;
     let mut transactions_to_repack = Vec::new();
     for result in executed.transactions() {
       match result.disposition() {
@@ -401,12 +428,13 @@ impl PreparedBranch {
     runtime: &NodeRuntime,
     prepared: PreparedBlock,
   ) -> Result<TransactionPoolUpdates, ReorgError> {
-    let (block, next_environment, transactions_to_drop) = prepared.into_parts();
+    let (block, next_environment, transactions_to_drop, deferred_commitment) =
+      prepared.into_parts();
     let hash = block.hash();
     // This Result is the boundary for untrusted referee references. No active
     // topology is changed if registration or execution fails.
     let inserted = self.graph.insert(block)?;
-    let mut updates = self.execute_pivot(runtime, hash)?;
+    let mut updates = self.execute_pivot(runtime, hash, deferred_commitment)?;
     updates.transactions_dropped_during_preparation = transactions_to_drop;
     self.environment = next_environment;
     if inserted {

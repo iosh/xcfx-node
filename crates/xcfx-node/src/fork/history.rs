@@ -11,7 +11,7 @@ mod state;
 
 use std::{num::NonZeroU64, sync::Arc};
 
-use cfx_rpc_cfx_types::{Block, Log, Receipt, Transaction};
+use cfx_rpc_cfx_types::{Block, Log, Receipt, RewardInfo, Transaction};
 use cfx_rpc_eth_types::{
   Log as EthereumLog, Receipt as EthereumReceipt, Transaction as EthereumTransaction,
 };
@@ -68,6 +68,9 @@ pub(super) enum EspaceStateQuery {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) enum HistoryQuery {
+  CoreBlockRewards {
+    epoch_height: BlockHeight,
+  },
   CoreBlockWithPivot {
     hash: H256,
     pivot: H256,
@@ -133,6 +136,7 @@ pub(super) enum HistoryQuery {
 /// Results shared by callers waiting for the same history request.
 #[derive(Clone)]
 pub(super) enum HistoryResult {
+  CoreBlockRewards(Arc<[RewardInfo]>),
   CoreBlockWithPivot(Arc<Block>),
   CoreDebugTransactions(Option<Arc<[cfx_rpc_eth_types::WrapTransaction]>>),
   CoreFeeHistory(Arc<FeeHistoryRange>),
@@ -171,6 +175,15 @@ impl ForkRpc {
     // Numeric requests outside the prefix do not depend on remote availability.
     // Hash requests need a remote lookup before their position can be checked.
     match query {
+      HistoryQuery::CoreBlockRewards { epoch_height }
+        if epoch_height
+          .checked_add(crate::rewards::REWARD_EPOCH_DELAY)
+          .is_none_or(|paying| paying > self.base.epoch_height) =>
+      {
+        return Err(ForkReadError::Unsupported(
+          "historical reward settlement outside the fixed prefix",
+        ));
+      }
       HistoryQuery::CoreBlockWithPivot { epoch_height, .. }
         if epoch_height > self.base.epoch_height =>
       {
@@ -281,6 +294,9 @@ impl ForkRpc {
 
   async fn read_history(&self, query: HistoryQuery) -> Result<HistoryResult, ForkReadError> {
     Ok(match query {
+      HistoryQuery::CoreBlockRewards { epoch_height } => {
+        HistoryResult::CoreBlockRewards(self.read_core_block_rewards(epoch_height).await?.into())
+      }
       HistoryQuery::CoreBlockWithPivot {
         hash,
         pivot,

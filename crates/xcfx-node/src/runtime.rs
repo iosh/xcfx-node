@@ -18,7 +18,10 @@ use crate::{
   block_producer::RuntimeBlock,
   chain::{BlockGraph, ChainHistory, ChainHistoryCheckpoint, EpochExecutionView},
   chain_spec::ChainSpec,
-  execution::{TransactionExecutionDisposition, execute_ordered_epoch},
+  execution::{
+    DeferredStateValidity, ExecutionCommitment, TransactionExecutionDisposition,
+    execute_ordered_epoch,
+  },
   fork::ForkClient,
   genesis::{GenesisError, GenesisHeaderInput, execute_genesis_with_pos},
   pos::GenesisPosDefinition,
@@ -26,6 +29,7 @@ use crate::{
     InvalidBlockDifficulty, ProductionDefaults, ProductionEnvironment, ProductionTimeError,
     block_gas_limit_bounds,
   },
+  rewards::PendingRewardSettlement,
   runtime_transaction::RuntimeTransaction,
   signing::{ImpersonationState, SigningKeyConflict, SigningKeys},
   state::{
@@ -52,10 +56,10 @@ pub(crate) use pool::{
 pub(crate) use query::{
   ChainStatus, CheckpointInfo, CoreBlockSelectionError, CoreBlockSelector, CoreBlockSource,
   CoreBlockWithPivotSource, CoreDebugTransactionsSource, CoreEpochQueryError,
-  CoreEpochReceiptsSource, CoreReceiptSource, CoreStorageRootError, CoreTransactionSource,
-  EpochSelector, EspaceBlockSelector, EspaceBlockSource, EspaceReceiptSource,
-  EspaceTransactionSource, LocalEspaceTransactionSource, RuntimeLimits, StateQueryError,
-  StateSelectionError, StateSelector,
+  CoreEpochReceiptsSource, CoreReceiptSource, CoreRewardSelectionError, CoreRewardSource,
+  CoreStorageRootError, CoreTransactionSource, EpochSelector, EspaceBlockSelector,
+  EspaceBlockSource, EspaceReceiptSource, EspaceTransactionSource, LocalEspaceTransactionSource,
+  RuntimeLimits, StateQueryError, StateSelectionError, StateSelector,
 };
 pub(crate) use reorg::PoolDropReason;
 pub(crate) use reorg::{
@@ -621,7 +625,8 @@ impl NodeRuntime {
     &mut self,
     prepared: PreparedBlock,
   ) -> Result<RuntimeCommitOutcome, RuntimeBlockProductionError> {
-    let (runtime_block, next_environment, transactions_to_drop) = prepared.into_parts();
+    let (runtime_block, next_environment, transactions_to_drop, deferred_commitment) =
+      prepared.into_parts();
     let parent = Arc::clone(self.runtime_state.history.execution_head());
     let parent_block = parent.record().execution_parent();
     let block_timestamp = runtime_block.header().timestamp();
@@ -654,6 +659,24 @@ impl NodeRuntime {
 
     let start_block_number = parent.record().next_epoch_start_block_number();
     let execution_state = Arc::clone(self.runtime_state.effective_state.state());
+    let expected_commitment = match deferred_commitment {
+      Some(commitment) => commitment,
+      None => self
+        .runtime_state
+        .history
+        .deferred_commitment_for_header_height(runtime_block.header().height())?,
+    };
+    let deferred_state_validity = DeferredStateValidity::from_header(
+      runtime_block.header(),
+      parent.record().deferred_state_validity(),
+      &expected_commitment,
+    );
+    let pending_reward = PendingRewardSettlement::prepare(
+      &self.runtime_state.history,
+      &self.runtime_state.graph,
+      runtime_block.header().height(),
+      self.chain_spec.machine().params().anticone_penalty_ratio,
+    )?;
 
     let (executed, account_nonces) = execute_ordered_epoch(
       self.chain_spec.machine().as_ref(),
@@ -663,6 +686,8 @@ impl NodeRuntime {
       parent.pos_context(),
       start_block_number,
       vec![runtime_block],
+      deferred_state_validity,
+      pending_reward,
     )?;
 
     let mut transaction_hashes_to_remove = transactions_to_drop
