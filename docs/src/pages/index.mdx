@@ -1,34 +1,59 @@
 ---
-title: Home
+title: xcfx-node
 layout: minimal
 showSearch: false
 showAskAi: false
+content:
+  width: full
 ---
 
 import { Link } from "vocs";
 
-<div className="vocs:mx-auto vocs:max-w-3xl vocs:py-20 vocs:text-center vocs:sm:py-28">
-  <p className="vocs:mb-4 vocs:text-sm vocs:font-medium vocs:text-secondary">
-    Conflux · Node.js · Rust
-  </p>
-  <h1 className="vocs:text-5xl vocs:font-semibold vocs:tracking-tight vocs:text-heading vocs:sm:text-6xl">
-    xcfx-node
-  </h1>
-  <p className="vocs:mx-auto vocs:mt-6 vocs:max-w-xl vocs:text-lg vocs:leading-relaxed vocs:text-secondary">
-    A Conflux development node and embeddable runtime for Node.js.
-  </p>
-  <div className="vocs:mt-8 vocs:flex vocs:flex-wrap vocs:justify-center vocs:gap-3">
+<div className="xcfx-home vocs:mx-auto vocs:max-w-3xl vocs:pt-10 vocs:pb-8 vocs:text-center vocs:sm:pt-16">
+  <div className="xcfx-home-backdrop" aria-hidden="true" />
+
+  <div className="xcfx-home-hero">
+    <h1 className="xcfx-home-title vocs:text-5xl vocs:font-semibold vocs:tracking-[-0.04em] vocs:leading-[1.06] vocs:sm:text-6xl">{"xcfx-node"}</h1>
+    <p className="xcfx-home-subtitle vocs:mx-auto vocs:mt-5 vocs:max-w-lg vocs:text-base vocs:leading-relaxed vocs:text-secondary vocs:text-balance vocs:sm:text-lg">{"Run a local Conflux node natively in Node.js — in-process or via CLI."}</p>
+  </div>
+
+  <div className="xcfx-home-preview vocs:mx-auto vocs:mt-12 vocs:max-w-[38rem] vocs:text-left vocs:sm:mt-14 vocs:[&_pre]:h-full">
+
+:::code-group
+
+```ts [Node.js]
+import { createNode } from "@xcfx/node";
+
+const node = await createNode();
+await node.core.request({ method: "cfx_epochNumber" });
+await node.espace.request({ method: "eth_blockNumber" });
+await node.close();
+```
+
+```bash [CLI]
+# Start a local node
+$ npx @xcfx/node
+
+# Or fork mainnet
+$ npx @xcfx/node --fork-core https://main.confluxrpc.com \
+  --fork-espace https://evm.confluxrpc.com
+```
+
+:::
+
+  </div>
+
+  <div className="xcfx-home-actions vocs:mt-10 vocs:flex vocs:flex-wrap vocs:justify-center vocs:gap-3.5 vocs:sm:mt-12">
     <Link
       to="/docs"
-      className="vocs:inline-flex vocs:items-center vocs:justify-center vocs:rounded-lg vocs:bg-accent vocs:px-6 vocs:py-3 vocs:text-sm vocs:font-medium vocs:text-accentInvert vocs:transition-opacity vocs:hover:opacity-90 vocs:focus-visible:outline-2 vocs:focus-visible:outline-offset-4 vocs:focus-visible:outline-accent8"
+      className="xcfx-home-cta vocs:inline-flex vocs:h-10 vocs:items-center vocs:justify-center vocs:gap-1.5 vocs:rounded-lg vocs:bg-accent vocs:px-5 vocs:text-sm vocs:font-medium vocs:text-accentInvert vocs:no-underline vocs:transition-opacity vocs:hover:opacity-90 vocs:focus-visible:outline-2 vocs:focus-visible:outline-offset-4 vocs:focus-visible:outline-accent8"
     >
-      Read the docs
+      <span>{"Get Started"}</span>
+      <span className="xcfx-home-cta-arrow" aria-hidden="true">{"→"}</span>
     </Link>
     <Link
       to="https://github.com/iosh/xcfx-node"
-      className="vocs:inline-flex vocs:items-center vocs:justify-center vocs:rounded-lg vocs:border vocs:border-primary vocs:px-6 vocs:py-3 vocs:text-sm vocs:font-medium vocs:text-heading vocs:transition-colors vocs:hover:bg-surfaceTint vocs:focus-visible:outline-2 vocs:focus-visible:outline-offset-4 vocs:focus-visible:outline-accent8"
-    >
-      GitHub
-    </Link>
+      className="vocs:inline-flex vocs:h-10 vocs:items-center vocs:justify-center vocs:rounded-lg vocs:border vocs:border-primary vocs:bg-surface vocs:px-5 vocs:text-sm vocs:font-medium vocs:text-heading vocs:no-underline vocs:transition-colors vocs:hover:bg-surfaceTint vocs:focus-visible:outline-2 vocs:focus-visible:outline-offset-4 vocs:focus-visible:outline-accent8"
+    >{"GitHub"}</Link>
   </div>
 </div>

@@ -1,0 +1,105 @@
+.xcfx-home {
+  position: relative;
+}
+
+.xcfx-home-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(
+      ellipse 60% 42% at 50% 18%,
+      color-mix(in srgb, var(--vocs-text-color-heading) 4.5%, transparent),
+      transparent 72%
+    ),
+    radial-gradient(
+      circle,
+      color-mix(in srgb, var(--vocs-text-color-heading) 14%, transparent) 1px,
+      transparent 1px
+    );
+  background-size:
+    100% 100%,
+    24px 24px;
+  -webkit-mask-image: radial-gradient(
+    ellipse 72% 58% at 50% 24%,
+    black 12%,
+    transparent 100%
+  );
+  mask-image: radial-gradient(
+    ellipse 72% 58% at 50% 24%,
+    black 12%,
+    transparent 100%
+  );
+}
+
+.xcfx-home-hero,
+.xcfx-home-preview,
+.xcfx-home-actions {
+  position: relative;
+  z-index: 1;
+}
+
+.xcfx-home-title {
+  color: var(--vocs-text-color-heading);
+}
+
+@supports (background-clip: text) or (-webkit-background-clip: text) {
+  .xcfx-home-title {
+    background: linear-gradient(
+      180deg,
+      var(--vocs-text-color-heading) 32%,
+      color-mix(
+          in srgb,
+          var(--vocs-text-color-heading) 68%,
+          var(--vocs-text-color-secondary)
+        )
+        100%
+    );
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+}
+
+.xcfx-home-preview [data-v-code-group] {
+  border-radius: 0.75rem;
+  box-shadow:
+    0 1px 2px color-mix(in srgb, black 5%, transparent),
+    0 18px 42px -26px color-mix(in srgb, black 28%, transparent);
+}
+
+.xcfx-home-preview [data-v-code-header] {
+  margin-inline: 0;
+  border-radius: 0.75rem 0.75rem 0 0;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, white 6%, transparent);
+}
+
+.xcfx-home-preview pre[data-v] {
+  height: 100%;
+  margin-inline: 0;
+  border: 1px solid var(--vocs-border-color-primary);
+  border-top: 0;
+  border-radius: 0 0 0.75rem 0.75rem;
+  padding-block: 1.125rem;
+}
+
+.xcfx-home-cta-arrow {
+  transition: transform 150ms ease;
+}
+
+.xcfx-home-cta:hover .xcfx-home-cta-arrow,
+.xcfx-home-cta:focus-visible .xcfx-home-cta-arrow {
+  transform: translateX(2px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .xcfx-home-cta-arrow {
+    transition: none;
+  }
+
+  .xcfx-home-cta:hover .xcfx-home-cta-arrow,
+  .xcfx-home-cta:focus-visible .xcfx-home-cta-arrow {
+    transform: none;
+  }
+}

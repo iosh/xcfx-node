@@ -2,9 +2,15 @@ import { defineConfig } from "vocs/config";
 
 export default defineConfig({
   title: "xcfx-node",
-  description: "A Conflux development node and embeddable runtime for Node.js.",
+  description:
+    "Run a local Conflux node natively in Node.js — in-process or via CLI.",
   renderStrategy: "full-static",
   basePath: process.env.DOCS_BASE_PATH ?? "/",
+  codeHighlight: {
+    shellPrompt: {
+      promptChars: ["$"],
+    },
+  },
   head: {
     meta: {
       ogImage: false,
