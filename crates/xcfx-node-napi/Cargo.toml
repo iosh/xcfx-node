@@ -24,5 +24,9 @@ napi = { version = "=3.16.2", default-features = false, features = [
 napi-derive = "=3.7.1"
 xcfx-node = { path = "../xcfx-node" }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Compile Conflux's OpenSSL dependency with the target toolchain for Linux packages.
+openssl = { version = "0.10.81", features = ["vendored"] }
+
 [build-dependencies]
 napi-build = "=2.6.0"

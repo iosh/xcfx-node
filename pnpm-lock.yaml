@@ -40,9 +40,15 @@ importers:
       '@xcfx/node-linux-arm64-gnu':
         specifier: workspace:*
         version: link:npm/linux-arm64-gnu
+      '@xcfx/node-linux-arm64-musl':
+        specifier: workspace:*
+        version: link:npm/linux-arm64-musl
       '@xcfx/node-linux-x64-gnu':
         specifier: workspace:*
         version: link:npm/linux-x64-gnu
+      '@xcfx/node-linux-x64-musl':
+        specifier: workspace:*
+        version: link:npm/linux-x64-musl
       '@xcfx/node-win32-x64-msvc':
         specifier: workspace:*
         version: link:npm/win32-x64-msvc
@@ -85,7 +91,11 @@ importers:
 
   npm/linux-arm64-gnu: {}
 
+  npm/linux-arm64-musl: {}
+
   npm/linux-x64-gnu: {}
+
+  npm/linux-x64-musl: {}
 
   npm/win32-x64-msvc: {}
 
