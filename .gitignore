@@ -193,6 +193,8 @@ Temporary Items
 *.js
 *.d.ts
 *.d.ts.map
+!/binding.js
+!/binding.d.ts
 ## pnpm ##
 .pnpm-store
 
