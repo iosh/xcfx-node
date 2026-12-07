@@ -1,11 +1,11 @@
 import { readFile } from "node:fs/promises";
 
+import type { NativeNodeOptions } from "../../binding.js";
 import type { ListenOptions } from "../listener.js";
-import type { NodeConfig } from "../node.js";
 import { CliUsageError } from "./errors.js";
 
 export interface CliConfig {
-  node: NodeConfig;
+  node: NativeNodeOptions;
   listen: ListenOptions;
 }
 

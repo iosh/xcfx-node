@@ -1,11 +1,13 @@
-import type { NativeAccountOptions } from "../../binding.js";
+import type {
+  NativeAccountOptions,
+  NativeCreateNodeResult,
+} from "../../binding.js";
 import { getDefaultAccountDisplay } from "../accounts.js";
 import type { ListenerUrls } from "../listener.js";
-import type { NodeInfo } from "../node.js";
 
 export function startupOutput(
   version: string,
-  info: NodeInfo,
+  info: Omit<NativeCreateNodeResult, "node">,
   urls: ListenerUrls,
   accounts: NativeAccountOptions | undefined,
 ) {

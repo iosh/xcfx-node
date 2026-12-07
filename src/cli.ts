@@ -13,7 +13,7 @@ async function main(): Promise<void> {
   const args = parseArguments(process.argv.slice(2), metadata.version);
   if (args.help === true || args.version === true) return;
   const config = await loadConfig(args);
-  await runNode(config, args);
+  await runNode(config, args, metadata.version);
 }
 
 main().catch((error: unknown) => {

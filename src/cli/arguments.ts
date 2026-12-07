@@ -8,8 +8,8 @@ function lastArgument<T>(value: T | T[]): T {
 
 function numberArgument(value: number | number[]): number {
   const number = lastArgument(value);
-  if (Number.isNaN(number)) {
-    throw new CliUsageError("Expected a numeric option value.");
+  if (!Number.isFinite(number)) {
+    throw new CliUsageError("Expected a finite numeric option value.");
   }
   return number;
 }

@@ -14,28 +14,46 @@ use xcfx_node::{
 
 use crate::error::{NativeResult, invalid_config};
 
+const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+pub(crate) fn non_negative_u64(value: f64, field: &str) -> NativeResult<u64> {
+  if !value.is_finite() || value.fract() != 0.0 || value < 0.0 || value > MAX_SAFE_INTEGER {
+    return Err(invalid_config(field, "expected a nonnegative safe integer"));
+  }
+  Ok(value as u64)
+}
+
+pub(crate) fn non_negative_u32(value: f64, field: &str) -> NativeResult<u32> {
+  let value = non_negative_u64(value, field)?;
+  u32::try_from(value).map_err(|_| invalid_config(field, "expected an integer in 0..4294967295"))
+}
+
+pub(crate) fn non_negative_usize(value: f64, field: &str) -> NativeResult<usize> {
+  let value = non_negative_u64(value, field)?;
+  usize::try_from(value).map_err(|_| invalid_config(field, "exceeds the supported integer range"))
+}
+
 /// Startup settings. Omitted values use the Rust node's defaults.
-/// Numbers use Node-API integer conversion, including truncation and wrapping.
-/// Numeric u64 and usize settings use ordinary casts from napi's i64 result.
+/// Numeric settings must be nonnegative safe integers.
 /// Balances use decimal Drip strings.
 /// Unknown properties are ignored without reading their values.
 #[napi(object, object_to_js = false)]
 #[derive(Default)]
 pub struct NativeNodeOptions {
-  pub chain_id: Option<u32>,
-  pub espace_chain_id: Option<u32>,
-  pub network_id: Option<i64>,
+  pub chain_id: Option<f64>,
+  pub espace_chain_id: Option<f64>,
+  pub network_id: Option<f64>,
   pub accounts: Option<NativeAccountOptions>,
   pub mining: Option<NativeMiningMode>,
-  pub confirmed_depth: Option<i64>,
-  pub finalized_depth: Option<i64>,
+  pub confirmed_depth: Option<f64>,
+  pub finalized_depth: Option<f64>,
   pub fork: Option<NativeForkOptions>,
-  pub max_transactions: Option<i64>,
-  pub max_state_controls: Option<i64>,
+  pub max_transactions: Option<f64>,
+  pub max_state_controls: Option<f64>,
   /// Recent queryable epochs whose states are retained; defaults to 4096. Zero keeps all.
   /// Execution dependencies and saved snapshots retain additional states as needed.
-  pub state_history_limit: Option<i64>,
-  pub filter_idle_timeout_ms: Option<i64>,
+  pub state_history_limit: Option<f64>,
+  pub filter_idle_timeout_ms: Option<f64>,
   /// Enables this instance's runtime logs on stderr.
   pub logging: Option<bool>,
   /// Runtime log color policy; defaults to auto when omitted.
@@ -59,7 +77,7 @@ pub struct NativeAccountOptions {
   pub private_keys: Option<Vec<String>>,
   pub mnemonic: Option<String>,
   /// Number of accounts to derive. Zero is allowed.
-  pub count: Option<u32>,
+  pub count: Option<f64>,
   pub derivation_path: Option<String>,
   /// Decimal Drip assigned to each account in each Space.
   pub balance: Option<String>,
@@ -71,7 +89,7 @@ pub struct NativeAccountOptions {
 pub enum NativeMiningMode {
   Auto {},
   Manual {},
-  Interval { interval_ms: i64 },
+  Interval { interval_ms: f64 },
 }
 
 /// Endpoints and policies for one fixed remote baseline.
@@ -80,25 +98,25 @@ pub struct NativeForkOptions {
   pub core_url: String,
   pub espace_url: String,
   /// Defaults to latest_state when omitted.
-  pub epoch: Option<i64>,
+  pub epoch: Option<f64>,
   pub http: Option<NativeHttpRpcOptions>,
   pub cache: Option<NativeForkCacheOptions>,
-  pub era_epoch_count: Option<i64>,
+  pub era_epoch_count: Option<f64>,
 }
 
 /// HTTP policy shared by both fork endpoints. Times are integer milliseconds.
 #[napi(object, object_to_js = false)]
 pub struct NativeHttpRpcOptions {
-  pub request_timeout_ms: Option<i64>,
-  pub max_retries: Option<u32>,
-  pub retry_backoff_ms: Option<i64>,
+  pub request_timeout_ms: Option<f64>,
+  pub max_retries: Option<f64>,
+  pub retry_backoff_ms: Option<f64>,
 }
 
 /// Retained remote data limits. Zero in either field disables caching.
 #[napi(object, object_to_js = false)]
 pub struct NativeForkCacheOptions {
-  pub max_entries: Option<i64>,
-  pub max_data_bytes: Option<i64>,
+  pub max_entries: Option<f64>,
+  pub max_data_bytes: Option<f64>,
 }
 
 impl NativeNodeOptions {
@@ -108,44 +126,46 @@ impl NativeNodeOptions {
   ) -> NativeResult<NodeConfig> {
     let mut config = NodeConfig::default();
     if let Some(value) = self.chain_id {
-      config.chain_id = Some(value);
+      config.chain_id = Some(non_negative_u32(value, "chainId")?);
     }
     if let Some(value) = self.espace_chain_id {
-      config.espace_chain_id = Some(value);
+      config.espace_chain_id = Some(non_negative_u32(value, "espaceChainId")?);
     }
     if let Some(value) = self.network_id {
-      config.network_id = Some(value as u64);
+      config.network_id = Some(non_negative_u64(value, "networkId")?);
     }
     config.accounts = account_config(self.accounts.unwrap_or_default(), default_private_keys)?;
     if let Some(mining) = self.mining {
       config.mining = match mining {
         NativeMiningMode::Auto {} => MiningMode::Auto,
         NativeMiningMode::Manual {} => MiningMode::Manual,
-        NativeMiningMode::Interval { interval_ms } => {
-          MiningMode::Interval(Duration::from_millis(interval_ms as u64))
-        }
+        NativeMiningMode::Interval { interval_ms } => MiningMode::Interval(Duration::from_millis(
+          non_negative_u64(interval_ms, "mining.intervalMs")?,
+        )),
       };
     }
     if let Some(value) = self.confirmed_depth {
-      config.confirmed_depth = value as u64;
+      config.confirmed_depth = non_negative_u64(value, "confirmedDepth")?;
     }
     if let Some(value) = self.finalized_depth {
-      config.finalized_depth = value as u64;
+      config.finalized_depth = non_negative_u64(value, "finalizedDepth")?;
     }
     if let Some(fork) = self.fork {
       config.fork = Some(fork_config(fork)?);
     }
     if let Some(value) = self.max_transactions {
-      config.max_transactions = value as usize;
+      config.max_transactions = non_negative_usize(value, "maxTransactions")?;
     }
     if let Some(value) = self.max_state_controls {
-      config.max_state_controls = value as usize;
+      config.max_state_controls = non_negative_usize(value, "maxStateControls")?;
     }
     if let Some(value) = self.state_history_limit {
-      config.state_history_limit = NonZeroUsize::new(value as usize);
+      config.state_history_limit =
+        NonZeroUsize::new(non_negative_usize(value, "stateHistoryLimit")?);
     }
     if let Some(value) = self.filter_idle_timeout_ms {
-      config.filter_idle_timeout = Duration::from_millis(value as u64);
+      config.filter_idle_timeout =
+        Duration::from_millis(non_negative_u64(value, "filterIdleTimeoutMs")?);
     }
     if let Some(value) = self.logging {
       config.logging = value;
@@ -188,7 +208,7 @@ fn account_config(
         );
       }
       if let Some(value) = count {
-        accounts.count = value;
+        accounts.count = non_negative_u32(value, "accounts.count")?;
       }
       if let Some(value) = path {
         accounts.derivation_path_prefix = value
@@ -232,30 +252,32 @@ fn fork_config(options: NativeForkOptions) -> NativeResult<ForkOptions> {
     .map_err(|_| invalid_config("fork.espaceUrl", "expected a valid URL"))?;
   let mut config = ForkOptions::new(core_url, espace_url);
   if let Some(value) = options.epoch {
-    config.epoch = ForkEpoch::Number(value as u64);
+    config.epoch = ForkEpoch::Number(non_negative_u64(value, "fork.epoch")?);
   }
   if let Some(http) = options.http {
     if let Some(value) = http.request_timeout_ms {
-      config.http.request_timeout = Duration::from_millis(value as u64);
+      config.http.request_timeout =
+        Duration::from_millis(non_negative_u64(value, "fork.http.requestTimeoutMs")?);
     }
     if let Some(value) = http.max_retries {
-      config.http.max_retries = value;
+      config.http.max_retries = non_negative_u32(value, "fork.http.maxRetries")?;
     }
     if let Some(value) = http.retry_backoff_ms {
-      config.http.retry_backoff_ms = value as u64;
+      config.http.retry_backoff_ms = non_negative_u64(value, "fork.http.retryBackoffMs")?;
     }
   }
   if let Some(cache) = options.cache {
     if let Some(value) = cache.max_entries {
-      config.cache.max_entries = value as usize;
+      config.cache.max_entries = non_negative_usize(value, "fork.cache.maxEntries")?;
     }
     if let Some(value) = cache.max_data_bytes {
-      config.cache.max_data_bytes = value as usize;
+      config.cache.max_data_bytes = non_negative_usize(value, "fork.cache.maxDataBytes")?;
     }
   }
   if let Some(value) = options.era_epoch_count {
+    let count = non_negative_u64(value, "fork.eraEpochCount")?;
     config.era_epoch_count = Some(
-      NonZeroU64::new(value as u64)
+      NonZeroU64::new(count)
         .ok_or_else(|| invalid_config("fork.eraEpochCount", "must be greater than zero"))?,
     );
   }

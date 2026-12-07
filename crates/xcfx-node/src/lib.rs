@@ -30,9 +30,10 @@ mod virtual_execution;
 pub use chain_spec::ChainIds;
 pub use config::{AccountConfig, ForkOptions, LogColor, MiningMode, NodeConfig};
 pub use fork::{ForkCacheConfig, ForkEpoch};
-pub use node::{ForkInfo, NodeError, NodeInfo, RequestError};
+pub use node::{ForkInfo, NodeError, NodeInfo, ProductionInfo, RequestError};
 pub use rpc::{Connection, ConnectionHandle, NodeStartError, RpcService};
 pub use rpc_client::HttpRpcConfig;
+pub use runtime::{ChainInfo, NodeLimits};
 pub use server::{Cors, EndpointUrls, ListenError, ListenOptions, Listener, ListenerUrls};
 pub use signing::{
   AccountConfigError, AccountSource, DerivationPathPrefix, MnemonicAccountConfig, MnemonicPhrase,

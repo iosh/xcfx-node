@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { constants } from "node:os";
 
-import type { Node } from "../node.js";
+import type { CreateNodeResult, Node } from "../node.js";
 import type { CliArguments } from "./arguments.js";
 import type { CliConfig } from "./config.js";
 import { withCleanupError } from "./errors.js";
@@ -54,16 +54,17 @@ class Signals {
 export async function runNode(
   config: CliConfig,
   options: OutputOptions,
+  version: string,
 ): Promise<void> {
   // Help and version work without loading a platform-specific native module.
-  const { createNode, getNativeBuildInfo } = await import("../index.js");
-  const version = getNativeBuildInfo().version;
-  const node = await createNode(config.node);
+  const { createNodeResult } = await import("../node.js");
+  const created = await createNodeResult(config.node);
+  const node = created.node;
   const signals = new Signals(node);
   let failure: { error: unknown } | undefined;
 
   try {
-    await serve(node, version, config, options, signals);
+    await serve(created, version, config, options, signals);
   } catch (error) {
     failure = { error };
   } finally {
@@ -85,12 +86,13 @@ export async function runNode(
 }
 
 async function serve(
-  node: Node,
+  created: CreateNodeResult,
   version: string,
   config: CliConfig,
   options: OutputOptions,
   signals: Signals,
 ): Promise<void> {
+  const node = created.node;
   const listener = await Promise.race([
     node.listen(config.listen),
     signals.received.then(() => undefined),
@@ -98,7 +100,7 @@ async function serve(
   if (listener === undefined || signals.interrupted) return;
 
   const urls = listener.urls;
-  const output = startupOutput(version, node.info, urls, config.node.accounts);
+  const output = startupOutput(version, created, urls, config.node.accounts);
   if (options.configOut !== undefined) {
     await writeFile(options.configOut, `${JSON.stringify(output, null, 2)}\n`);
   }

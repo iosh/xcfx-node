@@ -1,17 +1,17 @@
-//! JavaScript startup information without retained chain views or credentials.
+//! Creation output and its preparation before native ownership is transferred.
 
 use cfx_addr::{EncodingOptions, Network, cfx_addr_encode};
 use cfx_types::U256;
 use napi_derive::napi;
 use xcfx_node::{ForkOptions, MiningMode, NodeInfo};
 
-use crate::options::NativeMiningMode;
+use crate::{node::NativeNode, options::NativeMiningMode};
 
-/// Effective identity, accounts, mining mode, and fork baseline captured at startup.
-/// All u64 quantities are decimal strings. Later RPC controls do not change this snapshot.
+/// A fully created node and its effective creation settings.
+/// Network IDs, fork positions and the initial Drip balance are decimal strings.
+/// Later controls do not change the creation values.
 #[napi(object, object_from_js = false)]
-#[derive(Clone)]
-pub struct NativeNodeInfo {
+pub struct NativeCreateNodeResult {
   pub instance_id: String,
   pub chain_id: u32,
   pub espace_chain_id: u32,
@@ -22,11 +22,53 @@ pub struct NativeNodeInfo {
   pub initial_account_balance: String,
   pub mining: NativeMiningMode,
   pub fork: Option<NativeForkInfo>,
+  // Transfer the resource only after converting the creation data to JavaScript.
+  pub node: NativeNode,
+}
+
+/// Conversion completes while startup can still await service cleanup on failure.
+pub(crate) struct CreationData {
+  instance_id: String,
+  chain_id: u32,
+  espace_chain_id: u32,
+  network_id: String,
+  core_accounts: Vec<String>,
+  espace_accounts: Vec<String>,
+  initial_account_balance: String,
+  mining: NativeMiningMode,
+  fork: Option<NativeForkInfo>,
+}
+
+impl NativeCreateNodeResult {
+  pub(crate) fn new(node: NativeNode, data: CreationData) -> Self {
+    let CreationData {
+      instance_id,
+      chain_id,
+      espace_chain_id,
+      network_id,
+      core_accounts,
+      espace_accounts,
+      initial_account_balance,
+      mining,
+      fork,
+    } = data;
+    Self {
+      instance_id,
+      chain_id,
+      espace_chain_id,
+      network_id,
+      core_accounts,
+      espace_accounts,
+      initial_account_balance,
+      mining,
+      fork,
+      node,
+    }
+  }
 }
 
 /// Remote source identity before local overrides, with the fixed baseline position.
 #[napi(object, object_from_js = false)]
-#[derive(Clone)]
 pub struct NativeForkInfo {
   /// Endpoint origins omit user information, paths, query strings, and fragments.
   pub core_origin: String,
@@ -54,7 +96,7 @@ impl From<&ForkOptions> for ForkOrigins {
   }
 }
 
-impl NativeNodeInfo {
+impl CreationData {
   pub(crate) fn new(
     info: NodeInfo,
     initial_account_balance: U256,
@@ -90,8 +132,7 @@ impl NativeNodeInfo {
         MiningMode::Auto => NativeMiningMode::Auto {},
         MiningMode::Manual => NativeMiningMode::Manual {},
         MiningMode::Interval(period) => NativeMiningMode::Interval {
-          // Preserve the signed representation used by the native millisecond input.
-          interval_ms: period.as_millis() as i64,
+          interval_ms: period.as_millis() as f64,
         },
       },
       fork: info.fork().map(|fork| {

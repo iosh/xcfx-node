@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use cfx_addr::Network;
+use cfx_addr::{EncodingOptions, Network, cfx_addr_encode};
 use cfx_rpc_cfx_types::{
   Block, BlockTransactions, Header, Log, Receipt, RpcAddress, Transaction,
-  access_list::from_primitive_access_list, receipt::StorageChange,
+  access_list::CfxAccessListItem, receipt::StorageChange,
 };
 use cfx_types::{Address, H256, Space, U256};
 use primitives::{Action, BlockHeader, TransactionStatus};
@@ -17,9 +17,16 @@ use crate::{
   runtime_transaction::{RuntimeTransaction, created_contract_address},
 };
 
+/// Encodes a Core RPC address using simple CIP-37 format without consulting
+/// upstream's process-global address mode cell.
 pub(in crate::rpc) fn address(value: Address, network: Network) -> RpcAddress {
-  RpcAddress::try_from_h160(value, network)
-    .expect("a validated instance network can encode an address")
+  let base32_address = cfx_addr_encode(value.as_bytes(), network, EncodingOptions::Simple)
+    .expect("a validated instance network can encode an address");
+  RpcAddress {
+    base32_address,
+    hex_address: value,
+    network,
+  }
 }
 
 pub(in crate::rpc) fn header(
@@ -168,8 +175,10 @@ pub(in crate::rpc) fn pending_transaction(
   network: Network,
 ) -> Transaction {
   if let Some(signed) = transaction.fork_transaction() {
-    return Transaction::from_signed(signed, None, network)
+    let mut value = Transaction::from_signed(signed, None, network)
       .expect("a retained transaction has encodable addresses");
+    normalize_transaction(&mut value, network);
+    return value;
   }
   let unsigned = transaction.transaction();
   let epoch_height = match unsigned {
@@ -197,10 +206,15 @@ pub(in crate::rpc) fn pending_transaction(
     epoch_height: epoch_height.into(),
     chain_id: unsigned.chain_id().map(Into::into),
     status: None,
-    access_list: unsigned
-      .access_list()
-      .cloned()
-      .map(|list| from_primitive_access_list(list, network)),
+    access_list: unsigned.access_list().map(|list| {
+      list
+        .iter()
+        .map(|item| CfxAccessListItem {
+          address: address(item.address, network),
+          storage_keys: item.storage_keys.clone(),
+        })
+        .collect()
+    }),
     max_priority_fee_per_gas: unsigned
       .after_1559()
       .then_some(*unsigned.max_priority_gas_price()),
@@ -327,9 +341,18 @@ fn local_receipt(
       .logs
       .iter()
       .filter(|log| include_espace || log.space == Space::Native)
-      .map(|log| {
-        Log::try_from(log.clone(), network, include_espace)
-          .expect("a retained log has an encodable address")
+      .map(|log| Log {
+        address: address(log.address, network),
+        topics: log.topics.clone(),
+        data: log.data.clone().into(),
+        block_hash: None,
+        epoch_number: None,
+        transaction_hash: None,
+        transaction_index: None,
+        log_index: None,
+        transaction_log_index: None,
+        space: include_espace.then_some(log.space),
+        block_timestamp: None,
       })
       .collect(),
     logs_bloom: result.log_bloom,

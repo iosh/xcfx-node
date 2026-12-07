@@ -53,13 +53,14 @@ pub(crate) use pool::{
   AccountPoolTransactions, CorePoolStatus, PoolAccountInfo, PoolContent, PoolQueryScope,
   PoolTransactionCounts, PoolTransactionInfo, PoolTransactionStatus, QueuedReason,
 };
+pub use query::{ChainInfo, NodeLimits};
 pub(crate) use query::{
-  ChainStatus, CheckpointInfo, CoreBlockSelectionError, CoreBlockSelector, CoreBlockSource,
+  CheckpointInfo, CoreBlockSelectionError, CoreBlockSelector, CoreBlockSource,
   CoreBlockWithPivotSource, CoreDebugTransactionsSource, CoreEpochQueryError,
   CoreEpochReceiptsSource, CoreReceiptSource, CoreRewardSelectionError, CoreRewardSource,
   CoreStorageRootError, CoreTransactionSource, EpochSelector, EspaceBlockSelector,
   EspaceBlockSource, EspaceReceiptSource, EspaceTransactionSource, LocalEspaceTransactionSource,
-  RuntimeLimits, StateQueryError, StateSelectionError, StateSelector,
+  StateQueryError, StateSelectionError, StateSelector,
 };
 pub(crate) use reorg::PoolDropReason;
 pub(crate) use reorg::{
