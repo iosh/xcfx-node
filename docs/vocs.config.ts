@@ -30,6 +30,17 @@ export default defineConfig({
           { text: "How It Works", link: "/docs/how-it-works" },
         ],
       },
+      {
+        text: "Reference",
+        items: [
+          { text: "Node & Configuration", link: "/docs/reference/node" },
+          {
+            text: "Provider, Listener & Errors",
+            link: "/docs/reference/provider-and-listener",
+          },
+          { text: "CLI", link: "/docs/reference/cli" },
+        ],
+      },
     ],
   },
   socials: [{ icon: "github", link: "https://github.com/iosh/xcfx-node" }],

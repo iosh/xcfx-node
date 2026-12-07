@@ -3,9 +3,9 @@ title: Quickstart
 description: Start a local Conflux node with the CLI or inside Node.js.
 ---
 
-# Quickstart
+# Quickstart [Start a local Conflux node with the CLI or inside Node.js.]
 
-`xcfx-node` (`@xcfx/node`) is a local Conflux development node with both **Core Space** and **eSpace**. Start it in under a minute using the CLI or the Node.js API. Requires **Node.js >= 22.13.0**.
+`xcfx-node` (`@xcfx/node`) is a local Conflux development node with both **Core Space** and **eSpace**. Requires **Node.js >= 22.13.0**.
 
 ## Run with the CLI
 
@@ -85,7 +85,8 @@ $ bun add @xcfx/node
 import { createNode } from "@xcfx/node";
 
 const node = await createNode();
-const [sender, receiver] = node.info.espaceAccounts;
+const { accounts } = await node.info();
+const [sender, receiver] = accounts.espace;
 
 const txHash = await node.espace.request({
   method: "eth_sendTransaction",

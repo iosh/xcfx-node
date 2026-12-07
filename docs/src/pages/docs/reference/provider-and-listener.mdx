@@ -1,0 +1,260 @@
+---
+title: Provider, Listener & Errors
+description: Send in-process JSON-RPC requests, expose HTTP/WebSocket ports, and handle errors.
+---
+
+# Provider, Listener & Errors [Send in-process JSON-RPC requests, expose HTTP/WebSocket ports, and handle errors.]
+
+Each [`Node`](/docs/reference/node#node) gives you two in-process `Provider` instances (`node.core` and `node.espace`), optional `Listener` servers for HTTP and WebSocket clients, and distinct error types for RPC calls versus lifecycle operations.
+
+## `Provider`
+
+`node.core` and `node.espace` execute JSON-RPC 2.0 calls directly in memory without opening network sockets. Both follow the EIP-1193 `request()` and `"message"` event pattern.
+
+### `provider.request`
+
+- **Type:** `(args: RequestArguments) => Promise<unknown>`
+
+```ts
+interface RequestArguments {
+  readonly method: string;
+  readonly params?: readonly unknown[] | object;
+}
+```
+
+Sends a JSON-RPC call to the Space and resolves with its `result`:
+
+:::code-group
+
+```ts [Core Space]
+import { createNode } from "@xcfx/node";
+
+const node = await createNode();
+const { accounts } = await node.info();
+const [account] = accounts.core;
+
+const balance = await node.core.request({
+  method: "cfx_getBalance", // [!code focus]
+  params: [account, "latest_state"], // [!code focus]
+});
+
+console.log(balance); // "0x21e19e0c9bab2400000"
+await node.close();
+```
+
+```ts [eSpace]
+import { createNode } from "@xcfx/node";
+
+const node = await createNode();
+const { accounts } = await node.info();
+const [account] = accounts.espace;
+
+const balance = await node.espace.request({
+  method: "eth_getBalance", // [!code focus]
+  params: [account, "latest"], // [!code focus]
+});
+
+console.log(balance); // "0x21e19e0c9bab2400000"
+await node.close();
+```
+
+:::
+
+- Rejects with [`RpcError`](#rpcerror) when the node returns a JSON-RPC error or when the provider is disconnected (`code: 4900`).
+- Rejects locally with `TypeError` if `args` cannot be serialized with `JSON.stringify()` (for example, raw `BigInt` values).
+
+### `provider.on` and `provider.removeListener`
+
+- **Type:** `(event: "message", listener: (message: ProviderMessage) => void) => this`
+
+```ts
+interface ProviderMessage {
+  readonly type: string;
+  readonly data: unknown;
+}
+```
+
+Subscribes to or removes a handler for in-process RPC push notifications (`cfx_subscribe` on Core Space, `eth_subscribe` on eSpace):
+
+```ts
+import { createNode, type ProviderMessage } from "@xcfx/node";
+
+const node = await createNode();
+
+const onMessage = (message: ProviderMessage) => {
+  console.log(message);
+  // {
+  //   type: "eth_subscription",
+  //   data: { subscription: "0x1", result: { number: "0x1", ... } }
+  // }
+};
+
+node.espace.on("message", onMessage); // [!code focus]
+await node.espace.request({ method: "eth_subscribe", params: ["newHeads"] });
+await node.espace.request({ method: "xcfx_mine" });
+
+node.espace.removeListener("message", onMessage); // [!code focus]
+await node.close();
+```
+
+- `node.core` emits `{ type: "cfx_subscription", data: { subscription, result } }`.
+- `node.espace` emits `{ type: "eth_subscription", data: { subscription, result } }`.
+
+### Event loop behavior
+
+- In-flight `request()` calls keep the Node.js process alive until they settle.
+- Registering an `on("message", ...)` listener **does not** keep Node.js running on its own (and does not prevent an unreferenced node from being garbage collected).
+- If a `"message"` listener throws, the exception is rethrown on a microtask so other registered listeners still receive the notification.
+
+## `Listener`
+
+Call `node.listen(options?)` when an external tool, wallet, or browser needs an RPC URL. Each enabled Space serves both **HTTP** and **WebSocket** traffic on the same port.
+
+```ts
+import { createNode } from "@xcfx/node";
+
+const node = await createNode();
+const listener = await node.listen({ core: 0, espace: 0 }); // [!code focus]
+
+console.log(listener.urls);
+// {
+//   core: { http: "http://127.0.0.1:54321", ws: "ws://127.0.0.1:54321" },
+//   espace: { http: "http://127.0.0.1:54322", ws: "ws://127.0.0.1:54322" }
+// }
+
+await listener.close();
+await node.close();
+```
+
+### `ListenOptions`
+
+All properties are optional; unknown properties are ignored.
+
+#### `host`
+
+- **Type:** `string`
+- **Default:** `"127.0.0.1"`
+
+Address or hostname to bind.
+
+#### `core` and `espace`
+
+- **Type:** `number | boolean`
+- **Default:** `12537` (`core`), `8545` (`espace`)
+
+Port configuration for each Space:
+
+- **`1..65535`**: Bind that specific TCP port.
+- **`0`**: Let the operating system pick a free port (recommended in parallel tests).
+- **`true`**: Use the default port (`12537` for Core Space, `8545` for eSpace).
+- **`false`**: Disable network endpoints for that Space.
+
+```ts
+// Expose eSpace on a free port without opening a Core Space port
+const listener = await node.listen({
+  core: false, // [!code focus]
+  espace: 0, // [!code focus]
+});
+```
+
+#### `cors`
+
+- **Type:** `string | string[] | boolean`
+- **Default:** `true`
+
+Controls browser CORS response headers:
+
+- `true` (or `"*"`, or an array containing `"*"`) allows any origin.
+- `false` disables CORS headers.
+- Any other `string` or `string[]` restricts CORS headers to the listed origins.
+
+Non-browser HTTP requests are not rejected based on `Origin` or `Host` headers.
+
+#### `noRequestSizeLimit`
+
+- **Type:** `boolean`
+- **Default:** `false`
+
+Disables the default `2 MiB` HTTP request body limit—useful when sending oversized deployment transactions or large batch payloads.
+
+### `Listener` instance
+
+#### `listener.urls`
+
+- **Type:** `{ core?: { http: string; ws: string }; espace?: { http: string; ws: string } }`
+
+Actual bound HTTP and WebSocket URLs (including OS-assigned ports when `0` is passed). Wildcard bind hosts (`0.0.0.0` or `::`) are reported as connectable local addresses (`127.0.0.1` or `[::1]`). Disabled Spaces are `undefined`.
+
+#### `listener.close`
+
+- **Type:** `() => Promise<void>`
+
+Closes this listener's HTTP and WebSocket connections right away and waits for the ports to be released. Calling `listener.close()` multiple times is safe and returns the same cleanup result.
+
+Closing a `Listener` **does not** stop `node.core`, `node.espace`, or any other `Listener` attached to the same node. Calling `node.close()` automatically closes all active listeners on that node.
+
+#### `listener.closed`
+
+- **Type:** `Promise<void>`
+
+Resolves when this listener finishes shutting down, or rejects with `LISTENER_FAILED` if the server stops unexpectedly.
+
+- While a listener has at least one active port, it keeps the Node.js process running even if you drop your reference to `listener`.
+- If both Spaces are disabled (`{ core: false, espace: false }`), no ports are bound and `listener.closed` resolves right away.
+
+## Errors
+
+`@xcfx/node` separates protocol errors from host lifecycle errors:
+
+- **`provider.request()`** and **`node.info()`** reject with [`RpcError`](#rpcerror) (numeric `error.code`).
+- **`createNode()`, `node.listen()`, `close()`, and `listener.closed`** reject with a standard `Error` carrying a string `error.code`.
+
+### `RpcError`
+
+```ts
+import { createNode, RpcError } from "@xcfx/node";
+
+const node = await createNode();
+
+try {
+  await node.espace.request({ method: "unknown_method" });
+} catch (error) {
+  if (error instanceof RpcError) { // [!code focus]
+    console.log(error.code, error.message, error.data); // [!code focus]
+    // -32601 "Method not found" undefined
+  }
+}
+
+await node.close();
+```
+
+Properties on `RpcError`:
+
+- **`code`** (`number`): Standard JSON-RPC / execution error code (such as `-32601` Method not found, `-32602` Invalid params, or execution revert codes), or **`4900`** (`"Provider is disconnected"`) if the node has been closed.
+- **`message`** (`string`): Error description returned by the node or connection layer.
+- **`data`** (`unknown`): Optional revert payload or underlying disconnect cause.
+
+### Native lifecycle and config errors
+
+```ts
+import { createNode } from "@xcfx/node";
+
+try {
+  await createNode({ mining: { mode: "interval", intervalMs: 0 } });
+} catch (error) {
+  if (error instanceof Error && "code" in error) {
+    console.log(error.code, error.message); // "START_FAILED" ...
+  }
+}
+```
+
+| `error.code` | Source | When it happens |
+| --- | --- | --- |
+| `"INVALID_CONFIG"` | `createNode()`, `node.listen()` | Option value failed validation (such as negative, fractional, non-finite, or out-of-range numbers, mixing `privateKeys` with `mnemonic`, port outside `0..65535`, `fork.eraEpochCount: 0`, malformed URL, or invalid CORS header). |
+| `"START_FAILED"` | `createNode()` | Runtime failed to start (such as `intervalMs: 0`, non-HTTP(S) fork URL, unreachable fork endpoint, or missing `eraEpochCount` on a non-Mainnet fork). |
+| `"LISTEN_FAILED"` | `node.listen()` | Server could not bind (such as port already in use or node already closed). |
+| `"LISTENER_FAILED"` | `listener.closed` | Active HTTP/WS listener stopped due to an unexpected runtime failure. |
+| `"CLOSE_FAILED"` | `node.close()`, `listener.close()` | Shutdown encountered a retained runtime or cleanup failure. |
+| `"INTERNAL_ERROR"` | Lifecycle methods | Native boundary caught an unexpected internal panic without crashing Node.js. |
+
+Passing the wrong JavaScript type (for example, a string where a number is expected) throws or rejects with a Node-API type error whose `code` is `"InvalidArg"`, `"ObjectExpected"`, `"ArrayExpected"`, `"StringExpected"`, `"NumberExpected"`, or `"BooleanExpected"`.
