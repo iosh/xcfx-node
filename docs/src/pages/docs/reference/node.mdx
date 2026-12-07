@@ -1,0 +1,457 @@
+---
+title: Node & Configuration
+description: Start and configure an in-process Conflux node in Node.js.
+---
+
+# Node & Configuration [Start and configure an in-process Conflux node in Node.js.]
+
+`createNode()` starts a local Conflux node with both Core Space and eSpace inside your Node.js process, without opening network ports by default.
+
+## Usage
+
+:::code-group
+
+```ts [Default node]
+import { createNode } from "@xcfx/node";
+
+const node = await createNode();
+
+const epoch = await node.core.request({ method: "cfx_epochNumber" });
+const block = await node.espace.request({ method: "eth_blockNumber" });
+console.log({ epoch, block });
+
+await node.close();
+```
+
+```ts [Custom configuration]
+import { createNode } from "@xcfx/node";
+
+const node = await createNode({
+  mining: { mode: "interval", intervalMs: 1_000 },
+  accounts: {
+    count: 5,
+    balance: "500000000000000000000", // 500 CFX in Drip
+  },
+});
+
+const { accounts } = await node.info();
+console.log(accounts.espace);
+await node.close();
+```
+
+:::
+
+## `createNode`
+
+```ts
+function createNode(config?: NodeConfig): Promise<Node>;
+```
+
+Starts a node asynchronously without blocking the Node.js event loop.
+
+- All fields in [`NodeConfig`](#nodeconfig) are optional; unknown properties are ignored.
+- No HTTP or WebSocket ports are opened until you call [`node.listen()`](#nodelisten).
+- If startup fails, `createNode()` cleans up allocated native resources before rejecting. See [Native lifecycle and config errors](/docs/reference/provider-and-listener#native-lifecycle-and-config-errors) for error codes.
+
+## `Node`
+
+A `Node` instance owns the underlying Conflux runtime and exposes an in-process [`Provider`](/docs/reference/provider-and-listener#provider) for each Space.
+
+### `node.core` and `node.espace`
+
+- **Type:** [`Provider`](/docs/reference/provider-and-listener#provider)
+
+In-process JSON-RPC providers for Core Space (`cfx_*`) and eSpace (`eth_*`). Both Spaces share the same underlying chain while keeping separate account balances, nonces, and contract state.
+
+```ts
+const status = await node.core.request({ method: "cfx_getStatus" });
+const chainId = await node.espace.request({ method: "eth_chainId" });
+```
+
+### `node.info`
+
+- **Type:** `() => Promise<NodeInfo>`
+
+Queries the node's current identity, available accounts, mining mode, and optional fork baseline (see [`NodeInfo`](#nodeinfo-result)).
+
+```ts
+const info = await node.info(); // [!code focus]
+console.log(info.chainIds, info.accounts.espace);
+```
+
+Each call returns a snapshot captured at that moment: later changes do not mutate an earlier result, while calling `await node.info()` again reflects updates such as switching mining modes, impersonating accounts, or resetting the node. Rejects with [`RpcError`](/docs/reference/provider-and-listener#rpcerror) (`code: 4900`) if the node is closed.
+
+### `node.listen`
+
+- **Type:** `(options?: ListenOptions) => Promise<Listener>`
+
+Binds local HTTP and WebSocket servers for Core Space, eSpace, or both. You can call `node.listen()` zero, one, or multiple times to attach independent [`Listener`](/docs/reference/provider-and-listener#listener) groups.
+
+```ts
+const listener = await node.listen({ core: 0, espace: 0 }); // [!code focus]
+console.log(listener.urls.espace?.http);
+
+await listener.close();
+```
+
+### `node.close`
+
+- **Type:** `() => Promise<void>`
+
+Stops accepting new requests right away, shuts down any attached listeners, and waits for native cleanup to finish. Calling `node.close()` multiple times is safe and returns the same cleanup result.
+
+## `NodeConfig`
+
+:::warning[Units in NodeConfig vs CLI]
+In `NodeConfig` (and CLI `--config` JSON files), balances are decimal **Drip** strings (`1 CFX = 10^18 Drip`) and durations are **milliseconds**. CLI flags such as `--balance`, `--block-time`, and `--fork-timeout` use CFX and seconds instead.
+:::
+
+### Chain identity
+
+When `fork` is omitted, omitted IDs use local genesis defaults. When `fork` is set, omitted IDs inherit the remote network's values.
+
+#### `chainId`
+
+- **Type:** `number`
+- **Default:** `201029` (or remote `chainId` when forking)
+
+Core Space transaction chain ID override (`u32`).
+
+#### `espaceChainId`
+
+- **Type:** `number`
+- **Default:** `31337` (or remote `espaceChainId` when forking)
+
+eSpace transaction chain ID override (`u32`).
+
+#### `networkId`
+
+- **Type:** `number`
+- **Default:** Resolved `chainId` (or remote `networkId` when forking)
+
+Core Space CIP-37 address network ID override. Controls the Core Space address prefix (`1029` formats as `cfx:...`, `1` as `cfxtest:...`, and any other value as `net<id>:...`).
+
+```ts
+const node = await createNode({
+  chainId: 1234, // [!code focus]
+  espaceChainId: 12345, // [!code focus]
+  // networkId defaults to 1234 -> addresses use "net1234:..."
+});
+```
+
+### Accounts
+
+By default, `createNode()` registers 10 public development accounts and funds each account with `10,000 CFX` in each Space. You can configure accounts via BIP-39 mnemonic derivation or an explicit list of private keys.
+
+:::code-group
+
+```ts [Mnemonic derivation]
+const node = await createNode({
+  accounts: {
+    mnemonic: "test test test test test test test test test test test junk", // [!code focus]
+    count: 3, // [!code focus]
+    derivationPath: "m/44'/60'/0'/0", // [!code focus]
+    balance: "1000000000000000000000", // 1,000 CFX in each Space
+  },
+});
+```
+
+```ts [Explicit private keys]
+const node = await createNode({
+  accounts: {
+    privateKeys: [ // [!code focus]
+      "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80", // [!code focus]
+    ], // [!code focus]
+    balance: "1000000000000000000000", // 1,000 CFX in each Space
+  },
+});
+```
+
+:::
+
+#### `accounts.balance`
+
+- **Type:** `string`
+- **Default:** `"10000000000000000000000"` (`10,000 CFX` in each Space)
+
+Initial balance assigned to every startup account in each Space, written as a non-empty decimal Drip string within `U256`.
+
+#### `accounts.mnemonic`
+
+- **Type:** `string`
+- **Default:** `"test test test test test test test test test test test junk"`
+
+English BIP-39 mnemonic phrase used to derive startup accounts.
+
+#### `accounts.count`
+
+- **Type:** `number`
+- **Default:** `10`
+
+Number of accounts to derive under `derivationPath`. Pass `0` to start with no pre-funded accounts.
+
+#### `accounts.derivationPath`
+
+- **Type:** `string`
+- **Default:** `"m/44'/60'/0'/0"`
+
+Absolute BIP-32 parent derivation path prefix. Non-hardened child account indices are derived starting at `0`.
+
+#### `accounts.privateKeys`
+
+- **Type:** `string[]`
+- **Default:** 10 built-in public development keys (when `mnemonic`, `count`, and `derivationPath` are all omitted)
+
+Explicit 32-byte hex secp256k1 private keys (`0x` prefix optional). Duplicate keys keep their first occurrence, and `[]` starts with no accounts.
+
+`privateKeys` cannot be combined with `mnemonic`, `count`, or `derivationPath` (doing so rejects with `INVALID_CONFIG`).
+
+### Mining
+
+#### `mining`
+
+- **Type:** `{ mode: "auto" } | { mode: "manual" } | { mode: "interval"; intervalMs: number }`
+- **Default:** `{ mode: "auto" }`
+
+Controls how the node schedules block production:
+
+- **`{ mode: "auto" }`**: After each accepted transaction or state override, produces enough blocks for receipts and state changes to be visible right away.
+- **`{ mode: "manual" }`**: Produces blocks only when you call a mining RPC such as `xcfx_mine`.
+- **`{ mode: "interval", intervalMs }`**: Produces blocks on a fixed monotonic timer in milliseconds (`intervalMs` must be `> 0`). Changing block timestamps via development RPCs does not speed up or slow down this timer.
+
+```ts
+const node = await createNode({
+  mining: { mode: "manual" }, // [!code focus]
+});
+```
+
+### Forking
+
+Pass `fork` to start from a pinned block on a remote Conflux network instead of local genesis.
+
+```ts
+const node = await createNode({
+  fork: {
+    coreUrl: "https://main.confluxrpc.com", // [!code focus]
+    espaceUrl: "https://evm.confluxrpc.com", // [!code focus]
+    epoch: 112_000_000, // [!code focus]
+  },
+});
+```
+
+#### `fork.coreUrl` and `fork.espaceUrl`
+
+- **Type:** `string` (required)
+
+HTTP or HTTPS JSON-RPC URLs for the remote Core Space and eSpace endpoints of the same Conflux network.
+
+#### `fork.epoch`
+
+- **Type:** `number`
+- **Default:** Remote `latest_state` resolved once at startup
+
+Fixed Core Space epoch height to fork from. Even as the remote network continues producing blocks, your local fork baseline stays pinned to this epoch.
+
+#### `fork.eraEpochCount`
+
+- **Type:** `number`
+- **Default:** `20000` when the remote `networkId` is `1029` (Conflux Mainnet)
+
+Number of Core Space epochs per consensus era (`> 0`), used to align checkpoints. **Required** when forking networks whose `networkId` is not `1029` (such as Conflux Testnet with `networkId: 1`). The remote `latest_checkpoint` must be a multiple of `eraEpochCount`.
+
+```ts
+const node = await createNode({
+  fork: {
+    coreUrl: "https://test.confluxrpc.com",
+    espaceUrl: "https://evmtestnet.confluxrpc.com",
+    eraEpochCount: 20_000, // [!code focus]
+  },
+});
+```
+
+#### `fork.http`
+
+- **Type:** `{ requestTimeoutMs?: number; maxRetries?: number; retryBackoffMs?: number }`
+
+HTTP timeout and retry policy shared by both fork endpoints:
+
+- `requestTimeoutMs` (default `45_000`): Timeout in milliseconds for a single HTTP attempt, including reading the response body.
+- `maxRetries` (default `5`): Retries after the initial attempt on retryable transport errors. Pass `0` to disable retries.
+- `retryBackoffMs` (default `1_000`): Fallback delay in milliseconds between retries when the remote server does not provide a retry hint.
+
+#### `fork.cache`
+
+- **Type:** `{ maxEntries?: number; maxDataBytes?: number }`
+
+In-memory FIFO cache limits for fetched remote state and execution commitments:
+
+- `maxEntries` (default `8192`): Maximum number of cached items. Pass `0` to disable caching.
+- `maxDataBytes` (default `33_554_432`, `32 MiB`): Maximum cached payload bytes. Pass `0` to disable caching.
+
+### State, pool, and logging
+
+#### `confirmedDepth` and `finalizedDepth`
+
+- **Type:** `number`
+- **Default:** `32` (`confirmedDepth`), `64` (`finalizedDepth`)
+
+Local offsets behind `latest_state` used to derive `latest_confirmed` and `latest_finalized` (`latest_state - depth`, floored at `0`):
+
+- In fork mode, neither position drops below the remote network's baseline `latest_confirmed` / `latest_finalized` captured at the fork epoch.
+- During rollbacks and reorgs (`xcfx_rollback`, `xcfx_reorg`), `latest_confirmed` can retreat with `latest_state` (down to the startup baseline), while `latest_finalized` never retreats.
+- Reverting a snapshot (`xcfx_revert`) restores the saved positions, and `xcfx_reset` reinitializes them from the genesis or fork baseline.
+
+#### `stateHistoryLimit`
+
+- **Type:** `number`
+- **Default:** `4096`
+
+Minimum number of recent local epochs whose state stays queryable in memory. Older local epoch states are pruned once no longer needed, after which historical state queries at those epochs fail.
+
+Pass `0` to keep state for every local epoch since startup. Saved snapshots (`xcfx_snapshot`), pinned positions (the initial genesis or fork epoch, `latest_confirmed`, `latest_finalized`, `latest_checkpoint`), and states needed for rollback or execution stay retained regardless of this limit.
+
+#### `maxTransactions`
+
+- **Type:** `number`
+- **Default:** `4096`
+
+Maximum number of transactions held in the local transaction pool at one time (`0` sets zero pool capacity).
+
+#### `maxStateControls`
+
+- **Type:** `number`
+- **Default:** `4096`
+
+Maximum number of unmined state overrides (balance, nonce, code, or storage overrides via `xcfx_*` methods) buffered until the next mined block commits them (`0` disallows state overrides).
+
+#### `filterIdleTimeoutMs`
+
+- **Type:** `number`
+- **Default:** `300_000` (`5` minutes)
+
+Idle time in milliseconds before a polling filter (`eth_newFilter`, `cfx_newFilter`, and related methods) can be reclaimed.
+
+#### `logging`, `logColor`, and `logLabel`
+
+Controls per-instance block and transaction logs written asynchronously to `stderr`:
+
+- `logging` (`boolean`, default `false` in `createNode()`, `true` in the CLI including `--config`): Enables runtime logs for this node.
+- `logColor` (`"auto" | "always" | "never"`, default `"auto"`): `"auto"` enables ANSI colors on interactive terminals unless `CI` is set, `NO_COLOR` is non-empty, or `TERM=dumb`.
+- `logLabel` (`string`, default `undefined`): Optional prefix added to each log line—useful when running multiple nodes in the same process.
+
+```ts
+const node = await createNode({
+  logging: true, // [!code focus]
+  logLabel: "worker-1", // [!code focus]
+});
+```
+
+## `NodeInfo` result
+
+`await node.info()` resolves to a `NodeInfo` object (`NodeInfo`, `MiningInfo`, and `ForkInfo` are exported types from `@xcfx/node`):
+
+:::code-group
+
+```ts [Local node]
+{
+  instanceId: "0x22b26034faf961adef3818f99329158d0be85100212bdf14eb2daeb9acc80174",
+  networkId: 201029n,
+  chainIds: { core: 201029, espace: 31337 },
+  accounts: {
+    core: [
+      "net201029:aak39z1fdm02v71y33znvaxwthh99skcp2vrdb4nr2",
+      // ...
+    ],
+    espace: [
+      "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+      // ...
+    ],
+  },
+  mining: { mode: "auto" },
+  fork: null,
+}
+```
+
+```ts [Forked node]
+{
+  instanceId: "0x6d1482c8e82756455a1983f37421177d46672b6f6a3772377d810c5403284f1d",
+  networkId: 1029n,
+  chainIds: { core: 1029, espace: 1030 },
+  accounts: {
+    core: [
+      "cfx:aak39z1fdm02v71y33znvaxwthh99skcp2evrfgefg",
+      // ...
+    ],
+    espace: [
+      "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+      // ...
+    ],
+  },
+  mining: { mode: "auto" },
+  fork: {
+    networkId: 1029n,
+    chainIds: { core: 1029, espace: 1030 },
+    genesisHash: "0x...",
+    epochNumber: 112000000n,
+    pivotHash: "0x...",
+    coreBlockNumber: 268501234n,
+  },
+}
+```
+
+```ts [Types]
+type Hex = `0x${string}`;
+
+interface NodeInfo {
+  readonly instanceId: Hex;
+  readonly networkId: bigint;
+  readonly chainIds: { readonly core: number; readonly espace: number };
+  readonly accounts: {
+    readonly core: readonly string[];
+    readonly espace: readonly Hex[];
+  };
+  readonly mining: MiningInfo;
+  readonly fork: ForkInfo | null;
+}
+
+type MiningInfo =
+  | { readonly mode: "auto" }
+  | { readonly mode: "manual" }
+  | {
+      readonly mode: "interval";
+      readonly interval: {
+        readonly seconds: bigint;
+        readonly nanoseconds: number;
+      };
+    };
+
+interface ForkInfo {
+  readonly networkId: bigint;
+  readonly chainIds: { readonly core: number; readonly espace: number };
+  readonly genesisHash: Hex;
+  readonly epochNumber: bigint;
+  readonly pivotHash: Hex;
+  readonly coreBlockNumber: bigint;
+}
+```
+
+:::
+
+Key details:
+
+- **`accounts`**: Lists configured signing accounts in registration order, followed by any explicitly impersonated accounts in each Space. Core Space addresses use simple CIP-37 base32 format (`net201029:...`, `cfx:...`), matching Core Space RPC responses.
+- **`mining`**: Reflects the active mining mode. In interval mode, `interval` splits the period into `seconds` (`bigint`) and `nanoseconds` (`0..999_999_999`).
+- **`fork`**: `null` on a local node. When forking, reports the pinned baseline (`epochNumber`, `pivotHash`, `coreBlockNumber`) and the **remote source network's** `networkId`, `chainIds`, and `genesisHash` before any local ID overrides. Fork RPC URLs are not exposed.
+- **`instanceId`**: Session identifier for the current chain instance; regenerated if you reset the node via `xcfx_reset`.
+- For additional runtime details such as current block heights, transaction pool counts, configured limits, and block production settings, call the `xcfx_nodeInfo` RPC method directly.
+
+## `getNativeBuildInfo`
+
+Returns the version and Rust target triple of the loaded native binary without starting a node.
+
+```ts
+import { getNativeBuildInfo } from "@xcfx/node";
+
+console.log(getNativeBuildInfo());
+// { version: "0.8.0", target: "x86_64-unknown-linux-gnu" }
+```

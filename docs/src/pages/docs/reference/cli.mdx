@@ -1,0 +1,247 @@
+---
+title: CLI
+description: Run a local Conflux node with HTTP and WebSocket endpoints from your terminal.
+---
+
+# CLI [Run a local Conflux node with HTTP and WebSocket endpoints from your terminal.]
+
+Use `npx @xcfx/node` (or `xcfx-node` when `@xcfx/node` is installed locally or globally) to run a standalone Conflux node for Core Space and eSpace.
+
+## Common examples
+
+```bash
+# Start with default ports (Core on :12537, eSpace on :8545)
+$ npx @xcfx/node
+
+# Mine every 2 seconds with 5 accounts funded with 500 CFX in each Space
+$ xcfx-node --block-time 2 --accounts 5 --balance 500
+
+# Fork Conflux Mainnet at the latest executed epoch
+$ xcfx-node --fork-core https://main.confluxrpc.com \
+  --fork-espace https://evm.confluxrpc.com
+
+# Bind OS-assigned free ports and save startup details as JSON
+$ xcfx-node --core-port 0 --espace-port 0 --config-out node-info.json
+```
+
+## Flags
+
+### Listener
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--host <address>` | `127.0.0.1` | Bind address or hostname. |
+| `--core-port <port>` | `12537` | Core Space HTTP/WS port (`0` picks a free port). |
+| `--espace-port <port>` | `8545` | eSpace HTTP/WS port (`0` picks a free port). |
+| `--no-core` | `false` | Disable Core Space network endpoints. |
+| `--no-espace` | `false` | Disable eSpace network endpoints. |
+| `--cors <origin>` | `*` | Allowed browser CORS origin. Repeat to allow multiple origins. |
+| `--no-cors` | `false` | Disable CORS response headers. |
+| `--no-request-size-limit` | `false` | Disable the `2 MiB` HTTP request body limit. |
+
+### Chain and state
+
+When forking, omitted `--chain-id`, `--espace-chain-id`, and `--network-id` flags inherit the remote network's values instead of the local genesis defaults below.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--chain-id <id>` | `201029` | Core Space transaction chain ID override. |
+| `--espace-chain-id <id>` | `31337` | eSpace transaction chain ID override. |
+| `--network-id <id>` | `chainId` | Core Space CIP-37 address network ID override. |
+| `--confirmed-depth <epochs>` | `32` | Local offset behind `latest_state` used to derive `latest_confirmed` (see [`confirmedDepth`](/docs/reference/node#confirmeddepth-and-finalizeddepth)). |
+| `--finalized-depth <epochs>` | `64` | Local offset behind `latest_state` used to derive `latest_finalized` (never retreats on rollback; see [`finalizedDepth`](/docs/reference/node#confirmeddepth-and-finalizeddepth)). |
+| `--state-history-limit <epochs>` | `4096` | Recent epochs whose state stays queryable (`0` keeps all). |
+
+### Mining
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--mining <mode>` | `auto` | Block production mode: `auto` or `manual`. |
+| `-b, --block-time <seconds>` | `—` | Mine blocks on a fixed interval in **seconds** (`> 0`). |
+| `--no-mining` | `false` | Mine only on explicit RPC calls (same as `--mining manual`). |
+
+### Accounts
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `-m, --mnemonic <phrase>` | Public dev phrase | English BIP-39 mnemonic phrase (wrap in quotes). |
+| `-a, --accounts <count>` | `10` | Number of accounts to derive (`0` creates none). |
+| `--balance <cfx>` | `10000` | Initial balance per account in **CFX** in each Space (up to 18 decimals). |
+| `--derivation-path <path>` | `m/44'/60'/0'/0` | Absolute BIP-32 parent derivation path. |
+
+### Forking
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--fork-core <url>` | `—` | Remote Core Space HTTP(S) RPC URL. |
+| `--fork-espace <url>` | `—` | Remote eSpace HTTP(S) RPC URL. |
+| `--fork-epoch <epoch>` | `latest_state` | Fixed Core Space epoch height to fork from. |
+| `--fork-timeout <seconds>` | `45` | Timeout per fork HTTP attempt in **seconds**. |
+| `--fork-retries <count>` | `5` | Retries after the initial fork HTTP attempt (`0` disables retries). |
+| `--fork-retry-backoff <ms>` | `1000` | Fallback delay between retries in **milliseconds**. |
+
+### Config and output
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--config <path>` | `—` | Load a `{ node, listen }` JSON file (uses Drip and milliseconds). |
+| `--config-out <path>` | `—` | Write startup metadata as JSON to `<path>`. |
+| `--silent` | `false` | Suppress both the startup banner (`stdout`) and runtime logs (`stderr`). |
+| `--color <mode>` | `auto` | Runtime log color policy: `auto`, `always`, or `never`. |
+| `-h, --help` | `—` | Show help and exit without loading the native binary. |
+| `--version` | `—` | Show version and exit without loading the native binary. |
+
+## Conflict and parsing rules
+
+- **Mutually exclusive flags**:
+  - `--no-core` conflicts with `--core-port`.
+  - `--no-espace` conflicts with `--espace-port`.
+  - `--no-cors` conflicts with `--cors`.
+  - `--no-mining` conflicts with `--mining` and `--block-time`.
+  - `--mining` conflicts with `--block-time`.
+- **Both fork endpoints are required**: Enabling fork mode requires both Core Space and eSpace HTTP(S) URLs (supplied via CLI flags, `--config`, or one from each).
+- **Quote mnemonics**: Positional arguments are rejected with exit code `2`. Always quote `--mnemonic "word1 word2 ..."`.
+- **Repeated flags**: `--cors` appends every origin passed; for all other single-value flags, the last flag wins.
+- **No automatic `--no-*` negation**: Only the documented `--no-core`, `--no-espace`, `--no-cors`, `--no-mining`, and `--no-request-size-limit` flags exist.
+
+## Units and defaults: CLI vs API
+
+:::warning[Check units when moving flags into `--config`]
+CLI flags accept **CFX** and **seconds**, whereas [`NodeConfig`](/docs/reference/node#nodeconfig) and `--config` JSON files expect **Drip** strings and **milliseconds**.
+:::
+
+| Setting | CLI flag | `NodeConfig` / `--config` JSON |
+| --- | --- | --- |
+| Account balance | `--balance 500` (**CFX**) | `"balance": "500000000000000000000"` (**Drip**) |
+| Interval mining | `--block-time 2` (**seconds**) | `"mining": { "mode": "interval", "intervalMs": 2000 }` (**ms**) |
+| Fork HTTP timeout | `--fork-timeout 30` (**seconds**) | `"requestTimeoutMs": 30000` (**ms**) |
+| Fork retry backoff | `--fork-retry-backoff 1000` (**ms**) | `"retryBackoffMs": 1000` (**ms**) |
+| Runtime logs (`stderr`) | On by default (`--silent` disables) | Off by default in `createNode()`; on by default in `--config` unless `"logging": false` |
+
+## Configuration file (`--config`)
+
+Pass `--config <path>` to load `{ "node": NodeConfig, "listen": ListenOptions }`. Both top-level keys are optional.
+
+`--config` is also how you pass advanced [`NodeConfig`](/docs/reference/node#nodeconfig) fields that do not have dedicated CLI flags—such as `fork.eraEpochCount` (required when forking Conflux Testnet), `accounts.privateKeys`, `fork.cache`, `maxTransactions`, `maxStateControls`, `filterIdleTimeoutMs`, or `logLabel`:
+
+```json [xcfx.config.json]
+{
+  "node": {
+    "fork": {
+      "coreUrl": "https://test.confluxrpc.com",
+      "espaceUrl": "https://evmtestnet.confluxrpc.com",
+      "eraEpochCount": 20000
+    },
+    "accounts": {
+      "balance": "500000000000000000000"
+    }
+  },
+  "listen": {
+    "host": "127.0.0.1",
+    "core": 12537,
+    "espace": 8545
+  }
+}
+```
+
+```bash
+$ xcfx-node --config xcfx.config.json --block-time 1
+```
+
+Merge precedence:
+
+- Explicit CLI flags override matching fields in `--config`.
+- Passing `--mnemonic` on the CLI deletes `node.accounts.privateKeys` from the loaded JSON before applying the mnemonic. Passing only `--accounts` or `--derivation-path` does not remove `privateKeys` and fails with exit code `2` to avoid silently discarding configured keys; passing only `--balance` keeps `privateKeys` and overrides the balance.
+- Passing `--silent` forces `node.logging` to `false`; otherwise the CLI uses `node.logging` from `--config` or defaults to `true` (unlike `createNode()`, which defaults to `false`).
+- See [`NodeConfig`](/docs/reference/node#nodeconfig) and [`ListenOptions`](/docs/reference/provider-and-listener#listenoptions) for every supported field.
+
+## Startup output and `--config-out`
+
+On startup, the CLI prints a human-readable banner to `stdout` and streams block and transaction logs to `stderr`. Pass `--config-out <path>` to write structured startup metadata as JSON (written even when `--silent` is set):
+
+:::code-group
+
+```txt [Terminal banner (stdout)]
+xcfx-node v0.8.0
+
+Accounts
+========
+(0) Core:   net201029:aak39z1fdm02v71y33znvaxwthh99skcp2vrdb4nr2
+    eSpace: 0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266 (10000 CFX per Space)
+(1) Core:   net201029:aajkw8nu2ypbf1b4aegh4arzb2gvt1d33a4hzh1an5
+    eSpace: 0x70997970c51812dc3a010c7d01b50e0d17dc79c8 (10000 CFX per Space)
+...
+
+Public development keys
+=======================
+(0) 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
+(1) 0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d
+...
+Mnemonic: test test test test test test test test test test test junk
+Derivation path: m/44'/60'/0'/0
+
+Core chain ID: 201029
+eSpace chain ID: 31337
+Network ID: 201029
+Mining: auto
+
+Core HTTP: http://127.0.0.1:12537
+Core WS:   ws://127.0.0.1:12537
+
+eSpace HTTP: http://127.0.0.1:8545
+eSpace WS:   ws://127.0.0.1:8545
+```
+
+```json [--config-out JSON]
+{
+  "version": "0.8.0",
+  "instanceId": "0xb5c65bb268baf4558687bcbb9fc44b2a5af3fc5d93a92e5f5ff60f2821d00fbd",
+  "chainId": 201029,
+  "espaceChainId": 31337,
+  "networkId": "201029",
+  "mining": { "mode": "auto" },
+  "accounts": [
+    {
+      "core": "net201029:aak39z1fdm02v71y33znvaxwthh99skcp2vrdb4nr2",
+      "espace": "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+      "balance": "10000000000000000000000"
+    }
+  ],
+  "urls": {
+    "core": {
+      "http": "http://127.0.0.1:12537",
+      "ws": "ws://127.0.0.1:12537"
+    },
+    "espace": {
+      "http": "http://127.0.0.1:8545",
+      "ws": "ws://127.0.0.1:8545"
+    }
+  },
+  "mnemonic": "test test test test test test test test test test test junk",
+  "derivationPath": "m/44'/60'/0'/0",
+  "privateKeys": [
+    "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+  ]
+}
+```
+
+:::
+
+When running in fork mode, `--config-out` also includes a `fork` object with the pinned remote baseline and source network identity (before local ID overrides): `coreOrigin`, `espaceOrigin`, `chainId`, `espaceChainId`, `networkId`, `genesisHash`, `epochHeight`, `pivotHash`, and `coreBlockNumber`. `coreOrigin` and `espaceOrigin` strip credentials, paths, query strings, and URL fragments so API keys in fork URLs are not written to disk.
+
+:::note[Secret redaction]
+User-supplied secrets are never echoed to `stdout` or written to `--config-out`. If you pass `--mnemonic`, `node.accounts.privateKeys` (even when equal to the built-in defaults), or `--accounts 0`, `mnemonic`, `derivationPath`, and `privateKeys` are omitted. If you only change `--derivation-path`, the public mnemonic and custom path are shown without precomputed private keys; if you derive more than 10 default accounts, only the first 10 precomputed keys are listed.
+:::
+
+## Signals and exit codes
+
+- **First `SIGINT` (`Ctrl+C`) or `SIGTERM`**: Stops accepting new requests, closes listeners and runtime resources cleanly, and exits with `0`.
+- **Second `SIGINT` or `SIGTERM` during shutdown**: Immediately terminates the process with `128 + signal` (`130` for `SIGINT`, `143` for `SIGTERM`).
+- **Both listeners disabled (`--no-core --no-espace`)**: Finishes startup, writes `--config-out` if set, prints the banner unless `--silent` is set, and exits immediately with `0`.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Clean shutdown, or `--help` / `--version`. |
+| `1` | Startup, port binding, or runtime failure (such as `START_FAILED` or `LISTEN_FAILED`). |
+| `2` | Invalid CLI usage, unreadable or invalid `--config` JSON, Node-API type error, or `INVALID_CONFIG`. |
+| `128 + signal` | Forced exit on a second `SIGINT` or `SIGTERM` during shutdown. |

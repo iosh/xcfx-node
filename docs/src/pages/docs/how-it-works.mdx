@@ -3,9 +3,9 @@ title: How It Works
 description: How xcfx-node runs Core Space, eSpace, listeners, mining, and development RPCs.
 ---
 
-# How It Works
+# How It Works [How Core Space, eSpace, listeners, mining, and development RPCs fit together.]
 
-`xcfx-node` runs a local Conflux node inside your Node.js process or behind the CLI. This page explains how Spaces, network listeners, mining, and RPC namespaces work together.
+`xcfx-node` runs a local Conflux node inside your Node.js process or behind the CLI.
 
 ## One node, two Spaces
 
@@ -47,7 +47,7 @@ When you need tighter control over block timing or transaction order, you can sw
 
 `xcfx-node` keeps standard protocol methods separate from local testing controls:
 
-- **Standard RPCs** (`cfx_*`, `eth_*`, `txpool_*`, `net_*`, `web3_*`) follow Conflux protocol behavior so your app runs as close to a real network as possible.
+- **Standard RPCs** (`cfx_*`, `eth_*`, `txpool_*`, `debug_*`, `net_*`, `web3_*`) follow Conflux protocol behavior so your app runs as close to a real network as possible.
 - **Development controls** live under the `xcfx_*` namespace. Use them to mine blocks, move block time, take and revert snapshots, impersonate accounts, override state, and trigger rollbacks, reorgs, or custom Tree-Graph blocks.
 
 To work smoothly with existing Ethereum tools, many `xcfx_*` methods also accept common `anvil_*`, `evm_*`, and `hardhat_*` aliases (such as `anvil_mine`, `evm_snapshot`, and `anvil_setBalance`).
