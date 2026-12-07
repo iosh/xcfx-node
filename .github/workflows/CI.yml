@@ -104,6 +104,8 @@ jobs:
         run: vcpkg install openssl:x64-windows-static-md
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - name: Check version consistency
+        run: node scripts/sync-version.mjs --check
       - name: Build
         run: ${{ matrix.settings.build }}
         shell: bash
