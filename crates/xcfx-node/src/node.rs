@@ -11,7 +11,7 @@ mod worker;
 
 pub(crate) use event::{NodeEvent, Observation, ObservationRequest};
 pub(crate) use info::NodeMetadata;
-pub use info::{ForkInfo, NodeInfo};
+pub use info::{ForkInfo, NodeInfo, ProductionInfo};
 pub(crate) use lifecycle::NodeStatus;
 pub(crate) use mining::{MineRequest, MineTiming, MiningCause, MiningError, MiningOutcome};
 pub use request::RequestError;

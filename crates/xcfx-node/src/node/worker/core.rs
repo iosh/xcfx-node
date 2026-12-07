@@ -423,8 +423,8 @@ impl NodeCall<'_, '_> {
     )
   }
 
-  pub(crate) fn core_status(self) -> crate::runtime::ChainStatus {
-    self.worker.node.runtime().chain_status()
+  pub(crate) fn core_status(self) -> crate::runtime::ChainInfo {
+    self.worker.node.runtime().chain_info()
   }
 
   pub(crate) fn core_confirmation_risk(

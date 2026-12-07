@@ -24,8 +24,6 @@ export declare class NativeListener {
  * Garbage collection initiates the service's existing nonblocking cleanup.
  */
 export declare class NativeNode {
-  /** Returns an independent copy of the startup snapshot, without querying the worker. */
-  info(): NativeNodeInfo
   /** Starts HTTP/WS listeners on the node's own IO runtime. */
   listen(options?: NativeListenOptions | undefined | null): Promise<NativeListener>
   /** Queues one JSON-RPC message. Its response arrives through the Space's callback. */
@@ -51,7 +49,7 @@ export declare class NativeNode {
  * Each callback receives its Space's ordered output, then `null` once at its end.
  * Optional default keys apply only when no account source or derivation settings are supplied.
  */
-export declare function createNode(options: NativeNodeOptions | undefined | null, onCoreMessage: (message: string | null) => void, onEspaceMessage: (message: string | null) => void, defaultPrivateKeys?: Array<string> | undefined | null): Promise<NativeNode>
+export declare function createNode(options: NativeNodeOptions | undefined | null, onCoreMessage: (message: string | null) => void, onEspaceMessage: (message: string | null) => void, defaultPrivateKeys?: Array<string> | undefined | null): Promise<NativeCreateNodeResult>
 
 export declare function getNativeBuildInfo(): NativeBuildInfo
 
@@ -69,6 +67,25 @@ export interface NativeAccountOptions {
 export interface NativeBuildInfo {
   version: string
   target: string
+}
+
+/**
+ * A fully created node and its effective creation settings.
+ * Network IDs, fork positions and the initial Drip balance are decimal strings.
+ * Later controls do not change the creation values.
+ */
+export interface NativeCreateNodeResult {
+  instanceId: string
+  chainId: number
+  espaceChainId: number
+  networkId: string
+  coreAccounts: Array<string>
+  espaceAccounts: Array<string>
+  /** Decimal Drip assigned to each startup account in each Space. */
+  initialAccountBalance: string
+  mining: NativeMiningMode
+  fork?: NativeForkInfo
+  node: NativeNode
 }
 
 export interface NativeEndpointUrls {
@@ -143,26 +160,8 @@ export type NativeMiningMode =
   | { mode: 'interval'; intervalMs: number }
 
 /**
- * Effective identity, accounts, mining mode, and fork baseline captured at startup.
- * All u64 quantities are decimal strings. Later RPC controls do not change this snapshot.
- */
-export interface NativeNodeInfo {
-  instanceId: string
-  chainId: number
-  espaceChainId: number
-  networkId: string
-  coreAccounts: Array<string>
-  espaceAccounts: Array<string>
-  /** Decimal Drip assigned to each startup account in each Space. */
-  initialAccountBalance: string
-  mining: NativeMiningMode
-  fork?: NativeForkInfo
-}
-
-/**
  * Startup settings. Omitted values use the Rust node's defaults.
- * Numbers use Node-API integer conversion, including truncation and wrapping.
- * Numeric u64 and usize settings use ordinary casts from napi's i64 result.
+ * Numeric settings must be nonnegative safe integers.
  * Balances use decimal Drip strings.
  * Unknown properties are ignored without reading their values.
  */

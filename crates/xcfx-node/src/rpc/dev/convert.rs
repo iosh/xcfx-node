@@ -137,8 +137,7 @@ struct Environment {
 pub(super) fn node_info(info: node::NodeInfo) -> NodeInfo {
   let ids = info.chain.chain_ids();
   let network = network(ids.network_id);
-  let positions = info.chain.positions();
-  let environment = info.environment;
+  let production = info.production;
   NodeInfo {
     client_version: client_version(),
     instance_id: info.instance_id,
@@ -156,13 +155,13 @@ pub(super) fn node_info(info: node::NodeInfo) -> NodeInfo {
       best_hash: info.chain.best_hash(),
       epoch_number: info.chain.epoch_height().into(),
       latest_state: info.chain.latest_state().into(),
-      latest_confirmed: positions.confirmed.height.into(),
-      latest_finalized: positions.finalized.height.into(),
-      latest_checkpoint: positions.checkpoint.height.into(),
-      core_block_number: info.chain.pivot_block_number().into(),
-      core_block_count: info.chain.block_count().into(),
+      latest_confirmed: info.chain.latest_confirmed().into(),
+      latest_finalized: info.chain.latest_finalized().into(),
+      latest_checkpoint: info.chain.latest_checkpoint().into(),
+      core_block_number: info.chain.core_block_number().into(),
+      core_block_count: info.chain.core_block_count().into(),
       timestamp: info.chain.timestamp().into(),
-      pool_transactions: info.chain.pending_transactions().into(),
+      pool_transactions: info.chain.pool_transactions().into(),
     },
     fork: info.fork.map(|fork| ForkInfo {
       network_id: fork.network.chain_ids.network_id.into(),
@@ -181,17 +180,21 @@ pub(super) fn node_info(info: node::NodeInfo) -> NodeInfo {
       },
     },
     limits: Limits {
-      max_transactions: info.limits.max_transactions.into(),
-      max_state_controls: info.limits.max_state_controls.into(),
-      state_history_limit: info.limits.state_history_limit.into(),
+      max_transactions: info.limits.max_transactions().into(),
+      max_state_controls: info.limits.max_state_controls().into(),
+      state_history_limit: info
+        .limits
+        .state_history_limit()
+        .map_or(0, |limit| limit.get())
+        .into(),
     },
     environment: Environment {
-      time_offset: environment.time_offset().to_string(),
-      next_block_timestamp: environment.next_block_timestamp().map(Into::into),
-      block_timestamp_interval: environment.block_timestamp_interval().map(Into::into),
-      core_author: address(environment.author(), network),
-      block_gas_target: environment.block_gas_target().into(),
-      difficulty: environment.difficulty(),
+      time_offset: production.time_offset().to_string(),
+      next_block_timestamp: production.next_block_timestamp().map(Into::into),
+      block_timestamp_interval: production.block_timestamp_interval().map(Into::into),
+      core_author: address(production.author(), network),
+      block_gas_target: production.block_gas_target().into(),
+      difficulty: production.difficulty(),
     },
   }
 }
@@ -228,7 +231,7 @@ pub(super) fn metadata(info: node::NodeMetadata, space: Space) -> Metadata {
     latest_block_number: block_number(
       space,
       info.chain.epoch_height(),
-      info.chain.pivot_block_number(),
+      info.chain.core_block_number(),
     ),
     latest_block_hash: info.chain.best_hash(),
     forked_network: info.fork.map(|fork| ForkedNetwork {

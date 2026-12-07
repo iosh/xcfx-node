@@ -1,15 +1,40 @@
 import {
   createNode as createNativeNode,
+  type NativeCreateNodeResult,
   type NativeNode,
-  type NativeNodeInfo,
   type NativeNodeOptions,
 } from "../binding.js";
 import { DEFAULT_ACCOUNTS } from "./accounts.js";
+import { type NodeInfo, nodeInfoFromRpc, type RpcNodeInfo } from "./info.js";
 import { Listener, type ListenOptions } from "./listener.js";
 import { Connection, Provider } from "./provider.js";
 
-export type NodeConfig = NativeNodeOptions;
-export type NodeInfo = NativeNodeInfo;
+/** Account configuration: either explicit private keys or mnemonic derivation. */
+export type AccountConfig =
+  | {
+      privateKeys: string[];
+      mnemonic?: never;
+      count?: never;
+      derivationPath?: never;
+      balance?: string;
+    }
+  | {
+      privateKeys?: never;
+      mnemonic?: string;
+      count?: number;
+      derivationPath?: string;
+      balance?: string;
+    };
+
+export type NodeConfig = Omit<NativeNodeOptions, "accounts"> & {
+  accounts?: AccountConfig;
+};
+export type { NodeInfo } from "./info.js";
+
+/** Internal creation output shared by the public factory and CLI. */
+export type CreateNodeResult = Omit<NativeCreateNodeResult, "node"> & {
+  readonly node: Node;
+};
 
 export class Node {
   readonly core: Provider;
@@ -22,9 +47,10 @@ export class Node {
     this.espace = new Provider(native, espace);
   }
 
-  /** Effective settings and chain positions captured at startup. */
-  get info(): NodeInfo {
-    return this.#native.info();
+  /** Captures current instance information; later changes do not update the returned value. */
+  async info(): Promise<NodeInfo> {
+    const result = await this.core.request({ method: "xcfx_nodeInfo" });
+    return nodeInfoFromRpc(result as RpcNodeInfo);
   }
 
   /** Starts the selected HTTP/WS endpoints; binding errors carry a string code. */
@@ -47,13 +73,28 @@ export class Node {
 
 /** Starts a node with public development accounts unless an account source is supplied. */
 export async function createNode(config?: NodeConfig): Promise<Node> {
+  return (await createNodeResult(config)).node;
+}
+
+/** Prepares the node and its creation output before exposing either to callers. */
+export async function createNodeResult(
+  config?: NativeNodeOptions,
+): Promise<CreateNodeResult> {
   const core = new Connection("core");
   const espace = new Connection("espace");
-  const native = await createNativeNode(
+  const created = await createNativeNode(
     config,
     core.receive,
     espace.receive,
     DEFAULT_ACCOUNTS.privateKeys.slice(),
   );
-  return new Node(native, core, espace);
+  try {
+    return {
+      ...created,
+      node: new Node(created.node, core, espace),
+    };
+  } catch (error) {
+    await created.node.close().catch(() => {});
+    throw error;
+  }
 }

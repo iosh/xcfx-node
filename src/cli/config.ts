@@ -2,9 +2,9 @@ import type {
   NativeAccountOptions,
   NativeForkOptions,
   NativeHttpRpcOptions,
+  NativeNodeOptions,
 } from "../../binding.js";
 import type { ListenOptions } from "../listener.js";
-import type { NodeConfig } from "../node.js";
 import type { CliArguments } from "./arguments.js";
 import { type CliConfig, configObject, readConfigFile } from "./config-file.js";
 import { CliUsageError } from "./errors.js";
@@ -38,7 +38,10 @@ function mergeListenOptions(
   return listen;
 }
 
-function mergeNodeOptions(file: NodeConfig, args: CliArguments): NodeConfig {
+function mergeNodeOptions(
+  file: NativeNodeOptions,
+  args: CliArguments,
+): NativeNodeOptions {
   const node = { ...file };
   if (args.chainId !== undefined) node.chainId = args.chainId;
   if (args.espaceChainId !== undefined) node.espaceChainId = args.espaceChainId;
@@ -58,12 +61,43 @@ function mergeNodeOptions(file: NodeConfig, args: CliArguments): NodeConfig {
   return node;
 }
 
+function secondsToMs(
+  seconds: number,
+  flag: string,
+  allowZero: boolean,
+): number {
+  const validRange = allowZero ? seconds >= 0 : seconds > 0;
+  if (!Number.isFinite(seconds) || !validRange) {
+    throw new CliUsageError(
+      allowZero
+        ? `${flag} expects a nonnegative number of seconds.`
+        : `${flag} expects a positive number of seconds.`,
+    );
+  }
+  const scaled = seconds * 1000;
+  const ms = Math.round(scaled);
+  if (
+    !Number.isSafeInteger(ms) ||
+    (!allowZero && ms === 0) ||
+    Math.abs(scaled - ms) >= 1e-6
+  ) {
+    throw new CliUsageError(
+      `${flag} must be representable in whole milliseconds.`,
+    );
+  }
+  return ms;
+}
+
 function mergeMining(
-  file: NodeConfig["mining"],
+  file: NativeNodeOptions["mining"],
   args: CliArguments,
-): NodeConfig["mining"] {
-  if (args.blockTime !== undefined)
-    return { mode: "interval", intervalMs: args.blockTime * 1000 };
+): NativeNodeOptions["mining"] {
+  if (args.blockTime !== undefined) {
+    return {
+      mode: "interval",
+      intervalMs: secondsToMs(args.blockTime, "--block-time", false),
+    };
+  }
   if (args.noMining === true) return { mode: "manual" };
   if (args.mining !== undefined) return { mode: args.mining };
   return file;
@@ -154,8 +188,13 @@ function mergeForkHttp(
   const http: NativeHttpRpcOptions = {
     ...configObject(file, "node.fork.http"),
   };
-  if (args.forkTimeout !== undefined)
-    http.requestTimeoutMs = args.forkTimeout * 1000;
+  if (args.forkTimeout !== undefined) {
+    http.requestTimeoutMs = secondsToMs(
+      args.forkTimeout,
+      "--fork-timeout",
+      true,
+    );
+  }
   if (args.forkRetries !== undefined) http.maxRetries = args.forkRetries;
   if (args.forkRetryBackoff !== undefined)
     http.retryBackoffMs = args.forkRetryBackoff;

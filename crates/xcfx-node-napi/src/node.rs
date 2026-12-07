@@ -14,8 +14,8 @@ use xcfx_node::RpcService;
 use crate::{
   callback::MessageCallback,
   connection::NativeConnection,
+  create_result::{CreationData, ForkOrigins, NativeCreateNodeResult},
   error::{NativeResult, close_failed, internal_panic, into_js_error, listen_failed, start_failed},
-  info::{ForkOrigins, NativeNodeInfo},
   listen_options::NativeListenOptions,
   listener::NativeListener,
   options::NativeNodeOptions,
@@ -26,19 +26,12 @@ use crate::{
 #[napi]
 pub struct NativeNode {
   service: RpcService,
-  info: NativeNodeInfo,
   core: NativeConnection,
   espace: NativeConnection,
 }
 
 #[napi]
 impl NativeNode {
-  /// Returns an independent copy of the startup snapshot, without querying the worker.
-  #[napi]
-  pub fn info(&self) -> NativeNodeInfo {
-    self.info.clone()
-  }
-
   /// Starts HTTP/WS listeners on the node's own IO runtime.
   #[napi]
   pub fn listen<'env>(
@@ -132,7 +125,7 @@ impl NativeNode {
     core_callback: MessageCallback,
     espace_callback: MessageCallback,
     default_private_keys: Option<Vec<String>>,
-  ) -> NativeResult<Self> {
+  ) -> NativeResult<NativeCreateNodeResult> {
     let config = options
       .unwrap_or_default()
       .into_config(default_private_keys)?;
@@ -141,7 +134,7 @@ impl NativeNode {
     let service = RpcService::start(config).await.map_err(start_failed)?;
 
     let prepare_connections = async {
-      let info = NativeNodeInfo::new(
+      let data = CreationData::new(
         service.info().await.map_err(start_failed)?,
         initial_account_balance,
         fork_origins,
@@ -152,7 +145,7 @@ impl NativeNode {
         .await
         .map_err(start_failed)?;
       Ok((
-        info,
+        data,
         NativeConnection::open(core, core_callback),
         NativeConnection::open(espace, espace_callback),
       ))
@@ -163,12 +156,14 @@ impl NativeNode {
       .unwrap_or_else(|_| Err(internal_panic()));
 
     match prepared {
-      Ok((info, core, espace)) => Ok(Self {
-        service,
-        info,
-        core,
-        espace,
-      }),
+      Ok((data, core, espace)) => Ok(NativeCreateNodeResult::new(
+        Self {
+          service,
+          core,
+          espace,
+        },
+        data,
+      )),
       Err(mut error) => {
         if let Err(cleanup) = service.close().await {
           error
@@ -214,7 +209,7 @@ pub fn create_node<'env>(
     (),
   >,
   default_private_keys: Option<Vec<String>>,
-) -> napi::Result<PromiseRaw<'env, NativeNode>> {
+) -> napi::Result<PromiseRaw<'env, NativeCreateNodeResult>> {
   catch_unwind(AssertUnwindSafe(|| {
     let core_callback = MessageCallback::new(on_core_message)?;
     let espace_callback = MessageCallback::new(on_espace_message)?;
@@ -233,7 +228,9 @@ pub fn create_node<'env>(
           .unwrap_or_else(|_| Err(internal_panic()));
         Ok(startup_result)
       },
-      |env, result: NativeResult<NativeNode>| result.map_err(|error| into_js_error(env, error)),
+      |env, result: NativeResult<NativeCreateNodeResult>| {
+        result.map_err(|error| into_js_error(env, error))
+      },
     )
   }))
   .unwrap_or_else(|_| Err(into_js_error(env, internal_panic())))

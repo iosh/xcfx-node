@@ -471,19 +471,18 @@ impl CoreRequest {
         |node| node.core_status(),
         |status| {
           let ids = status.chain_ids();
-          let positions = status.positions();
           Ok(json!(cfx_rpc_cfx_types::Status {
             best_hash: status.best_hash(),
             chain_id: ids.chain_id.into(),
             ethereum_space_chain_id: ids.espace_chain_id.into(),
             network_id: ids.network_id.into(),
             epoch_number: status.epoch_height().into(),
-            block_number: status.block_count().into(),
-            pending_tx_number: status.pending_transactions().into(),
+            block_number: status.core_block_count().into(),
+            pending_tx_number: status.pool_transactions().into(),
             latest_state: status.latest_state().into(),
-            latest_checkpoint: positions.checkpoint.height.into(),
-            latest_confirmed: positions.confirmed.height.into(),
-            latest_finalized: positions.finalized.height.into(),
+            latest_checkpoint: status.latest_checkpoint().into(),
+            latest_confirmed: status.latest_confirmed().into(),
+            latest_finalized: status.latest_finalized().into(),
           }))
         },
       ),

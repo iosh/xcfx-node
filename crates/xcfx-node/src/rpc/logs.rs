@@ -229,10 +229,19 @@ pub(super) fn log_value(
     "a log projection retains its selected Space"
   );
   match space {
-    Space::Native => json!(
-      CoreLog::try_from_localized(log, network)
-        .expect("local and validated remote Core logs have encodable addresses")
-    ),
+    Space::Native => json!(CoreLog {
+      address: super::core::convert::address(log.entry.address, network),
+      topics: log.entry.topics,
+      data: log.entry.data.into(),
+      block_hash: Some(log.block_hash),
+      epoch_number: Some(log.epoch_number.into()),
+      transaction_hash: Some(log.transaction_hash),
+      transaction_index: Some(log.transaction_index.into()),
+      log_index: Some(log.log_index.into()),
+      transaction_log_index: Some(log.transaction_log_index.into()),
+      space: None,
+      block_timestamp: log.block_timestamp.map(Into::into),
+    }),
     Space::Ethereum => json!(EspaceLog {
       inner: LogData {
         address: log.entry.address,

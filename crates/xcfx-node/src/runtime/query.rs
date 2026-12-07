@@ -12,7 +12,7 @@ pub(crate) use espace::{
   EspaceBlockSelector, EspaceBlockSource, EspaceTransactionSource, LocalEspaceTransactionSource,
 };
 
-use std::sync::Arc;
+use std::{num::NonZeroUsize, sync::Arc};
 
 use cfx_parameters::rpc::GAS_PRICE_DEFAULT_VALUE;
 use cfx_types::{Address, AddressSpaceUtil, H256, Space, U256};
@@ -33,56 +33,103 @@ use crate::{
 use super::{CheckpointId, EpochPositions, NodeRuntime};
 
 /// Chain identity, positions and pool count captured during one Runtime operation.
-pub(crate) struct ChainStatus {
-  head: Arc<EpochRecord>,
+/// The summary owns its values independently of block, receipt and state history.
+pub struct ChainInfo {
   chain_ids: ChainIds,
-  positions: EpochPositions,
+  best_hash: H256,
+  epoch_height: BlockHeight,
+  core_block_number: BlockNumber,
+  timestamp: u64,
   latest_state: BlockHeight,
-  pending_transactions: usize,
+  latest_confirmed: BlockHeight,
+  latest_finalized: BlockHeight,
+  latest_checkpoint: BlockHeight,
+  pool_transactions: usize,
 }
 
-impl ChainStatus {
-  pub(crate) fn best_hash(&self) -> H256 {
-    self.head.epoch_id()
+impl ChainInfo {
+  /// Hash of the mined pivot at the capture boundary.
+  pub fn best_hash(&self) -> H256 {
+    self.best_hash
   }
 
-  pub(crate) fn epoch_height(&self) -> BlockHeight {
-    self.head.epoch_height()
+  /// Epoch height of the captured mined pivot.
+  pub fn epoch_height(&self) -> BlockHeight {
+    self.epoch_height
   }
 
-  pub(crate) fn block_count(&self) -> BlockNumber {
-    self.head.next_epoch_start_block_number()
+  /// Cumulative number of ordered Core blocks, including the captured pivot.
+  pub fn core_block_count(&self) -> BlockNumber {
+    self
+      .core_block_number
+      .checked_add(1)
+      .expect("a captured pivot must permit a subsequent Core block number")
   }
 
-  pub(crate) fn pivot_block_number(&self) -> BlockNumber {
-    self.head.pivot_block_number()
+  /// Cumulative Core block number of the captured pivot.
+  pub fn core_block_number(&self) -> BlockNumber {
+    self.core_block_number
   }
 
-  pub(crate) fn timestamp(&self) -> u64 {
-    self.head.execution_parent().timestamp
+  /// Unix timestamp of the captured pivot, in seconds.
+  pub fn timestamp(&self) -> u64 {
+    self.timestamp
   }
 
-  pub(crate) fn chain_ids(&self) -> &ChainIds {
+  /// Effective local identifiers at the capture boundary.
+  pub fn chain_ids(&self) -> &ChainIds {
     &self.chain_ids
   }
 
-  pub(crate) fn positions(&self) -> EpochPositions {
-    self.positions
-  }
-
-  pub(crate) fn latest_state(&self) -> BlockHeight {
+  /// Highest epoch available through standard state and receipt queries.
+  pub fn latest_state(&self) -> BlockHeight {
     self.latest_state
   }
 
-  pub(crate) fn pending_transactions(&self) -> usize {
-    self.pending_transactions
+  /// Reported confirmed epoch at the capture boundary.
+  pub fn latest_confirmed(&self) -> BlockHeight {
+    self.latest_confirmed
+  }
+
+  /// Reported finalized epoch at the capture boundary.
+  pub fn latest_finalized(&self) -> BlockHeight {
+    self.latest_finalized
+  }
+
+  /// Reported checkpoint epoch at the capture boundary.
+  pub fn latest_checkpoint(&self) -> BlockHeight {
+    self.latest_checkpoint
+  }
+
+  /// Transactions retained in both Space pools, including queued transactions.
+  pub fn pool_transactions(&self) -> usize {
+    self.pool_transactions
   }
 }
 
-pub(crate) struct RuntimeLimits {
-  pub(crate) max_transactions: usize,
-  pub(crate) max_state_controls: usize,
-  pub(crate) state_history_limit: usize,
+/// Capacity policies captured independently of Runtime state.
+pub struct NodeLimits {
+  max_transactions: usize,
+  max_state_controls: usize,
+  state_history_limit: Option<NonZeroUsize>,
+}
+
+impl NodeLimits {
+  /// Maximum transactions retained in the pool. Zero is zero capacity.
+  pub fn max_transactions(&self) -> usize {
+    self.max_transactions
+  }
+
+  /// Maximum pending persistent state controls. Zero is zero capacity.
+  pub fn max_state_controls(&self) -> usize {
+    self.max_state_controls
+  }
+
+  /// Recent queryable state epochs retained; `None` keeps all.
+  /// Execution anchors and checkpoints may retain additional states.
+  pub fn state_history_limit(&self) -> Option<NonZeroUsize> {
+    self.state_history_limit
+  }
 }
 
 /// Describes a live checkpoint without retaining its recoverable state.
@@ -161,11 +208,11 @@ pub(crate) enum EspaceReceiptSource<'a> {
 }
 
 impl NodeRuntime {
-  pub(crate) fn limits(&self) -> RuntimeLimits {
-    RuntimeLimits {
+  pub(crate) fn limits(&self) -> NodeLimits {
+    NodeLimits {
       max_transactions: self.transaction_pool_policy.max_transactions,
       max_state_controls: self.max_state_controls,
-      state_history_limit: self.state_history_limit.map_or(0, |limit| limit.get()),
+      state_history_limit: self.state_history_limit,
     }
   }
 
@@ -185,20 +232,27 @@ impl NodeRuntime {
     })
   }
 
-  pub(crate) fn chain_status(&self) -> ChainStatus {
-    let head = Arc::clone(self.runtime_state.history.head_record());
+  pub(crate) fn chain_info(&self) -> ChainInfo {
+    let head = self.runtime_state.history.head_record();
+    let epoch_height = head.epoch_height();
+    let positions = self.epoch_positions();
     let params = self.chain_spec.machine().params();
     let chain_ids = ChainIds {
-      chain_id: params.chain_id(head.epoch_height(), Space::Native),
-      espace_chain_id: params.chain_id(head.epoch_height(), Space::Ethereum),
+      chain_id: params.chain_id(epoch_height, Space::Native),
+      espace_chain_id: params.chain_id(epoch_height, Space::Ethereum),
       network_id: self.network_id(),
     };
-    ChainStatus {
-      head,
+    ChainInfo {
       chain_ids,
-      positions: self.epoch_positions(),
+      best_hash: head.epoch_id(),
+      epoch_height,
+      core_block_number: head.pivot_block_number(),
+      timestamp: head.execution_parent().timestamp,
       latest_state: self.runtime_state.history.latest_state_height(),
-      pending_transactions: self.runtime_state.transaction_pool.len(),
+      latest_confirmed: positions.confirmed.height,
+      latest_finalized: positions.finalized.height,
+      latest_checkpoint: positions.checkpoint.height,
+      pool_transactions: self.runtime_state.transaction_pool.len(),
     }
   }
 

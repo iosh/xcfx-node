@@ -1,6 +1,6 @@
 //! Owned instance information captured at an execution boundary.
 
-use cfx_types::{Address, H256, Space};
+use cfx_types::{Address, H256, Space, U256};
 use primitives::{BlockNumber, block::BlockHeight};
 
 use crate::{
@@ -8,23 +8,23 @@ use crate::{
   config::MiningMode,
   fork::{ForkBase, NetworkIdentity},
   production_environment::ProductionEnvironment,
-  runtime::{ChainStatus, CheckpointInfo, RuntimeLimits},
+  runtime::{ChainInfo, CheckpointInfo, NodeLimits},
 };
 
 use super::Node;
 
 /// Effective settings and chain positions, without startup secrets or remote endpoints.
 /// Values are captured together on the execution thread and do not change afterwards.
-/// Retaining this value also retains its captured chain view.
+/// All fields are owned metadata independent of block, receipt and state history.
 pub struct NodeInfo {
   pub(crate) instance_id: H256,
-  pub(crate) chain: ChainStatus,
+  pub(crate) chain: ChainInfo,
   pub(crate) core_accounts: Vec<Address>,
   pub(crate) espace_accounts: Vec<Address>,
   pub(crate) fork: Option<ForkInfo>,
   pub(crate) mining: MiningMode,
-  pub(crate) limits: RuntimeLimits,
-  pub(crate) environment: ProductionEnvironment,
+  pub(crate) limits: NodeLimits,
+  pub(crate) production: ProductionInfo,
 }
 
 impl NodeInfo {
@@ -36,6 +36,16 @@ impl NodeInfo {
   /// Effective local identifiers, including explicit overrides in fork mode.
   pub fn chain_ids(&self) -> &ChainIds {
     self.chain.chain_ids()
+  }
+
+  /// Chain positions and identities captured by the same operation.
+  pub fn chain(&self) -> &ChainInfo {
+    &self.chain
+  }
+
+  /// Transactions retained in both Space pools, including queued transactions.
+  pub fn pool_transaction_count(&self) -> usize {
+    self.chain.pool_transactions()
   }
 
   /// Core accounts available when this information was captured.
@@ -57,12 +67,78 @@ impl NodeInfo {
   pub fn mining_mode(&self) -> MiningMode {
     self.mining
   }
+
+  /// Capacity policies at the capture boundary.
+  pub fn limits(&self) -> &NodeLimits {
+    &self.limits
+  }
+
+  /// Current inputs for subsequent local block production.
+  pub fn production(&self) -> &ProductionInfo {
+    &self.production
+  }
+}
+
+/// Current production inputs captured independently of the mutable environment.
+/// These settings describe subsequent blocks rather than an already prepared Header.
+pub struct ProductionInfo {
+  time_offset: i128,
+  next_block_timestamp: Option<u64>,
+  block_timestamp_interval: Option<u64>,
+  author: Address,
+  block_gas_target: u64,
+  difficulty: U256,
+}
+
+impl ProductionInfo {
+  /// Signed offset applied to the wall clock, in seconds.
+  pub fn time_offset(&self) -> i128 {
+    self.time_offset
+  }
+
+  /// One-shot timestamp override, in Unix seconds, if configured.
+  pub fn next_block_timestamp(&self) -> Option<u64> {
+    self.next_block_timestamp
+  }
+
+  /// Fixed increment between block timestamps, in seconds, if configured.
+  pub fn block_timestamp_interval(&self) -> Option<u64> {
+    self.block_timestamp_interval
+  }
+
+  /// Shared 20-byte Header author used by both Space VMs.
+  pub fn author(&self) -> Address {
+    self.author
+  }
+
+  /// Gas target used when preparing subsequent blocks, before protocol adjustment.
+  pub fn block_gas_target(&self) -> u64 {
+    self.block_gas_target
+  }
+
+  /// Difficulty configured for subsequent local blocks.
+  pub fn difficulty(&self) -> U256 {
+    self.difficulty
+  }
+}
+
+impl From<ProductionEnvironment> for ProductionInfo {
+  fn from(environment: ProductionEnvironment) -> Self {
+    Self {
+      time_offset: environment.time_offset(),
+      next_block_timestamp: environment.next_block_timestamp(),
+      block_timestamp_interval: environment.block_timestamp_interval(),
+      author: environment.author(),
+      block_gas_target: environment.block_gas_target(),
+      difficulty: environment.difficulty(),
+    }
+  }
 }
 
 /// A session's mined head and available checkpoints, captured before later operations.
 pub(crate) struct NodeMetadata {
   pub(crate) instance_id: H256,
-  pub(crate) chain: ChainStatus,
+  pub(crate) chain: ChainInfo,
   pub(crate) fork: Option<ForkInfo>,
   pub(crate) snapshots: Vec<CheckpointInfo>,
 }
@@ -118,13 +194,13 @@ impl Node {
     let runtime = self.runtime();
     NodeInfo {
       instance_id: self.instance_id,
-      chain: runtime.chain_status(),
+      chain: runtime.chain_info(),
       core_accounts: runtime.accounts(Space::Native).collect(),
       espace_accounts: runtime.accounts(Space::Ethereum).collect(),
       fork: runtime.fork_base().map(ForkInfo::from),
       mining,
       limits: runtime.limits(),
-      environment: runtime.production_environment(),
+      production: runtime.production_environment().into(),
     }
   }
 
@@ -132,7 +208,7 @@ impl Node {
     let runtime = self.runtime();
     NodeMetadata {
       instance_id: self.instance_id,
-      chain: runtime.chain_status(),
+      chain: runtime.chain_info(),
       fork: runtime.fork_base().map(ForkInfo::from),
       snapshots: runtime.checkpoints().collect(),
     }
