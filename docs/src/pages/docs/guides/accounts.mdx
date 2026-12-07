@@ -1,0 +1,297 @@
+---
+title: Accounts & Impersonation
+description: Configure funded development accounts, sign transactions and messages, and impersonate any address in Core Space or eSpace.
+---
+
+# Accounts & Impersonation [Configure funded development accounts, sign messages, and impersonate any address in either Space.]
+
+Every `@xcfx/node` instance starts with pre-funded development accounts in both Core Space and eSpace. You can replace them with your own mnemonic or private keys, sign transactions and messages with managed keys, or impersonate any address without its private key.
+
+## Default development accounts
+
+When you do not pass custom account settings, the node derives **10 accounts** from the standard development mnemonic (`test test test test test test test test test test test junk`) at path `m/44'/60'/0'/0`, funded with **10,000 CFX in each Space**.
+
+Each private key maps to two distinct addresses — one in Core Space (simple CIP-37, such as `net201029:...`) and one in eSpace (`0x...`). The two addresses look different and hold independent balances and nonces.
+
+```ts
+import { createNode } from "@xcfx/node";
+
+const node = await createNode();
+const info = await node.info();
+
+console.log(info.accounts.core[0]);
+// net201029:aak39z1fdm02v71y33znvaxwthh99skcp2vrdb4nr2
+
+console.log(info.accounts.espace[0]);
+// 0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266
+
+// Standard RPCs return the same per-Space lists
+const coreAccounts = await node.core.request({ method: "cfx_accounts" });
+const espaceAccounts = await node.espace.request({ method: "eth_accounts" });
+
+await node.close();
+```
+
+:::note[Default credentials in CLI output]
+When running the CLI with the built-in mnemonic, startup output prints the public mnemonic and up to the first 10 private keys. Any mnemonic or private keys you provide yourself are never printed or written to `--config-out`. See [CLI startup output](/docs/reference/cli#startup-output-and---config-out) for full redaction rules.
+:::
+
+## Customizing accounts at startup
+
+Configure accounts with either a mnemonic derivation or an explicit list of private keys.
+
+:::code-group
+
+```ts [Node.js (mnemonic)]
+import { createNode } from "@xcfx/node";
+
+const node = await createNode({
+  accounts: {
+    mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+    count: 5,
+    // Drip (500 CFX in each Space)
+    balance: "500000000000000000000",
+  },
+});
+
+await node.close();
+```
+
+```ts [Node.js (private keys)]
+import { createNode } from "@xcfx/node";
+
+const node = await createNode({
+  accounts: {
+    privateKeys: [
+      "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
+      "59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d",
+    ],
+    // Drip (100 CFX in each Space)
+    balance: "100000000000000000000",
+  },
+});
+
+await node.close();
+```
+
+```bash [CLI]
+# Derive 5 accounts with 500 CFX in each Space
+$ xcfx-node --accounts 5 --balance 500 --mnemonic "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+```
+
+:::
+
+Keep these startup rules in mind:
+
+- **Optional defaults**: `count` defaults to `10`, `derivationPath` defaults to `m/44'/60'/0'/0`, and `balance` defaults to `10,000 CFX` in each Space.
+- **Mutually exclusive sources**: You cannot combine `privateKeys` with `mnemonic`, `count`, or `derivationPath`.
+- **Private key format**: Each entry in `privateKeys` is a 32-byte hex string with or without a `0x` prefix. Duplicate keys keep their first position.
+- **Zero accounts**: Pass `count: 0`, `privateKeys: []`, or `--accounts 0` to start with no managed accounts.
+
+For all account fields, defaults, and CLI unit conversions, see [NodeConfig accounts](/docs/reference/node#accounts) and [CLI account flags](/docs/reference/cli#accounts).
+
+## Sending and signing with managed accounts
+
+Managed accounts can send transactions, sign transactions without sending them, and sign messages or EIP-712 typed data.
+
+### Sending transactions
+
+Use `cfx_sendTransaction` on `node.core` or `eth_sendTransaction` / `eth_sendTransactionSync` on `node.espace`. The node fills omitted fields such as `nonce`, `gas`, `storageLimit` (Core Space), fee fields, and `chainId`.
+
+If you omit `from`, the node selects the first address returned by `cfx_accounts` or `eth_accounts`. If that Space has no managed or explicitly impersonated accounts, omitting `from` fails.
+
+### Signing transactions without sending
+
+Call `cfx_signTransaction` or `eth_signTransaction` to sign a transaction and return the signed raw transaction bytes without submitting it to the transaction pool, reserving a nonce, or mining a block. You can inspect the bytes or submit them later with `cfx_sendRawTransaction` or `eth_sendRawTransaction`.
+
+```ts
+import { createNode } from "@xcfx/node";
+
+const node = await createNode();
+const { accounts } = await node.info();
+
+const rawTx = await node.espace.request({
+  method: "eth_signTransaction",
+  params: [
+    {
+      from: accounts.espace[0],
+      to: accounts.espace[1],
+      value: "0xde0b6b3a7640000",
+    },
+  ],
+});
+
+// Submit later as a raw transaction
+const txHash = await node.espace.request({
+  method: "eth_sendRawTransaction",
+  params: [rawTx],
+});
+
+await node.close();
+```
+
+### Signing messages and typed data
+
+:::code-group
+
+```ts [eSpace]
+import { createNode } from "@xcfx/node";
+
+const node = await createNode();
+const [signer] = (await node.info()).accounts.espace;
+
+// EIP-191 personal message: [hexData, address]
+const messageSig = await node.espace.request({
+  method: "personal_sign",
+  params: ["0x68656c6c6f", signer],
+});
+
+// EIP-712 typed data: [address, typedData]
+const typedSig = await node.espace.request({
+  method: "eth_signTypedData_v4",
+  params: [
+    signer,
+    {
+      types: {
+        EIP712Domain: [{ name: "name", type: "string" }],
+        Greeting: [{ name: "message", type: "string" }],
+      },
+      primaryType: "Greeting",
+      domain: { name: "xcfx-node" },
+      message: { message: "hello" },
+    },
+  ],
+});
+
+await node.close();
+```
+
+```ts [Core Space]
+import { createNode } from "@xcfx/node";
+
+const node = await createNode();
+const [signer] = (await node.info()).accounts.core;
+
+// EIP-191 personal message: [hexData, coreAddress]
+const coreSig = await node.core.request({
+  method: "cfx_sign",
+  params: ["0x68656c6c6f", signer],
+});
+
+await node.close();
+```
+
+:::
+
+- **Signature `v` byte**: Both `cfx_sign` and `personal_sign` sign the EIP-191 digest (`\x19Ethereum Signed Message:\n<length><data>`). `cfx_sign` encodes the final recovery byte as `0x00` or `0x01`, while `personal_sign` and `eth_signTypedData_v4` encode it as `0x1b` or `0x1c` (`27` or `28`).
+- **EIP-712 domain**: `eth_signTypedData_v4` expects a typed-data object whose `primaryType` is a struct. The node signs the `domain` you pass without inserting or validating `chainId`.
+
+## Impersonating accounts
+
+Impersonation lets you send transactions from any address — such as a forked mainnet whale, multisig, DAO, or contract — without knowing its private key.
+
+Impersonation works in **both** Spaces and is **scoped per Space**:
+
+- Calling `xcfx_impersonateAccount` on `node.core` expects a Core Space CIP-37 address for the active network and authorizes that address in Core Space only.
+- Calling `xcfx_impersonateAccount` on `node.espace` expects a `0x` address and authorizes that address in eSpace only.
+
+:::code-group
+
+```ts [eSpace]
+import { createNode } from "@xcfx/node";
+
+const node = await createNode();
+const [, recipient] = (await node.info()).accounts.espace;
+const whale = "0x000000000000000000000000000000000000dEaD";
+
+// 1. Authorize the address in eSpace
+await node.espace.request({
+  method: "xcfx_impersonateAccount",
+  params: [whale],
+});
+
+// 2. Fund it with gas if needed (10 CFX)
+await node.espace.request({
+  method: "xcfx_setBalance",
+  params: [whale, "0x8ac7230489e80000"],
+});
+
+// 3. Send a transaction from the impersonated address
+const txHash = await node.espace.request({
+  method: "eth_sendTransaction",
+  params: [{ from: whale, to: recipient, value: "0xde0b6b3a7640000" }],
+});
+
+// 4. Revoke impersonation when done
+await node.espace.request({
+  method: "xcfx_stopImpersonatingAccount",
+  params: [whale],
+});
+
+await node.close();
+```
+
+```ts [Core Space]
+import { createNode } from "@xcfx/node";
+
+const node = await createNode();
+const [, recipient] = (await node.info()).accounts.core;
+const target = "net201029:aapfv597epzyap9et0jaatmb7u4s3n04wurnf304pm";
+
+// 1. Authorize the address in Core Space
+await node.core.request({
+  method: "xcfx_impersonateAccount",
+  params: [target],
+});
+
+// 2. Fund it with gas if needed (10 CFX)
+await node.core.request({
+  method: "xcfx_setBalance",
+  params: [target, "0x8ac7230489e80000"],
+});
+
+// 3. Send a transaction from the impersonated address
+const txHash = await node.core.request({
+  method: "cfx_sendTransaction",
+  params: [{ from: target, to: recipient, value: "0xde0b6b3a7640000" }],
+});
+
+// 4. Revoke impersonation when done
+await node.core.request({
+  method: "xcfx_stopImpersonatingAccount",
+  params: [target],
+});
+
+await node.close();
+```
+
+:::
+
+### Impersonation RPC methods
+
+| Method | Aliases and behavior |
+| --- | --- |
+| `xcfx_impersonateAccount` | Aliases: `anvil_impersonateAccount`, `hardhat_impersonateAccount`. Params: `[address]`. Authorizes `address` in the called Space; returns `null`. |
+| `xcfx_stopImpersonatingAccount` | Aliases: `anvil_stopImpersonatingAccount`, `hardhat_stopImpersonatingAccount`. Params: `[address]`. Revokes authorization for `address` in the called Space; returns `null`. |
+| `xcfx_autoImpersonateAccount` | Aliases: `anvil_autoImpersonateAccount`, `hardhat_autoImpersonateAccount`. Params: `[boolean]`. Enables or disables automatic impersonation for all senders in both Spaces; returns `null`. |
+
+### Automatic impersonation
+
+If a test sends from many different addresses, enable automatic impersonation instead of authorizing each one individually:
+
+```ts
+await node.espace.request({
+  method: "xcfx_autoImpersonateAccount",
+  params: [true],
+});
+
+// Any explicit `from` address is now accepted in both Core Space and eSpace
+```
+
+Unlike `xcfx_impersonateAccount`, automatic impersonation does **not** add addresses to `cfx_accounts`, `eth_accounts`, or `node.info().accounts`, and does **not** supply a default sender when `from` is omitted.
+
+### Limits and lifecycle
+
+- **Sending only — no message or transaction signing**: Impersonation authorizes `cfx_sendTransaction`, `eth_sendTransaction`, and `eth_sendTransactionSync`. It does **not** allow `cfx_signTransaction`, `eth_signTransaction`, `cfx_sign`, `personal_sign`, or `eth_signTypedData_v4`, which always require a startup private key and return `RpcError` (`code: -32602`) otherwise.
+- **Account listing**: Explicitly impersonated addresses appear in `cfx_accounts`, `eth_accounts`, and `node.info().accounts` after startup signing accounts (sorted by address, without duplicating accounts that already have signing keys).
+- **Snapshots vs reset**: `xcfx_revert` preserves both explicit impersonations and automatic impersonation. `xcfx_reset` clears all impersonation state while keeping startup signing accounts.

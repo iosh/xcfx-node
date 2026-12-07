@@ -141,7 +141,7 @@ const node = await createNode({
 
 ### Accounts
 
-By default, `createNode()` registers 10 public development accounts and funds each account with `10,000 CFX` in each Space. You can configure accounts via BIP-39 mnemonic derivation or an explicit list of private keys.
+By default, `createNode()` registers 10 public development accounts and funds each account with `10,000 CFX` in each Space. `accounts` uses the exported `AccountConfig` type, which accepts either BIP-39 mnemonic derivation or an explicit list of private keys.
 
 :::code-group
 

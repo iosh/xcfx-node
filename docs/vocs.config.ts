@@ -31,6 +31,13 @@ export default defineConfig({
         ],
       },
       {
+        text: "Guides",
+        items: [
+          { text: "Accounts & Impersonation", link: "/docs/guides/accounts" },
+          { text: "Mining & Time", link: "/docs/guides/mining-and-time" },
+        ],
+      },
+      {
         text: "Reference",
         items: [
           { text: "Node & Configuration", link: "/docs/reference/node" },
