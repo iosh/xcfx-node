@@ -62,6 +62,7 @@ const GENESIS_CONTRACT_NAMES: [&str; 7] = [
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct GenesisHeaderInput {
+  pub(crate) timestamp: u64,
   pub(crate) author: Address,
   pub(crate) difficulty: U256,
   pub(crate) custom: Vec<Vec<u8>>,
@@ -255,6 +256,7 @@ fn execute_genesis_inner(
 
   let mut block = Block::new(
     BlockHeaderBuilder::new()
+      .with_timestamp(header.timestamp)
       .with_deferred_state_root(state_root.aux_info.state_root_hash)
       .with_deferred_receipts_root(receipts_root)
       .with_deferred_logs_bloom_hash(logs_bloom_hash)
@@ -598,6 +600,7 @@ mod tests {
     );
 
     let header = GenesisHeaderInput {
+      timestamp: 0,
       author: GENESIS_ACCOUNT_ADDRESS,
       difficulty: U256::zero(),
       custom,
