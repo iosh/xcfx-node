@@ -56,7 +56,7 @@
     "test": "pnpm run build:ts && vitest run",
     "format": "biome format --write .",
     "lint": "biome check --write .",
-    "changeset:version": "changeset version && pnpm install --lockfile-only && pnpm format",
+    "changeset:version": "changeset version && node scripts/sync-version.mjs && pnpm install --lockfile-only && pnpm format",
     "changeset:prepublish": "pnpm build:ts",
     "changeset:publish": "pnpm changeset:prepublish && changeset publish"
   },
