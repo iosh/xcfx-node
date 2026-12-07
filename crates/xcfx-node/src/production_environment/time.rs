@@ -35,6 +35,12 @@ fn unix_time_seconds() -> i128 {
   }
 }
 
+pub(crate) fn current_unix_timestamp() -> u64 {
+  SystemTime::now()
+    .duration_since(UNIX_EPOCH)
+    .map_or(0, |elapsed| elapsed.as_secs())
+}
+
 pub(super) fn offset_at_timestamp(timestamp: u64) -> i128 {
   i128::from(timestamp) - unix_time_seconds()
 }

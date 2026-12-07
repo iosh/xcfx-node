@@ -46,7 +46,9 @@ use crate::{
   },
   genesis::{GenesisError, GenesisHeaderInput},
   pos::GenesisPosDefinition,
-  production_environment::{ProductionDefaults, ProductionTimeError, block_gas_limit_bounds},
+  production_environment::{
+    ProductionDefaults, ProductionTimeError, block_gas_limit_bounds, current_unix_timestamp,
+  },
   rpc_client::ConfluxRpcClient,
   runtime::{ChainChange, NodeRuntime, RuntimeConfig},
   signing::AccountConfigError,
@@ -266,6 +268,7 @@ impl Node {
     let instance_id = H256::random();
     let params = config.chain_spec.machine().params();
     let header = GenesisHeaderInput {
+      timestamp: current_unix_timestamp(),
       author: GENESIS_ACCOUNT_ADDRESS,
       difficulty: U256::zero(),
       custom: params

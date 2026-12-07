@@ -91,7 +91,7 @@ impl TryFrom<serde_json::Map<String, Value>> for ResetOptions {
 pub(in crate::rpc) enum EvmMineInput {
   Options {
     timestamp: Option<NumericU64>,
-    blocks: Option<u64>,
+    blocks: Option<NumericU64>,
   },
   Timestamp(NumericU64),
 }

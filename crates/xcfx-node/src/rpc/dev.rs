@@ -218,9 +218,10 @@ impl<A: Into<AccountAddress>, T: Into<TransactionInput>> DevRequest<A, T> {
         let (blocks, timestamp) = match input {
           None => (1, None),
           Some(EvmMineInput::Timestamp(timestamp)) => (1, Some(timestamp.0)),
-          Some(EvmMineInput::Options { timestamp, blocks }) => {
-            (blocks.unwrap_or(1), timestamp.map(|value| value.0))
-          }
+          Some(EvmMineInput::Options { timestamp, blocks }) => (
+            blocks.map_or(1, |value| value.0),
+            timestamp.map(|value| value.0),
+          ),
         };
         let timing = timestamp.map_or(MineTiming::Default, MineTiming::Timestamp);
         Operation::on_node(
