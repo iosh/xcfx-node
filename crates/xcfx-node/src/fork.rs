@@ -61,7 +61,7 @@ pub(crate) struct ForkBase {
   pub(crate) latest_checkpoint: BlockHeight,
   pub(crate) network: NetworkIdentity,
   /// Source network's Core epochs per consensus era, used to align checkpoints.
-  /// Resolved from the mainnet preset or explicit input; RPC does not expose it.
+  /// Defaults to Conflux's standard era length (`20000`) unless overridden.
   /// Loading verifies that the remote checkpoint is aligned with this length.
   pub(crate) era_epoch_count: NonZeroU64,
   pub(crate) epoch_height: BlockHeight,
@@ -148,11 +148,8 @@ pub(crate) enum ForkLoadError {
   #[error("unsupported fork base: {0}")]
   Unsupported(&'static str),
 
-  #[error("fork.era_epoch_count is required for source network {network_id}, which has no preset")]
-  MissingEraEpochCount { network_id: u64 },
-
   #[error(
-    "remote checkpoint {checkpoint} is not aligned with fork.era_epoch_count {era_epoch_count}"
+    "remote checkpoint {checkpoint} is not aligned with era_epoch_count {era_epoch_count}; set fork.eraEpochCount to match the source network"
   )]
   CheckpointEraMismatch {
     checkpoint: BlockHeight,
@@ -188,13 +185,9 @@ pub(crate) async fn load_fork_base(
       .map_err(|_| ForkLoadError::OutOfRange("ethereumSpaceChainId"))?,
     network_id: status.network_id.as_u64(),
   };
-  let era_epoch_count = match (era_epoch_count, chain_ids.network_id) {
-    (Some(count), _) => count,
-    (None, 1029) => {
-      NonZeroU64::new(ERA_DEFAULT_EPOCH_COUNT).expect("the mainnet era preset must be nonzero")
-    }
-    (None, network_id) => return Err(ForkLoadError::MissingEraEpochCount { network_id }),
-  };
+  let era_epoch_count = era_epoch_count.unwrap_or_else(|| {
+    NonZeroU64::new(ERA_DEFAULT_EPOCH_COUNT).expect("the default era length must be nonzero")
+  });
   let latest_checkpoint = status.latest_checkpoint.as_u64();
   if !latest_checkpoint.is_multiple_of(era_epoch_count.get()) {
     return Err(ForkLoadError::CheckpointEraMismatch {

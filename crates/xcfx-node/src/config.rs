@@ -70,9 +70,9 @@ pub struct ForkOptions {
   /// Retention limits for successfully fetched remote data.
   pub cache: ForkCacheConfig,
   /// Source network's Core epochs per consensus era, used to align checkpoints.
-  /// `None` uses the mainnet preset for source network ID 1029.
-  /// Other source networks require an explicit value. The remote checkpoint
-  /// must be aligned with the resolved length.
+  /// `None` defaults to Conflux's standard era length (`20000`).
+  /// Set explicitly when forking a network with a custom era length.
+  /// The remote checkpoint must be aligned with the resolved length.
   pub era_epoch_count: Option<NonZeroU64>,
 }
 
