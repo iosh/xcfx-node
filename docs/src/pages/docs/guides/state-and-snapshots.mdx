@@ -1,0 +1,275 @@
+---
+title: State & Snapshots
+description: Take and revert chain snapshots, override balances, nonces, contract code, and storage, change the block coinbase, clear the transaction pool, and control state history retention.
+---
+
+# State & Snapshots [Take snapshots, override account state, manage the transaction pool, and tune state history retention.]
+
+`@xcfx/node` provides development RPCs for fast test isolation and direct state manipulation. Snapshots, resets, coinbase changes, and pool cleanup operate across the shared chain, while account overrides target the Space of the endpoint you call.
+
+## Snapshots and reverting
+
+Use `xcfx_snapshot` and `xcfx_revert` to capture a checkpoint and roll back chain state between test cases without restarting the node.
+
+```ts
+import { createNode } from "@xcfx/node";
+
+const node = await createNode();
+const [sender, recipient] = (await node.info()).accounts.espace;
+
+// Capture a snapshot before mutating state
+const snapshotId = await node.espace.request({ method: "xcfx_snapshot" });
+console.log(snapshotId); // "0x1"
+
+await node.espace.request({
+  method: "eth_sendTransaction",
+  params: [{ from: sender, to: recipient, value: "0xde0b6b3a7640000" }],
+});
+
+// Revert to the saved snapshot
+const reverted = await node.espace.request({
+  method: "xcfx_revert",
+  params: [snapshotId],
+});
+console.log(reverted); // true
+
+// Re-take a snapshot before the next test case (reverting consumes the snapshot)
+const nextSnapshotId = await node.espace.request({ method: "xcfx_snapshot" });
+console.log(nextSnapshotId); // "0x2"
+
+await node.close();
+```
+
+| Method | Aliases and behavior |
+| --- | --- |
+| `xcfx_snapshot` | Aliases: `anvil_snapshot`, `evm_snapshot`. Captures a checkpoint and returns a monotonically increasing hex ID starting at `"0x1"`. |
+| `xcfx_revert` | Aliases: `anvil_revert`, `evm_revert`. Params: `[snapshotId]`. Returns `true` if reverted, or `false` if the ID is unknown or already invalidated. |
+
+Key snapshot rules:
+
+- **One-time revert**: Reverting to a snapshot consumes that snapshot **and** every snapshot created after it. Re-create a snapshot immediately after reverting if you reuse the same baseline across multiple tests.
+- **Monotonic IDs**: Snapshot IDs never reset or get reused on the same node instance, even after `xcfx_revert` or `xcfx_reset`.
+- **Cross-Space scope**: Calling `xcfx_snapshot` or `xcfx_revert` on either `node.core` or `node.espace` captures and restores both Spaces together.
+
+### Snapshots vs `xcfx_reset`
+
+Both `xcfx_revert` and `xcfx_reset` roll back chain history, but they differ in scope:
+
+| State or setting | `xcfx_revert` | `xcfx_reset` |
+| --- | --- | --- |
+| Blocks, state, and confirmation/finality positions | Restored to snapshot | Reset to genesis or fork baseline |
+| Transaction pool and unmined state overrides | Restored to snapshot | Cleared |
+| Block timestamp controls and coinbase | Restored to snapshot | Reset to startup defaults |
+| Saved snapshots | Consumes target and newer IDs | Clears all snapshots |
+| Impersonated accounts and auto-impersonation | Preserved | Cleared |
+| Active mining mode and signing keys | Preserved | Preserved |
+| `instanceId` | Preserved | Rotated to a new ID |
+
+## Overriding account state
+
+You can directly change balances, nonces, contract bytecode, and storage slots without sending transactions. Numeric parameters accept JSON integers, decimal strings, or `0x` hex strings unless noted otherwise.
+
+### Balances and nonces
+
+`xcfx_setBalance`, `xcfx_addBalance`, and `xcfx_setNonce` work on both `node.core` and `node.espace`. Pass a CIP-37 address on `node.core` or a `0x` address on `node.espace`.
+
+:::code-group
+
+```ts [eSpace]
+import { createNode } from "@xcfx/node";
+
+const node = await createNode();
+const address = "0x1111111111111111111111111111111111111111";
+
+// Set exact balance to 5 CFX (in Drip)
+await node.espace.request({
+  method: "xcfx_setBalance",
+  params: [address, "5000000000000000000"],
+});
+
+// Add 1 CFX (in Drip)
+await node.espace.request({
+  method: "xcfx_addBalance",
+  params: [address, "0xde0b6b3a7640000"],
+});
+
+// Advance account nonce to 10
+await node.espace.request({
+  method: "xcfx_setNonce",
+  params: [address, 10],
+});
+
+await node.close();
+```
+
+```ts [Core Space]
+import { createNode } from "@xcfx/node";
+
+const node = await createNode();
+const [account] = (await node.info()).accounts.core;
+
+// Set exact balance to 25 CFX (in Drip)
+await node.core.request({
+  method: "xcfx_setBalance",
+  params: [account, "25000000000000000000"],
+});
+
+// Advance account nonce to 5
+await node.core.request({
+  method: "xcfx_setNonce",
+  params: [account, "0x5"],
+});
+
+await node.close();
+```
+
+:::
+
+| Method | Aliases and parameters |
+| --- | --- |
+| `xcfx_setBalance` | Aliases: `anvil_setBalance`, `hardhat_setBalance`. Params: `[address, balanceInDrip]`. Returns `null`. |
+| `xcfx_addBalance` | Aliases: `anvil_addBalance`, `hardhat_addBalance`. Params: `[address, amountInDrip]`. Returns `null`. |
+| `xcfx_setNonce` | Aliases: `anvil_setNonce`, `hardhat_setNonce`, `evm_setAccountNonce`. Params: `[address, nonce]`. Returns `null`. |
+
+Keep these constraints in mind:
+
+- **Nonce floor and range**: `xcfx_setNonce` accepts values up to `2^64 - 1` and cannot set a nonce lower than the account's already-committed nonce. Raising an account's nonce immediately drops any stale lower-nonce transactions for that account from the pool.
+- **Core Space address validation**: On `node.core`, addresses must match the node's `networkId` and use a valid Core Space address type.
+
+### Contract code and storage (eSpace only)
+
+`xcfx_setCode` and `xcfx_setStorageAt` are registered **only on the eSpace endpoint** (`node.espace`).
+
+```ts
+import { createNode } from "@xcfx/node";
+
+const node = await createNode();
+const contract = "0x2222222222222222222222222222222222222222";
+
+// Deploy runtime bytecode directly at an address
+await node.espace.request({
+  method: "xcfx_setCode",
+  params: [contract, "0x602a60005260206000f3"],
+});
+
+// Write a 32-byte value to storage slot 0
+const ok = await node.espace.request({
+  method: "xcfx_setStorageAt",
+  params: [
+    contract,
+    "0x0",
+    "0x000000000000000000000000000000000000000000000000000000000000002a",
+  ],
+});
+console.log(ok); // true
+
+await node.close();
+```
+
+| Method | Aliases, parameters, and return value |
+| --- | --- |
+| `xcfx_setCode` | Aliases: `anvil_setCode`, `hardhat_setCode`. Params: `[address, hexBytes]`. Replaces runtime bytecode while preserving balance, nonce, and storage. Returns `null`. |
+| `xcfx_setStorageAt` | Aliases: `anvil_setStorageAt`, `hardhat_setStorageAt`. Params: `[address, slot, value32Bytes]`. `value32Bytes` must be a 32-byte `0x`-prefixed hex string (64 hex digits); writing all zeros clears or hides any value inherited from a fork. Returns `true`. |
+
+### How overrides interact with mining
+
+State overrides are buffered until the next mined block commits them:
+
+- In **`auto` mining** mode (the default), calling any override RPC automatically mines enough blocks for the updated state to be immediately queryable at Core Space `latest_state` and eSpace `latest`.
+- In **`manual`** or **`interval`** mode, overrides take effect immediately for transaction pool validation (nonce and balance checks), and appear at `latest_state` / `latest` after mining commits them and completes Conflux's 5-epoch deferred execution window.
+- The number of buffered overrides waiting for the next block is capped by `maxStateControls` (default `4096`). See [`NodeConfig.maxStateControls`](/docs/reference/node#maxstatecontrols).
+
+## Setting the block coinbase
+
+Call `xcfx_setCoinbase` (aliases: `anvil_setCoinbase`, `hardhat_setCoinbase`) on either endpoint to change the block author address for subsequent mined blocks:
+
+```ts
+import { createNode } from "@xcfx/node";
+
+const node = await createNode();
+const miner = "0x3333333333333333333333333333333333333333";
+
+await node.espace.request({
+  method: "xcfx_setCoinbase",
+  params: [miner],
+});
+
+// Mine 5 blocks so the first block with the new coinbase reaches eSpace "latest"
+await node.espace.request({ method: "xcfx_mine", params: [5] });
+
+const latest = await node.espace.request({
+  method: "eth_getBlockByNumber",
+  params: ["latest", false],
+});
+console.log(latest.miner); // "0x3333333333333333333333333333333333333333"
+
+await node.close();
+```
+
+- Calling `xcfx_setCoinbase` on `node.core` (with a CIP-37 address) or `node.espace` (with a `0x` address) sets the same underlying block author for both Spaces. It affects block headers (`miner` / `author`), block reward payouts, and the `COINBASE` opcode during execution.
+- Following Conflux eSpace conventions, `eth_coinbase` always returns the zero address (`0x0000000000000000000000000000000000000000`). Inspect a mined block header or call `xcfx_metadata` (`environment.coreAuthor`) to verify the active author.
+
+## Managing the transaction pool
+
+When running in `manual` or `interval` mining mode, you can remove queued or pending transactions from the pool before they are mined:
+
+```ts
+import { createNode } from "@xcfx/node";
+
+const node = await createNode({ mining: { mode: "manual" } });
+const [sender, recipient] = (await node.info()).accounts.espace;
+
+const hash = await node.espace.request({
+  method: "eth_sendTransaction",
+  params: [{ from: sender, to: recipient, value: "0x1" }],
+});
+
+// Drop a specific transaction by hash
+const dropped = await node.espace.request({
+  method: "xcfx_dropTransaction",
+  params: [hash],
+});
+console.log(dropped); // hash (or null if not in the pool)
+
+// Drop all pooled transactions for one account in the current Space
+await node.espace.request({
+  method: "xcfx_removePoolTransactions",
+  params: [sender],
+});
+
+// Clear the entire pool across both Core Space and eSpace
+await node.espace.request({ method: "xcfx_dropAllTransactions" });
+
+await node.close();
+```
+
+| Method | Aliases and behavior |
+| --- | --- |
+| `xcfx_dropTransaction` | Aliases: `anvil_dropTransaction`, `hardhat_dropTransaction`. Params: `[txHash]`. Removes the transaction and any consecutive higher-nonce transactions from the same sender. Returns `txHash` if found, or `null`. |
+| `xcfx_removePoolTransactions` | Alias: `anvil_removePoolTransactions`. Params: `[address]`. Removes every pooled transaction sent by `address` in the Space of the endpoint called. Returns `null`. |
+| `xcfx_dropAllTransactions` | Aliases: `anvil_dropAllTransactions`, `hardhat_dropAllTransactions`. Clears all pooled transactions across both Core Space and eSpace. Returns `null`. |
+
+## Controlling historical state retention
+
+By default, `@xcfx/node` keeps executable state in memory for at least the **4,096** most recent local epochs (`stateHistoryLimit: 4096`) and prunes older local epoch states to bound memory usage in long-running processes.
+
+```ts
+import { createNode } from "@xcfx/node";
+
+// Keep every local epoch's state since startup (no pruning)
+const archiveNode = await createNode({
+  stateHistoryLimit: 0,
+});
+
+// Keep a tighter window for memory-sensitive runs
+const compactNode = await createNode({
+  stateHistoryLimit: 128,
+});
+
+await archiveNode.close();
+await compactNode.close();
+```
+
+- Pass `0` (or `--state-history-limit 0` on the CLI) to disable pruning and keep every local epoch's state since startup.
+- Even when pruning is enabled, `@xcfx/node` always preserves state for the initial genesis or fork epoch, every active snapshot created with `xcfx_snapshot`, the pinned positions (`latest_confirmed`, `latest_finalized`, `latest_checkpoint`), and the rollback window.
+- Querying historical state at a pruned local epoch returns an error. For full option details, see [`NodeConfig.stateHistoryLimit`](/docs/reference/node#statehistorylimit).

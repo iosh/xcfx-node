@@ -255,16 +255,16 @@ Fixed Core Space epoch height to fork from. Even as the remote network continues
 #### `fork.eraEpochCount`
 
 - **Type:** `number`
-- **Default:** `20000` when the remote `networkId` is `1029` (Conflux Mainnet)
+- **Default:** `20000`
 
-Number of Core Space epochs per consensus era (`> 0`), used to align checkpoints. **Required** when forking networks whose `networkId` is not `1029` (such as Conflux Testnet with `networkId: 1`). The remote `latest_checkpoint` must be a multiple of `eraEpochCount`.
+Number of Core Space epochs per consensus era (`> 0`), used to align checkpoints. Only set this when forking a custom network that uses a non-default era length. The remote `latest_checkpoint` must be a multiple of `eraEpochCount`.
 
 ```ts
 const node = await createNode({
   fork: {
-    coreUrl: "https://test.confluxrpc.com",
-    espaceUrl: "https://evmtestnet.confluxrpc.com",
-    eraEpochCount: 20_000, // [!code focus]
+    coreUrl: "http://127.0.0.1:12537",
+    espaceUrl: "http://127.0.0.1:8545",
+    eraEpochCount: 1000, // [!code focus]
   },
 });
 ```
@@ -283,7 +283,7 @@ HTTP timeout and retry policy shared by both fork endpoints:
 
 - **Type:** `{ maxEntries?: number; maxDataBytes?: number }`
 
-In-memory FIFO cache limits for fetched remote state and execution commitments:
+In-memory LRU cache limits for fetched remote state and execution commitments:
 
 - `maxEntries` (default `8192`): Maximum number of cached items. Pass `0` to disable caching.
 - `maxDataBytes` (default `33_554_432`, `32 MiB`): Maximum cached payload bytes. Pass `0` to disable caching.
