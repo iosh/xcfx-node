@@ -1,0 +1,215 @@
+---
+title: Forking
+description: Fork Conflux Mainnet, Testnet, or custom networks across both Core Space and eSpace, tune remote RPC retries and caching, and reset to the fork baseline.
+---
+
+# Forking [Run a local node against a pinned epoch on a remote Conflux network across both Spaces.]
+
+`@xcfx/node` lets you fork a remote Conflux network at a fixed epoch and run transactions locally against its Core Space and eSpace state.
+
+## Requirements
+
+To start in fork mode, supply both HTTP(S) JSON-RPC endpoints for the **same** Conflux network:
+
+- **`coreUrl`** (`--fork-core`): Remote Core Space endpoint.
+- **`espaceUrl`** (`--fork-espace`): Remote eSpace endpoint.
+
+At startup, the node checks that both endpoints agree on the same pivot block at the chosen epoch and that the remote network has CIP-1559 fees and PoS enabled.
+
+## Forking Conflux Mainnet or Testnet
+
+Start a fork with `fork.coreUrl` and `fork.espaceUrl`. Omit `epoch` to pin the remote `latest_state` once at startup, or pass a fixed Core Space epoch number for reproducible runs.
+
+:::code-group
+
+```ts [Node.js]
+import { createNode } from "@xcfx/node";
+
+const node = await createNode({
+  fork: {
+    coreUrl: "https://main.confluxrpc.com",
+    espaceUrl: "https://evm.confluxrpc.com",
+    // Optional: omit to resolve latest_state once at startup
+    epoch: 112_000_000,
+  },
+});
+
+const info = await node.info();
+console.log(info.chainIds); // { core: 1029, espace: 1030 }
+console.log(info.fork);
+// {
+//   networkId: 1029n,
+//   chainIds: { core: 1029, espace: 1030 },
+//   genesisHash: "0x...",
+//   epochNumber: 112000000n,
+//   pivotHash: "0x...",
+//   coreBlockNumber: ...n,
+// }
+
+await node.close();
+```
+
+```bash [CLI]
+# Fork Mainnet at its current latest_state
+$ xcfx-node --fork-core https://main.confluxrpc.com --fork-espace https://evm.confluxrpc.com
+
+# Fork Mainnet at a pinned epoch
+$ xcfx-node --fork-core https://main.confluxrpc.com --fork-espace https://evm.confluxrpc.com --fork-epoch 112000000
+
+# Fork Testnet at its current latest_state
+$ xcfx-node --fork-core https://test.confluxrpc.com --fork-espace https://evmtestnet.confluxrpc.com
+```
+
+:::
+
+Once startup completes, the fork baseline stays fixed at `info.fork.epochNumber` even as the remote network produces new blocks. All local blocks build on top of that pivot, and all local writes stay in memory.
+
+:::tip[Pinning an epoch for tests]
+Pin an explicit `epoch` in automated tests so contract state stays deterministic across runs.
+:::
+
+## Custom networks (`eraEpochCount`)
+
+Conflux creates checkpoints at a fixed epoch interval called a consensus era (`eraEpochCount`), which defaults to `20000`. Because remote RPC endpoints do not report this value, `@xcfx/node` uses `20000` by default and checks at startup that the remote `latest_checkpoint` is a multiple of it.
+
+If you fork a private or custom network configured with a different era length, pass `fork.eraEpochCount` explicitly (or set it in a `--config` JSON file on the CLI):
+
+:::code-group
+
+```ts [Node.js]
+import { createNode } from "@xcfx/node";
+
+const node = await createNode({
+  fork: {
+    coreUrl: "http://127.0.0.1:12537",
+    espaceUrl: "http://127.0.0.1:8545",
+    eraEpochCount: 1000, // [!code focus]
+  },
+});
+
+await node.close();
+```
+
+```json [xcfx.config.json (CLI)]
+{
+  "node": {
+    "fork": {
+      "coreUrl": "http://127.0.0.1:12537",
+      "espaceUrl": "http://127.0.0.1:8545",
+      "eraEpochCount": 1000
+    }
+  }
+}
+```
+
+:::
+
+Start the CLI with that configuration file:
+
+```bash
+$ xcfx-node --config xcfx.config.json
+```
+
+## Startup accounts and chain IDs
+
+### Pre-funded accounts in fork mode
+
+By default, startup still creates the 10 development accounts and **sets** their balance to `accounts.balance` (default `10,000 CFX`) in each Space at the fork baseline:
+
+- If a configured account already holds a remote balance, startup adjusts it to the exact `accounts.balance` target rather than adding on top of it.
+- To leave all remote balances untouched and start with no managed accounts, pass `accounts: { count: 0 }` (or `--accounts 0` on the CLI). You can then use [impersonation](/docs/guides/accounts#impersonating-accounts) or [`xcfx_setBalance`](/docs/guides/state-and-snapshots#balances-and-nonces) on specific addresses.
+
+### Chain ID and network ID overrides
+
+In fork mode, `chainId`, `espaceChainId`, and `networkId` default to the remote network's values (for example `1029` / `1030` / `1029` on Mainnet).
+
+You can override any of them locally if your tooling expects custom IDs:
+
+```ts
+import { createNode } from "@xcfx/node";
+
+const node = await createNode({
+  fork: {
+    coreUrl: "https://main.confluxrpc.com",
+    espaceUrl: "https://evm.confluxrpc.com",
+  },
+  chainId: 201029,
+  espaceChainId: 31337,
+  networkId: 201029,
+});
+
+const info = await node.info();
+console.log(info.chainIds); // { core: 201029, espace: 31337 }
+console.log(info.fork?.chainIds); // { core: 1029, espace: 1030 }
+
+await node.close();
+```
+
+`info.fork` always retains the original remote network identity before local overrides.
+
+## Tuning remote RPC retries and caching
+
+When local execution reads an untouched account, storage slot, or historical block, `@xcfx/node` fetches it on demand from the remote endpoints. Duplicate concurrent reads share a single remote request.
+
+You can tune both the HTTP transport and the in-memory LRU cache:
+
+```ts
+import { createNode } from "@xcfx/node";
+
+const node = await createNode({
+  fork: {
+    coreUrl: "https://main.confluxrpc.com",
+    espaceUrl: "https://evm.confluxrpc.com",
+    http: {
+      requestTimeoutMs: 30_000, // default: 45_000 ms
+      maxRetries: 3, // default: 5 (0 disables retries)
+      retryBackoffMs: 500, // default: 1_000 ms
+    },
+    cache: {
+      maxEntries: 16_384, // default: 8_192 (0 disables cache)
+      maxDataBytes: 64 * 1024 * 1024, // default: 32 MiB (0 disables cache)
+    },
+  },
+});
+
+await node.close();
+```
+
+- **CLI unit difference**: On the CLI, `--fork-timeout` takes **seconds**, whereas `--fork-retry-backoff` and `NodeConfig.fork.http` take **milliseconds**.
+- **Disabling caching**: Setting either `cache.maxEntries` or `cache.maxDataBytes` to `0` disables caching while keeping remote reads enabled.
+
+For every fork option and default, see [`NodeConfig.fork`](/docs/reference/node#forking) and [CLI forking flags](/docs/reference/cli#forking).
+
+## Resetting to the fork baseline
+
+Call `xcfx_reset` (aliases: `anvil_reset`, `hardhat_reset`) on either `node.core` or `node.espace` to discard all local blocks, transactions, state changes, snapshots, and active impersonations, returning to the initial fork baseline.
+
+```ts
+import { createNode } from "@xcfx/node";
+
+const node = await createNode({
+  fork: {
+    coreUrl: "https://main.confluxrpc.com",
+    espaceUrl: "https://evm.confluxrpc.com",
+    epoch: 112_000_000,
+  },
+});
+
+await node.core.request({ method: "xcfx_mine", params: [5] });
+
+// Return to epoch 112_000_000 with initial startup balances
+await node.core.request({ method: "xcfx_reset" });
+
+await node.close();
+```
+
+Keep these reset rules in mind:
+
+- **Fixed startup baseline**: `xcfx_reset` does not accept non-empty configuration options (pass no params, `[]`, or `[{}]`). You cannot switch the fork URL or fork epoch on a running node — start a new node instead.
+- **What stays intact**: The active mining mode, configured signing keys, and the in-memory remote read cache are preserved.
+- **Session identity**: `xcfx_reset` generates a new `instanceId`, clears all saved snapshots without reusing earlier snapshot IDs, and clears all impersonation overrides.
+
+## Limitations
+
+- **No contract simulation before the fork epoch**: Calls that execute bytecode (`cfx_call`, `eth_call`, `cfx_estimateGasAndCollateral`, `eth_estimateGas`, and `eth_createAccessList`) require local execution state, so they only work from `info.fork.epochNumber` onward. At earlier epochs, you can still query blocks, transactions, receipts, logs, and account state (balances, nonces, code, and storage) from the remote RPC.
+- **Archive RPC required for historical epochs**: Forking an older `epoch` or querying state before the fork epoch requires remote Core Space and eSpace endpoints that still retain historical state for those epochs.

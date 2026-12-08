@@ -251,7 +251,7 @@ try {
 | `error.code` | Source | When it happens |
 | --- | --- | --- |
 | `"INVALID_CONFIG"` | `createNode()`, `node.listen()` | Option value failed validation (such as negative, fractional, non-finite, or out-of-range numbers, mixing `privateKeys` with `mnemonic`, port outside `0..65535`, `fork.eraEpochCount: 0`, malformed URL, or invalid CORS header). |
-| `"START_FAILED"` | `createNode()` | Runtime failed to start (such as `intervalMs: 0`, non-HTTP(S) fork URL, unreachable fork endpoint, or missing `eraEpochCount` on a non-Mainnet fork). |
+| `"START_FAILED"` | `createNode()` | Runtime failed to start (such as `intervalMs: 0`, non-HTTP(S) fork URL, unreachable fork endpoint, or mismatched `fork.eraEpochCount`). |
 | `"LISTEN_FAILED"` | `node.listen()` | Server could not bind (such as port already in use or node already closed). |
 | `"LISTENER_FAILED"` | `listener.closed` | Active HTTP/WS listener stopped due to an unexpected runtime failure. |
 | `"CLOSE_FAILED"` | `node.close()`, `listener.close()` | Shutdown encountered a retained runtime or cleanup failure. |

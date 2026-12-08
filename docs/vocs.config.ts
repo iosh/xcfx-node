@@ -35,6 +35,11 @@ export default defineConfig({
         items: [
           { text: "Accounts & Impersonation", link: "/docs/guides/accounts" },
           { text: "Mining & Time", link: "/docs/guides/mining-and-time" },
+          { text: "Forking", link: "/docs/guides/forking" },
+          {
+            text: "State & Snapshots",
+            link: "/docs/guides/state-and-snapshots",
+          },
         ],
       },
       {

@@ -122,15 +122,17 @@ CLI flags accept **CFX** and **seconds**, whereas [`NodeConfig`](/docs/reference
 
 Pass `--config <path>` to load `{ "node": NodeConfig, "listen": ListenOptions }`. Both top-level keys are optional.
 
-`--config` is also how you pass advanced [`NodeConfig`](/docs/reference/node#nodeconfig) fields that do not have dedicated CLI flags—such as `fork.eraEpochCount` (required when forking Conflux Testnet), `accounts.privateKeys`, `fork.cache`, `maxTransactions`, `maxStateControls`, `filterIdleTimeoutMs`, or `logLabel`:
+`--config` is also how you pass advanced [`NodeConfig`](/docs/reference/node#nodeconfig) fields that do not have dedicated CLI flags—such as `fork.eraEpochCount` (for custom networks with a non-default era length), `accounts.privateKeys`, `fork.cache`, `maxTransactions`, `maxStateControls`, `filterIdleTimeoutMs`, or `logLabel`:
 
 ```json [xcfx.config.json]
 {
   "node": {
     "fork": {
-      "coreUrl": "https://test.confluxrpc.com",
-      "espaceUrl": "https://evmtestnet.confluxrpc.com",
-      "eraEpochCount": 20000
+      "coreUrl": "https://main.confluxrpc.com",
+      "espaceUrl": "https://evm.confluxrpc.com",
+      "cache": {
+        "maxEntries": 16384
+      }
     },
     "accounts": {
       "balance": "500000000000000000000"
