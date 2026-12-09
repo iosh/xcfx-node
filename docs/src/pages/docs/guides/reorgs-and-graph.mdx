@@ -1,0 +1,288 @@
+---
+title: Reorgs & Graph Controls
+description: Simulate chain rollbacks, transaction-level reorgs, confirmation and finality boundaries, and custom Conflux Tree-Graph topologies.
+---
+
+import { EpochTimeline } from "../../../components/EpochTimeline";
+
+# Reorgs & Graph Controls [Test rollbacks, reorgs, finality boundaries, and custom Conflux Tree-Graph topologies locally.]
+
+`@xcfx/node` provides development RPCs for testing chain instability and Conflux's Tree-Graph structure. You can roll back epochs, replace recent blocks with alternative transactions, or construct custom side branches and referee links directly.
+
+Because Core Space and eSpace share one underlying chain, chain control RPCs affect both Spaces together.
+
+## Confirmation, finality, and the reorg boundary
+
+Unlike Ethereum, where the latest mined block is immediately the latest executed state, Conflux uses **deferred execution**: standard state queries lag **4 epochs** behind the latest mined epoch (`latest_state = max(initial, latest_mined - 4)`).
+
+On top of `latest_state`, `@xcfx/node` deterministically derives three stability positions so you can test confirmation and finality transitions locally without PoS voting:
+
+<EpochTimeline />
+
+| Core Space tag | eSpace tag | Derivation rule | During rollbacks / reorgs |
+| --- | --- | --- | --- |
+| `latest_mined` | — | Current pivot chain tip | Moves to the new chain tip. |
+| `latest_state` | `latest` | `max(initial, latest_mined - 4)` | Moves with `latest_mined`, never below the reorg boundary. |
+| `latest_confirmed` | `safe` | `max(baseline, latest_finalized, latest_state - confirmedDepth)` (default `32`) | Can retreat with `latest_state`, never below `latest_finalized` or the startup baseline. |
+| `latest_finalized` | `finalized` | `max(previous, baseline, latest_state - finalizedDepth)` (default `64`) | Monotonic — never retreats during rollbacks or reorgs. |
+| `latest_checkpoint` | — | Largest era boundary `<= latest_finalized` (`20,000` locally, or `fork.eraEpochCount`) | Monotonic — never retreats during rollbacks or reorgs. |
+
+At startup, `confirmedDepth` must be `<= finalizedDepth` (otherwise `createNode` rejects with `START_FAILED`). Throughout execution, `@xcfx/node` preserves the ordering `latest_finalized <= latest_confirmed <= latest_state <= latest_mined`.
+
+### How the reorg boundary works
+
+The **reorg boundary** is `max(latest_finalized, latest_checkpoint)`. Two checks enforce it and fail with RPC error `-32602` when violated:
+
+1. **Fork point check**: The common ancestor of any `xcfx_rollback`, `xcfx_reorg`, `xcfx_setPivot`, or `xcfx_createBlock` (off an older parent) must be `>= reorg boundary`.
+2. **Resulting `latest_state` check**: Publishing a new active chain (`xcfx_rollback`, `xcfx_reorg`, `xcfx_setPivot`) must leave `latest_state >= reorg boundary`.
+
+Because of the 4-epoch deferred execution gap, `xcfx_rollback` and `xcfx_reorg` have different maximum depths for the same finalized epoch:
+
+- `xcfx_rollback(depth)` shortens the chain tip and lowers `latest_state`, so it can rewind at most `latest_state - boundary` epochs (in the timeline above: `11 - 7 = 4`, bringing `latest_mined` to `11` and `latest_state` to `7`).
+- `xcfx_reorg(depth, txs)` replaces `depth` epochs with `depth` new blocks, keeping `latest_mined` and `latest_state` at their original heights, so it can replace up to `latest_mined - boundary` epochs (in the timeline above: `15 - 7 = 8`).
+
+```ts
+import { createNode } from "@xcfx/node";
+
+// Use smaller depths when testing confirmation and finality transitions
+const node = await createNode({
+  mining: { mode: "manual" },
+  confirmedDepth: 2,
+  finalizedDepth: 4,
+});
+
+// Mine 15 epochs: latest_mined = 15, latest_state = 11, confirmed = 9, finalized = 7
+await node.core.request({ method: "xcfx_mine", params: [15] });
+
+// Roll back 4 epochs: latest_mined = 11, latest_state = 7, confirmed = 7, finalized = 7
+await node.core.request({ method: "xcfx_rollback", params: [4] });
+
+// Rolling back further would push latest_state below finalized epoch 7 (-32602)
+try {
+  await node.core.request({ method: "xcfx_rollback", params: [1] });
+} catch (error) {
+  console.error(error.code, error.message);
+  // -32602 the resulting latest_state epoch 6 would fall below the reorg boundary at epoch 7
+}
+
+await node.close();
+```
+
+- Only `xcfx_revert` (restoring an earlier snapshot) and `xcfx_reset` can move `latest_finalized` or `latest_checkpoint` backward.
+- To configure depths at startup, see [`confirmedDepth` and `finalizedDepth`](/docs/reference/node#confirmeddepth-and-finalizeddepth).
+
+## Rolling back blocks
+
+Use `xcfx_rollback` (alias `anvil_rollback`) to rewind the active pivot chain by a given number of epochs.
+
+```ts
+import { createNode } from "@xcfx/node";
+
+const node = await createNode({ mining: { mode: "manual" } });
+
+await node.core.request({ method: "xcfx_mine", params: [5] });
+
+// Rewind 1 epoch (default when depth is omitted)
+await node.core.request({ method: "xcfx_rollback" });
+
+// Rewind 2 more epochs
+await node.core.request({ method: "xcfx_rollback", params: [2] });
+
+const epoch = await node.core.request({
+  method: "cfx_epochNumber",
+  params: ["latest_mined"],
+});
+console.log(epoch); // "0x2"
+
+await node.close();
+```
+
+- **Params**: `[depth?]` — nonnegative integer, decimal string, or `0x` hex string. Defaults to `1`. Passing `0` is a no-op.
+- **Returns**: `null`.
+- Fails with `-32602` if `depth` exceeds the number of local epochs since genesis or the fork baseline, or if the target epoch or resulting `latest_state` falls below the reorg boundary.
+
+## Reorganizing with replacement transactions
+
+Use `xcfx_reorg` (alias `anvil_reorg`) to roll back `depth` epochs and immediately mine `depth` replacement blocks containing specific transactions.
+
+Each entry in the transaction list is a `[transaction, blockOffset]` tuple:
+
+- `transaction`: either a `0x`-prefixed signed raw transaction or a transaction request object matching the Space you called (`node.core` or `node.espace`).
+- `blockOffset`: zero-based index (`0` to `depth - 1`) selecting which replacement block packs the transaction.
+
+:::code-group
+
+```ts [Core Space]
+import { createNode } from "@xcfx/node";
+
+const node = await createNode({ mining: { mode: "manual" } });
+const [sender, recipient] = (await node.info()).accounts.core;
+
+// Mine 5 epochs (height 1..5)
+await node.core.request({ method: "xcfx_mine", params: [5] });
+
+// Replace the last 2 epochs (epochs 4 and 5) and place a transfer at offset 0 (epoch 4)
+await node.core.request({
+  method: "xcfx_reorg",
+  params: [
+    2,
+    [[{ from: sender, to: recipient, value: "0xde0b6b3a7640000" }, 0]],
+  ],
+});
+
+await node.close();
+```
+
+```ts [eSpace]
+import { createNode } from "@xcfx/node";
+
+const node = await createNode({ mining: { mode: "manual" } });
+const [sender, recipient] = (await node.info()).accounts.espace;
+
+// Mine 5 epochs (height 1..5)
+await node.espace.request({ method: "xcfx_mine", params: [5] });
+
+// Replace epochs 4 and 5; offset 1 lands on epoch 5 (a multiple of 5, eligible for eSpace txs)
+await node.espace.request({
+  method: "xcfx_reorg",
+  params: [
+    2,
+    [[{ from: sender, to: recipient, value: "0xde0b6b3a7640000" }, 1]],
+  ],
+});
+
+await node.close();
+```
+
+:::
+
+Keep these rules in mind when using `xcfx_reorg`:
+
+- **eSpace packing cadence**: Conflux packs eSpace transactions only in epochs whose height is a multiple of `5` (see [deferred execution and packing cadence](/docs/guides/mining-and-time#how-conflux-deferred-execution-affects-mining)). If an eSpace transaction is assigned a `blockOffset` that lands on a non-multiple-of-5 epoch, `xcfx_reorg` fails with `-32602` (`cannot be packed in the specified block`).
+- **Atomic replacement**: `@xcfx/node` builds and executes the entire replacement chain before publishing it. If any specified transaction fails validation, conflicts on nonce, cannot be packed, or is skipped during execution, the call fails and the active chain remains unchanged.
+- **No-op at depth 0**: Passing `depth = 0` with an empty transaction array succeeds without modifying the chain. Any non-empty transaction list with `blockOffset >= depth` fails with `-32602`.
+
+## Custom Tree-Graph topologies
+
+Conflux organizes blocks into a directed acyclic graph (Tree-Graph) rather than a single linear chain. Every block has one **parent** link (forming the pivot tree) and zero or more **referee** links that pull side-branch blocks into an epoch for execution.
+
+`@xcfx/node` exposes three Conflux-specific RPCs to build and switch custom topologies directly:
+
+| Method | Parameters and return value |
+| --- | --- |
+| `xcfx_createBlock` | Params: `[{ parent, referees?, transactions?, timestamp? }]`. Registers a new block in the local graph without switching the active pivot. Returns the block hash. |
+| `xcfx_setPivot` | Params: `[blockHash]`. Switches the active pivot to `blockHash` and re-executes the changed suffix. Returns a chain change summary. |
+| `xcfx_mineWithReferees` | Params: `[refereeHashes]`. Mines a new pivot block on top of the current head that references `refereeHashes`, executing referenced side-branch blocks in the new epoch. Returns the new block hash. |
+
+### Switching pivots and merging side branches
+
+The example below creates a side branch off epoch `1`, switches the active pivot to it with `xcfx_setPivot`, and then creates a second side block and pulls it into the next epoch as a referee with `xcfx_mineWithReferees`.
+
+```ts
+import { createNode } from "@xcfx/node";
+
+const node = await createNode({ mining: { mode: "manual" } });
+
+// Build an initial linear chain: epoch 0 -> 1 -> 2 -> 3
+await node.core.request({ method: "xcfx_mine", params: [3] });
+
+const epoch1 = (await node.core.request({
+  method: "cfx_getBlockByEpochNumber",
+  params: ["0x1", false],
+})) as { hash: string; timestamp: string };
+
+// 1. Create a distinct side block extending epoch 1 (does not change the active pivot yet)
+const branchHash = await node.core.request({
+  method: "xcfx_createBlock",
+  params: [
+    {
+      parent: epoch1.hash,
+      timestamp: Number(epoch1.timestamp) + 10,
+    },
+  ],
+});
+
+// 2. Switch the active pivot to the new branch block (reorgs epochs 2 and 3)
+const change = await node.core.request({
+  method: "xcfx_setPivot",
+  params: [branchHash],
+});
+console.log(change);
+
+// 3. Create another side block off epoch 1 and merge it into epoch 3 via referees
+const uncleHash = await node.core.request({
+  method: "xcfx_createBlock",
+  params: [
+    {
+      parent: epoch1.hash,
+      timestamp: Number(epoch1.timestamp) + 20,
+    },
+  ],
+});
+
+const mergedHash = await node.core.request({
+  method: "xcfx_mineWithReferees",
+  params: [[uncleHash]],
+});
+
+// Epoch 3 now executes both the referenced side block and the pivot block
+const epochBlocks = await node.core.request({
+  method: "cfx_getBlocksByEpoch",
+  params: ["latest_mined"],
+});
+console.log({ uncleHash, mergedHash, epochBlocks });
+
+await node.close();
+```
+
+`xcfx_setPivot` returns a summary of the transition:
+
+```json
+{
+  "commonAncestor": {
+    "hash": "0x5071d870b8298239fea2b548b55efbd4ffe76da3587e7d049a09cd4b7ed94631",
+    "epochNumber": "0x1"
+  },
+  "oldHead": {
+    "hash": "0xafee49693436f5246c3c8b1d9467bb6c35939422e1a761d4c0edaddadd013f3a",
+    "epochNumber": "0x3"
+  },
+  "newHead": {
+    "hash": "0xdbb14d33d17ea203cf4db860cf30a5621b76657941f42bfbcf316cf7085ec349",
+    "epochNumber": "0x2"
+  },
+  "removed": [
+    {
+      "hash": "0xc59dfac51376d8a8bf00ad7eedcfa6d16c07dcfe14c639e7461bac149d1ca47b",
+      "epochNumber": "0x2"
+    },
+    {
+      "hash": "0xafee49693436f5246c3c8b1d9467bb6c35939422e1a761d4c0edaddadd013f3a",
+      "epochNumber": "0x3"
+    }
+  ],
+  "added": [
+    {
+      "hash": "0xdbb14d33d17ea203cf4db860cf30a5621b76657941f42bfbcf316cf7085ec349",
+      "epochNumber": "0x2"
+    }
+  ]
+}
+```
+
+### Graph construction rules
+
+- **Distinct branch headers**: Two calls to `xcfx_createBlock` with the same `parent`, `referees`, `transactions`, and effective `timestamp` produce the same block hash. If that block already exists in the graph, `xcfx_createBlock` returns its existing hash without creating a new branch. Change `timestamp`, `referees`, or `transactions` to create a distinct sibling block.
+- **Valid references**: `parent` and every hash in `referees` must already exist in the local graph. A block cannot repeat its `parent` or duplicate a hash in `referees`.
+- **Reorg boundary**: Both `xcfx_createBlock` (when branching from an ancestor below the current head) and `xcfx_setPivot` reject fork points below `max(latest_finalized, latest_checkpoint)` with `-32602`. `xcfx_setPivot` also requires the target branch to be long enough that its resulting `latest_state` stays at or above the reorg boundary.
+- **No-op calls**: Calling `xcfx_setPivot` with the current head hash returns empty `removed` and `added` arrays. Calling `xcfx_mineWithReferees` with `[]` behaves like normal single-block mining.
+- **Transactions in `xcfx_createBlock`**: Optional `transactions` accept raw signed transactions or transaction request objects matching the Space you called (`node.core` or `node.espace`), following the same packing rules as `xcfx_reorg`.
+
+## Effects on the pool, snapshots, and state overrides
+
+Whenever `xcfx_rollback`, `xcfx_reorg`, or `xcfx_setPivot` changes the active pivot chain, `@xcfx/node` reconciles surrounding runtime state:
+
+- **Transaction pool**: Ordinary transactions that were executed in removed epochs are reinserted into the pool if they are not already mined on the new chain and remain valid against the new state. Transactions that are now mined, have a stale nonce, fail validation, or are rejected on the new branch are dropped.
+- **Snapshots**: Saved snapshots from `xcfx_snapshot` remain valid only if their head block still belongs to the new active chain. Snapshots pointing to a replaced branch are automatically invalidated.
+- **Pending state overrides**: Unmined state overrides (such as `xcfx_setBalance` or `xcfx_setCode` set in `manual` mode) are consumed and cleared when the chain advances without removing blocks, and are preserved and reapplied on top of the new head when blocks are rolled back or replaced.
+- **Subscriptions and filters**: Active log subscriptions and polling filters automatically report reverted epochs or removed logs. See [Subscriptions & Filters](/docs/guides/subscriptions-and-filters#reorg-behavior-for-logs) for Space-specific formats.

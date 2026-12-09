@@ -1,0 +1,247 @@
+---
+title: Subscriptions & Filters
+description: Receive real-time events via in-process providers or WebSockets, poll changes with RPC filters, handle reorgs, and manage filter expiration.
+---
+
+# Subscriptions & Filters [Stream real-time chain events in-process or over WebSockets, or poll incremental changes with RPC filters.]
+
+`@xcfx/node` supports both **push subscriptions** and **polling filters** for Core Space and eSpace.
+
+| Mechanism | Supported transports | Best for |
+| --- | --- | --- |
+| **Subscriptions** (`cfx_subscribe` / `eth_subscribe`) | In-process `Provider`, WebSocket | Real-time notifications in tests, scripts, and WebSocket clients. |
+| **Polling filters** (`cfx_new*Filter` / `eth_new*Filter`) | In-process `Provider`, HTTP, WebSocket | HTTP clients and tools that pull changes on their own schedule. |
+
+## Subscriptions
+
+### In-process subscriptions
+
+In-process providers (`node.core` and `node.espace`) support subscriptions directly — you do not need to call `node.listen()`. Subscribe with `provider.request()`, handle notifications through `provider.on("message", ...)`, and clean up with `unsubscribe` and `removeListener`.
+
+:::code-group
+
+```ts [eSpace]
+import { createNode, type ProviderMessage } from "@xcfx/node";
+
+const node = await createNode();
+const [sender, recipient] = (await node.info()).accounts.espace;
+
+const onMessage = (message: ProviderMessage) => {
+  if (message.type !== "eth_subscription") return;
+  const { subscription, result } = message.data as {
+    subscription: string;
+    result: { number: string; hash: string };
+  };
+  console.log(subscription, result.number, result.hash);
+};
+
+node.espace.on("message", onMessage);
+
+const subId = await node.espace.request({
+  method: "eth_subscribe",
+  params: ["newHeads"],
+});
+
+// Auto-mining advances the chain so the new block reaches latest and emits notifications
+await node.espace.request({
+  method: "eth_sendTransaction",
+  params: [{ from: sender, to: recipient, value: "0x1" }],
+});
+
+await node.espace.request({ method: "eth_unsubscribe", params: [subId] });
+node.espace.removeListener("message", onMessage);
+await node.close();
+```
+
+```ts [Core Space]
+import { createNode, type ProviderMessage } from "@xcfx/node";
+
+const node = await createNode();
+const [sender, recipient] = (await node.info()).accounts.core;
+
+const onMessage = (message: ProviderMessage) => {
+  if (message.type !== "cfx_subscription") return;
+  const { subscription, result } = message.data as {
+    subscription: string;
+    result: { epochNumber: string; epochHashesOrdered: string[] };
+  };
+  console.log(subscription, result.epochNumber, result.epochHashesOrdered);
+};
+
+node.core.on("message", onMessage);
+
+const subId = await node.core.request({
+  method: "cfx_subscribe",
+  params: ["epochs", "latest_state"],
+});
+
+await node.core.request({
+  method: "cfx_sendTransaction",
+  params: [{ from: sender, to: recipient, value: "0x1" }],
+});
+
+await node.core.request({ method: "cfx_unsubscribe", params: [subId] });
+node.core.removeListener("message", onMessage);
+await node.close();
+```
+
+:::
+
+Each in-process `message` event has the shape:
+
+- `type`: `"cfx_subscription"` on `node.core`, or `"eth_subscription"` on `node.espace`.
+- `data`: `{ subscription, result }` matching the JSON-RPC `params` payload of a standard subscription notification.
+
+### WebSocket subscriptions
+
+When you start a network listener with `node.listen()`, each enabled endpoint serves both HTTP and WebSocket on the same port. Connect to `listener.urls.core.ws` or `listener.urls.espace.ws` using standard JSON-RPC subscription requests.
+
+```ts
+import { createNode } from "@xcfx/node";
+
+const node = await createNode();
+const listener = await node.listen({ espace: 0 });
+const [sender, recipient] = (await node.info()).accounts.espace;
+
+// Uses Node.js built-in WebSocket (Node >= 22)
+const ws = new WebSocket(listener.urls.espace!.ws);
+await new Promise<void>((resolve, reject) => {
+  ws.addEventListener("open", () => resolve(), { once: true });
+  ws.addEventListener("error", (err) => reject(err), { once: true });
+});
+
+ws.addEventListener("message", (event) => {
+  const payload = JSON.parse(String(event.data));
+  if (payload.method === "eth_subscription") {
+    console.log("New block:", payload.params.result.number);
+  }
+});
+
+ws.send(
+  JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "eth_subscribe",
+    params: ["newHeads"],
+  }),
+);
+
+// Trigger block production
+await node.espace.request({
+  method: "eth_sendTransaction",
+  params: [{ from: sender, to: recipient, value: "0x1" }],
+});
+
+ws.close();
+await listener.close();
+await node.close();
+```
+
+HTTP connections do not support push subscriptions. Calling `cfx_subscribe` or `eth_subscribe` over HTTP returns RPC error `-32601` (`Subscriptions are not available on this connection`). Use [polling filters](#polling-filters) over HTTP instead.
+
+### Subscription types
+
+#### Core Space (`cfx_subscribe` / `cfx_unsubscribe`)
+
+| Subscription | Optional second argument | Emitted payload |
+| --- | --- | --- |
+| `"newHeads"` | None | Block header as soon as a block enters the local graph. Side blocks created with `xcfx_createBlock` emit headers with `epochNumber: null` and `blockNumber: null`. |
+| `"epochs"` | `"latest_mined"` (default) or `"latest_state"` | `{ epochNumber, epochHashesOrdered }` as epochs advance on the chosen selector. |
+| `"logs"` | Core log filter object (`address`, `topics`) | Matching Core Space log entries as epochs reach `latest_state`, plus `{ revertTo }` notices on reorgs. |
+| `"newPendingTransactions"` | None | Transaction hash (`0x...`) whenever a Core Space transaction enters the pool. |
+
+#### eSpace (`eth_subscribe` / `eth_unsubscribe`)
+
+| Subscription | Optional second argument | Emitted payload |
+| --- | --- | --- |
+| `"newHeads"` | None | eSpace block header as epochs reach `latest` (`latest_state`). |
+| `"logs"` | eSpace log filter object (`address`, `topics`) | Matching eSpace log entries as epochs reach `latest`, with `removed: true` notices on reorgs. |
+| `"newPendingTransactions"` | `boolean` (default `false`) | Transaction hash when omitted or `false`; full pending transaction object when `true`. |
+
+Because `eth_subscribe("newHeads")` and both Spaces' `"logs"` subscriptions track executed state (`latest_state` / `latest`), mining fewer than 5 epochs in `manual` mode from genesis will not emit `newHeads` or `logs` notifications until deferred execution catches up. See [deferred execution](/docs/guides/mining-and-time#how-conflux-deferred-execution-affects-mining).
+
+### Delivery ordering and slow-consumer limits
+
+- **Response-before-notification ordering**: On any single connection, the response to `cfx_subscribe` / `eth_subscribe` always arrives before any notification for that subscription. Likewise, if a request on the same connection triggers an event (such as `eth_sendTransaction` or `xcfx_mine`), the request's response is delivered before notifications caused by that request.
+- **Per-subscription queue limit**: Each subscription buffers up to **1,024** unread notifications. If a consumer falls behind and exceeds 1,024 pending notifications, `@xcfx/node` drops that subscription and frees its queue without blocking the node or other connections.
+- **Connection lifetime**: Subscriptions belong to the connection that created them. Closing the WebSocket connection or calling `node.close()` terminates all subscriptions on that connection.
+
+## Polling filters
+
+Polling filters work across HTTP, WebSocket, and in-process providers. Install a filter to receive a hex filter ID, then poll incremental changes with `getFilterChanges` and remove it with `uninstallFilter` when finished.
+
+| Purpose | Core Space | eSpace |
+| --- | --- | --- |
+| Create log filter | `cfx_newFilter` | `eth_newFilter` |
+| Create block filter | `cfx_newBlockFilter` | `eth_newBlockFilter` |
+| Create pending tx filter | `cfx_newPendingTransactionFilter` | `eth_newPendingTransactionFilter` |
+| Poll incremental changes | `cfx_getFilterChanges` | `eth_getFilterChanges` |
+| Query all matching logs | `cfx_getFilterLogs` | `eth_getFilterLogs` |
+| Remove filter | `cfx_uninstallFilter` | `eth_uninstallFilter` |
+
+```ts
+import { createNode } from "@xcfx/node";
+
+const node = await createNode();
+const [sender, recipient] = (await node.info()).accounts.espace;
+
+// Track newly executed eSpace blocks and incoming pending transactions
+const blockFilter = await node.espace.request({ method: "eth_newBlockFilter" });
+const txFilter = await node.espace.request({
+  method: "eth_newPendingTransactionFilter",
+  params: [true], // pass true for full tx objects, or omit for hashes only
+});
+
+await node.espace.request({
+  method: "eth_sendTransaction",
+  params: [{ from: sender, to: recipient, value: "0x1" }],
+});
+
+const newBlockHashes = await node.espace.request({
+  method: "eth_getFilterChanges",
+  params: [blockFilter],
+});
+const pendingTxs = await node.espace.request({
+  method: "eth_getFilterChanges",
+  params: [txFilter],
+});
+console.log({ newBlockHashes, pendingTxs });
+
+// Clean up filters when done
+await node.espace.request({ method: "eth_uninstallFilter", params: [blockFilter] });
+await node.espace.request({ method: "eth_uninstallFilter", params: [txFilter] });
+
+await node.close();
+```
+
+Key filter rules:
+
+- **Space isolation**: A filter ID created on `node.core` can only be polled or uninstalled on `node.core`, and one created on `node.espace` only on `node.espace`. Querying an unknown or wrong-Space filter ID fails with `-32600` (`Filter not found`).
+- **Log-only `getFilterLogs`**: `cfx_getFilterLogs` and `eth_getFilterLogs` work only with log filters created by `cfx_newFilter` / `eth_newFilter`. Calling them on a block or pending-transaction filter fails with `-32600`.
+- **eSpace `toBlock: "pending"`**: `eth_newFilter` rejects `toBlock: "pending"` with `-32600` (`Filter logs from pending blocks is not supported`).
+- **Block filter contents**: `eth_getFilterChanges` returns one virtual block hash per newly executed epoch; `cfx_getFilterChanges` returns all Core Space block hashes executed in each newly visible epoch.
+
+### Filter expiration and lifecycle
+
+- **Idle timeout**: Filters expire automatically after **`300,000` ms (5 minutes)** of inactivity by default. Configure this at startup with [`NodeConfig.filterIdleTimeoutMs`](/docs/reference/node#filteridletimeoutms).
+- **Activity refresh**: Calling `getFilterChanges` or `getFilterLogs` resets the filter's idle timer. Polling an expired filter fails with `-32600` (`Filter not found`).
+- **Independent of snapshots**: Polling filters live outside chain snapshots — calling `xcfx_revert` or `xcfx_reset` updates each filter's cursor and reorg buffer rather than removing the filter.
+
+## Reorg behavior for logs
+
+When a rollback, reorg, or pivot switch removes epochs that a consumer has already observed, Core Space and eSpace report the retraction differently — matching each Space's wire protocol:
+
+| Consumer | Format when previously reported logs are reverted |
+| --- | --- |
+| Core Space `cfx_subscribe("logs")` | Emits `{ "revertTo": "<commonAncestorEpoch>" }` (the last surviving epoch before the fork), followed by any matching logs from the new branch. |
+| Core Space `cfx_getFilterChanges` | Prepends `{ "revertTo": "<firstReplacedEpoch>" }` (the first epoch height that was replaced — one higher than the common ancestor), followed by matching logs from the new branch. |
+| eSpace `eth_subscribe("logs")` | Emits each reverted log entry with `"removed": true` (newest epochs first), followed by matching logs from the new branch with `"removed": false`. |
+| eSpace `eth_getFilterChanges` | Returns reverted log entries with `"removed": true`, followed by matching logs from the new branch with `"removed": false`. |
+
+For example, if a log was emitted and observed at epoch `0x6` and the chain rolls back to epoch `0x5`:
+
+- `cfx_subscribe("logs")` emits `{ revertTo: "0x5" }`.
+- `cfx_getFilterChanges` returns `[{ revertTo: "0x6" }]`.
+- Both `eth_subscribe("logs")` and `eth_getFilterChanges` deliver the retracted log with `removed: true`.
+
+To test these code paths deterministically, combine log subscriptions or filters with [`xcfx_rollback` or `xcfx_reorg`](/docs/guides/reorgs-and-graph).
