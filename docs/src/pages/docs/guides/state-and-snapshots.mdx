@@ -206,7 +206,7 @@ console.log(latest.miner); // "0x3333333333333333333333333333333333333333"
 await node.close();
 ```
 
-- Calling `xcfx_setCoinbase` on `node.core` (with a CIP-37 address) or `node.espace` (with a `0x` address) sets the same underlying block author for both Spaces. It affects block headers (`miner` / `author`), block reward payouts, and the `COINBASE` opcode during execution.
+- Calling `xcfx_setCoinbase` on `node.core` (with a CIP-37 address) or `node.espace` (with a `0x` address) sets the same underlying block author for both Spaces. It affects block headers (`miner` / `author`), block reward payouts, and the `COINBASE` opcode during execution. Rewards are credited in Core Space, not eSpace, and require a valid Core Space author address type. See [`xcfx_setCoinbase`](/docs/reference/dev-rpc#xcfx_setcoinbase) for the reward limits.
 - Following Conflux eSpace conventions, `eth_coinbase` always returns the zero address (`0x0000000000000000000000000000000000000000`). Inspect a mined block header or call `xcfx_nodeInfo` (`environment.coreAuthor`) to verify the active author.
 
 ## Managing the transaction pool

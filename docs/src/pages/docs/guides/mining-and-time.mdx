@@ -83,7 +83,7 @@ Key mode-switching details:
 
 - **Immediate flush on re-enabling auto-mining**: Calling `xcfx_setAutomine([true])` from `manual` or `interval` mode immediately runs auto-mining for any ready pending transactions or state overrides.
 - **Stopping interval mining**: Calling `xcfx_setAutomine([false])` only transitions from `auto` to `manual` — it is a no-op while in `interval` mode. Use `xcfx_setIntervalMining([0])` to switch from `interval` to `manual`.
-- **Whole-second RPC precision**: `xcfx_setIntervalMining` and `xcfx_getIntervalMining` use whole seconds for compatibility with Anvil/EVM tooling. If you start the node with a sub-second interval such as `intervalMs: 500` or `--block-time 0.5`, `xcfx_getIntervalMining` returns `0`. Use `await node.info()` (`mining.interval`) to read the exact `{ seconds, nanoseconds }` value.
+- **Whole-second RPC precision**: `xcfx_setIntervalMining` and `xcfx_getIntervalMining` use whole seconds, following Anvil. Hardhat's `evm_setIntervalMining` uses milliseconds, so scripts using that convention must convert the input. If you start the node with a sub-second interval such as `intervalMs: 500` or `--block-time 0.5`, `xcfx_getIntervalMining` returns `0`. Use `await node.info()` (`mining.interval`) to read the exact `{ seconds, nanoseconds }` value. See the [Development RPC reference](/docs/reference/dev-rpc#xcfx_getintervalmining) before restoring an interval from the getter result.
 - **Snapshots and reset**: Neither `xcfx_revert` nor `xcfx_reset` changes the active mining mode.
 
 ## Mining blocks on demand

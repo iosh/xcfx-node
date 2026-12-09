@@ -1,0 +1,712 @@
+---
+title: Development RPC
+description: Complete reference for xcfx_* development control RPC methods and compatibility aliases.
+---
+
+# Development RPC [Control mining, time, state, snapshots, impersonation, and reorgs over JSON-RPC.]
+
+Development control methods let you manipulate a running `xcfx-node` instance through either in-process providers (`node.core` / `node.espace`) or HTTP and WebSocket endpoints.
+
+## Common rules
+
+- **Endpoint availability:** All methods on this page work on both the Core Space and eSpace endpoints, except [`xcfx_setCode`](#xcfx_setcode) and [`xcfx_setStorageAt`](#xcfx_setstorageat), which are **eSpace only**.
+- **Shared chain vs. Space-scoped state:** Mining, time, snapshots, reset, and chain controls act on the shared underlying chain. Account controls (`setBalance`, `addBalance`, `setNonce`, `impersonateAccount`, `removePoolTransactions`) target the Space of the endpoint you call.
+- **Address format:** Core Space endpoints expect CIP-37 addresses matching the node's network ID. eSpace endpoints expect 20-byte `0x`-prefixed hex addresses.
+- **Numeric parameters:** Unless noted otherwise, numeric arguments accept JSON integers, decimal strings, or `0x`-prefixed hex strings (for example, `10`, `"10"`, or `"0xa"`). For values that exceed JavaScript's `Number.MAX_SAFE_INTEGER` (such as 256-bit Drip balances), pass a decimal or `0x` hex string.
+- **Compatibility aliases:** Most methods accept `anvil_*`, `evm_*`, or `hardhat_*` aliases. See [Compatibility aliases](#compatibility-aliases) for the full lookup table.
+
+```ts
+import { createNode } from "@xcfx/node";
+
+const node = await createNode();
+// Call any method below via node.core.request(...) or node.espace.request(...)
+await node.espace.request({ method: "xcfx_mine" });
+await node.close();
+```
+
+---
+
+## Mining
+
+See [Mining & Time](/docs/guides/mining-and-time) for workflow examples.
+
+### `xcfx_mine`
+
+Mine one or more blocks immediately.
+
+- **Aliases:** `anvil_mine`, `hardhat_mine`
+- **Params:**
+  1. `blocks` (optional) — Unsigned 64-bit integer. Number of blocks to mine. Defaults to `1`. Passing `0` is a no-op.
+  2. `interval` (optional) — Unsigned 64-bit integer. Seconds added to the node's wall-clock time offset before each mined block (the added offset persists for later blocks). A pending [`xcfx_setNextBlockTimestamp`](#xcfx_setnextblocktimestamp) still takes precedence for the first block, and an active [`xcfx_setBlockTimestampInterval`](#xcfx_setblocktimestampinterval) still takes precedence over the wall-clock offset.
+- **Returns:** `null`
+
+```ts
+// Mine 1 block
+await node.espace.request({ method: "xcfx_mine" });
+
+// Mine 5 blocks, advancing the timestamp offset by 12 seconds before each block
+await node.espace.request({ method: "xcfx_mine", params: [5, 12] });
+```
+
+If multi-block mining stops partway through due to an error or cancellation, the RPC error includes `data.hashes` listing the block hashes already mined.
+
+### `evm_mine`
+
+Mine one or more blocks using the Ganache / Hardhat parameter shape.
+
+- **Params:** (optional, at most 1 parameter)
+  - A Unix timestamp in seconds (sets the timestamp of the single mined block), **or**
+  - An options object `{ timestamp?: number | string, blocks?: number | string }`. `timestamp` applies to the first mined block only; `blocks` defaults to `1` (`0` is a no-op and does not leave `timestamp` pending).
+- **Returns:** `"0x0"`
+
+```ts
+// Mine 1 block at a specific Unix timestamp
+await node.espace.request({ method: "evm_mine", params: [1_800_000_000] });
+
+// Mine 3 blocks starting at a specific timestamp
+await node.espace.request({
+  method: "evm_mine",
+  params: [{ timestamp: 1_800_000_000, blocks: 3 }],
+});
+```
+
+### `xcfx_setAutomine`
+
+Enable or disable auto-mining.
+
+- **Aliases:** `anvil_setAutomine`, `evm_setAutomine`
+- **Params:**
+  1. `enabled` — `boolean`. When switching from `manual` or `interval` mode, `true` switches to auto-mining and immediately mines any ready pending pool transactions or buffered state overrides (no-op if already in `auto` mode). `false` switches from `auto` to `manual` (no-op if already in `interval` or `manual` mode).
+- **Returns:** `null`
+
+```ts
+await node.espace.request({ method: "xcfx_setAutomine", params: [false] });
+```
+
+### `xcfx_getAutomine`
+
+Check whether auto-mining is currently active.
+
+- **Aliases:** `anvil_getAutomine`, `hardhat_getAutomine`
+- **Params:** none
+- **Returns:** `boolean`
+
+```ts
+const isAutomine = await node.espace.request({ method: "xcfx_getAutomine" });
+```
+
+### `xcfx_setIntervalMining`
+
+Enable interval mining or switch back to manual mining.
+
+- **Aliases:** `anvil_setIntervalMining`, `evm_setIntervalMining`
+- **Params:**
+  1. `interval` — Unsigned 64-bit integer in **seconds** (matching Anvil's `anvil_setIntervalMining` / `evm_setIntervalMining`, not Hardhat's milliseconds). A positive value mines one block every `interval` seconds. `0` disables interval mining and switches to manual mining.
+- **Returns:** `null`
+
+```ts
+// Mine a block every 2 seconds
+await node.espace.request({ method: "xcfx_setIntervalMining", params: [2] });
+
+// Stop interval mining (enters manual mode)
+await node.espace.request({ method: "xcfx_setIntervalMining", params: [0] });
+```
+
+### `xcfx_getIntervalMining`
+
+Return the current interval mining period in whole seconds.
+
+- **Aliases:** `anvil_getIntervalMining`
+- **Params:** none
+- **Returns:** `number | null` — Whole seconds when interval mining is active (sub-second startup intervals from `NodeConfig` truncate to whole seconds), or `null` in auto or manual mode. Use [`xcfx_nodeInfo`](#xcfx_nodeinfo) to inspect sub-second precision. Do not pass the truncated result back to [`xcfx_setIntervalMining`](#xcfx_setintervalmining) to restore a sub-second interval: `0` switches to manual mining.
+
+```ts
+const intervalSec = await node.espace.request({
+  method: "xcfx_getIntervalMining",
+});
+```
+
+---
+
+## Time
+
+See [Mining & Time](/docs/guides/mining-and-time#controlling-block-timestamps) for how timestamp controls interact.
+
+### `xcfx_increaseTime`
+
+Advance the node's wall-clock time offset by the given number of seconds. Does not mine a block by itself.
+
+- **Aliases:** `anvil_increaseTime`, `evm_increaseTime`
+- **Params:**
+  1. `seconds` — Unsigned 64-bit integer. Seconds to add to the current time offset.
+- **Returns:** `number` — The new accumulated time offset in seconds (signed 64-bit integer).
+
+```ts
+const totalOffset = await node.espace.request({
+  method: "xcfx_increaseTime",
+  params: [3600],
+});
+```
+
+### `xcfx_setNextBlockTimestamp`
+
+Set the exact Unix timestamp for the next mined block.
+
+- **Aliases:** `anvil_setNextBlockTimestamp`, `evm_setNextBlockTimestamp`
+- **Params:**
+  1. `timestamp` — Unsigned 64-bit integer (Unix seconds). Must be greater than or equal to the current head block's timestamp, otherwise the call fails with `-32602`.
+- **Returns:** `null`
+
+```ts
+await node.espace.request({
+  method: "xcfx_setNextBlockTimestamp",
+  params: [1_900_000_000],
+});
+```
+
+The override applies once and clears after the next block is mined.
+
+### `xcfx_setBlockTimestampInterval`
+
+Set a fixed timestamp step between consecutive mined blocks.
+
+- **Aliases:** `anvil_setBlockTimestampInterval`
+- **Params:**
+  1. `interval` — Unsigned 64-bit integer in seconds. Each subsequent block uses `parentTimestamp + interval` unless a one-shot [`xcfx_setNextBlockTimestamp`](#xcfx_setnextblocktimestamp) is pending.
+- **Returns:** `null`
+
+```ts
+await node.espace.request({
+  method: "xcfx_setBlockTimestampInterval",
+  params: [12],
+});
+```
+
+### `xcfx_removeBlockTimestampInterval`
+
+Clear the active block timestamp interval.
+
+- **Aliases:** `anvil_removeBlockTimestampInterval`
+- **Params:** none
+- **Returns:** `boolean` — `true` if an interval was active and removed, `false` otherwise.
+
+```ts
+const removed = await node.espace.request({
+  method: "xcfx_removeBlockTimestampInterval",
+});
+```
+
+---
+
+## Snapshots & Reset
+
+See [State & Snapshots](/docs/guides/state-and-snapshots) and [Forking](/docs/guides/forking#resetting-to-the-fork-baseline).
+
+### `xcfx_snapshot`
+
+Capture the current chain state, confirmation/finality positions, transaction pool, buffered state overrides, time controls, and coinbase so you can revert later.
+
+- **Aliases:** `anvil_snapshot`, `evm_snapshot`
+- **Params:** none
+- **Returns:** `string` — Monotonically increasing hex snapshot ID (for example, `"0x1"`).
+
+```ts
+const snapshotId = await node.espace.request({ method: "xcfx_snapshot" });
+```
+
+### `xcfx_revert`
+
+Restore the node to a previously created snapshot.
+
+- **Aliases:** `anvil_revert`, `evm_revert`
+- **Params:**
+  1. `snapshotId` — Hex string returned by [`xcfx_snapshot`](#xcfx_snapshot), such as `"0x1"`. JSON numbers are rejected with `-32602`. Strings without `0x` are also read as hex (`"10"` means `"0x10"`, not decimal `10`).
+- **Returns:** `boolean` — `true` if the snapshot existed and was restored, `false` otherwise.
+
+```ts
+const reverted = await node.espace.request({
+  method: "xcfx_revert",
+  params: [snapshotId],
+});
+```
+
+Reverting consumes the target snapshot and invalidates all snapshots created after it, while preserving impersonation settings and the active mining mode. Take a new snapshot if you need to revert to the same point again.
+
+### `xcfx_reset`
+
+Reset the node back to its startup baseline (local genesis or original fork pin).
+
+- **Aliases:** `anvil_reset`, `hardhat_reset`
+- **Params:** (optional) An empty object `{}` or omitted. Non-empty option objects (such as switching fork URL or block number at runtime) are rejected with `-32602`.
+- **Returns:** `null`
+
+```ts
+await node.espace.request({ method: "xcfx_reset" });
+```
+
+`xcfx_reset` clears the transaction pool, all snapshots, impersonation settings, state overrides, time offsets, and coinbase overrides, and assigns a new `instanceId`. The active mining mode is preserved, and future snapshot IDs continue increasing without reusing cleared IDs.
+
+---
+
+## Account & State Overrides
+
+In auto-mining mode, state override methods (`xcfx_setBalance`, `xcfx_addBalance`, `xcfx_setNonce`, `xcfx_setCode`, `xcfx_setStorageAt`) automatically advance the chain so the new state is immediately visible at `latest_state` / `latest`. In `manual` or `interval` mode, overrides take effect immediately for transaction pool validation (such as balance and nonce checks) and appear at `latest_state` / `latest` after mining commits them and completes Conflux's 5-epoch deferred execution window.
+
+See [State & Snapshots](/docs/guides/state-and-snapshots#overriding-account-state) for details and limits (`maxStateControls`).
+
+### `xcfx_setBalance`
+
+Set an account's exact balance in Drip.
+
+- **Aliases:** `anvil_setBalance`, `hardhat_setBalance`
+- **Params:**
+  1. `address` — Account address (CIP-37 on Core Space, `0x` hex on eSpace).
+  2. `balance` — Unsigned 256-bit integer in Drip.
+- **Returns:** `null`
+
+```ts
+await node.espace.request({
+  method: "xcfx_setBalance",
+  params: ["0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266", "0x56bc75e2d63100000"],
+});
+```
+
+On Core Space, the address must be a valid Core account address (such as a user `0x1...` or contract `0x8...` address).
+
+### `xcfx_addBalance`
+
+Add Drip to an account's existing balance.
+
+- **Aliases:** `anvil_addBalance`, `hardhat_addBalance`
+- **Params:**
+  1. `address` — Account address (CIP-37 on Core Space, `0x` hex on eSpace).
+  2. `amount` — Unsigned 256-bit integer in Drip to add.
+- **Returns:** `null`
+
+```ts
+await node.core.request({
+  method: "xcfx_addBalance",
+  params: [
+    "net201029:aak39z1fdm02v71y33znvaxwthh99skcp2vrdb4nr2",
+    "1000000000000000000", // 1 CFX in Drip
+  ],
+});
+```
+
+Fails with `-32602` if the addition overflows the 256-bit balance range.
+
+### `xcfx_setNonce`
+
+Set an account's nonce.
+
+- **Aliases:** `anvil_setNonce`, `hardhat_setNonce`, `evm_setAccountNonce`
+- **Params:**
+  1. `address` — Account address (CIP-37 on Core Space, `0x` hex on eSpace).
+  2. `nonce` — Unsigned 64-bit integer. Must be greater than or equal to the account's committed nonce.
+- **Returns:** `null`
+
+```ts
+await node.espace.request({
+  method: "xcfx_setNonce",
+  params: ["0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266", 10],
+});
+```
+
+Pending pool transactions whose nonces become stale after the update are removed automatically. Setting a nonce lower than the committed state fails with `-32602`.
+
+### `xcfx_setCode`
+
+Replace the runtime bytecode of an eSpace address.
+
+- **Endpoint:** eSpace only (returns `-32601` on Core Space)
+- **Aliases:** `anvil_setCode`, `hardhat_setCode`
+- **Params:**
+  1. `address` — 20-byte `0x` hex eSpace address.
+  2. `code` — `0x`-prefixed hex bytecode (pass `"0x"` to clear code).
+- **Returns:** `null`
+
+```ts
+await node.espace.request({
+  method: "xcfx_setCode",
+  params: ["0x0000000000000000000000000000000000001234", "0x600160005260206000f3"],
+});
+```
+
+### `xcfx_setStorageAt`
+
+Write a 32-byte value to a storage slot of an eSpace account.
+
+- **Endpoint:** eSpace only (returns `-32601` on Core Space)
+- **Aliases:** `anvil_setStorageAt`, `hardhat_setStorageAt`
+- **Params:**
+  1. `address` — 20-byte `0x` hex eSpace address.
+  2. `slot` — `0x`-prefixed hex string representing a 256-bit storage slot. JSON numbers are rejected with `-32602`. Strings without `0x` are also read as hex (`"10"` means slot `16`, not slot `10`).
+  3. `value` — 32-byte `0x`-prefixed hex value.
+- **Returns:** `true`
+
+```ts
+await node.espace.request({
+  method: "xcfx_setStorageAt",
+  params: [
+    "0x0000000000000000000000000000000000001234",
+    "0x0",
+    "0x000000000000000000000000000000000000000000000000000000000000002a",
+  ],
+});
+```
+
+### `xcfx_setCoinbase`
+
+Set the block author (coinbase) address used for future mined blocks.
+
+- **Aliases:** `anvil_setCoinbase`, `hardhat_setCoinbase`
+- **Params:**
+  1. `address` — Account address (CIP-37 on Core Space, `0x` hex on eSpace).
+- **Returns:** `null`
+
+```ts
+await node.core.request({
+  method: "xcfx_setCoinbase",
+  params: ["net201029:aak39z1fdm02v71y33znvaxwthh99skcp2vrdb4nr2"],
+});
+```
+
+Because Conflux blocks share a single author across Spaces, calling `xcfx_setCoinbase` on either endpoint updates `environment.coreAuthor`, block headers (`miner` / `author`), and the `COINBASE` opcode. Block rewards settle in Core Space 12 epochs later and are credited only when the author is a valid Core Space address type (`0x0...`, `0x1...`, or `0x8...` prefix). A nonzero `cfx_getBlockRewardInfo` entry does not guarantee a balance credit when the author is invalid.
+
+---
+
+## Impersonation
+
+See [Accounts & Impersonation](/docs/guides/accounts#impersonating-accounts) for full examples.
+
+### `xcfx_impersonateAccount`
+
+Allow sending unsigned transactions from any address in the called Space without its private key.
+
+- **Aliases:** `anvil_impersonateAccount`, `hardhat_impersonateAccount`
+- **Params:**
+  1. `address` — Account address to impersonate (CIP-37 on Core Space, `0x` hex on eSpace).
+- **Returns:** `null`
+
+```ts
+await node.espace.request({
+  method: "xcfx_impersonateAccount",
+  params: ["0x000000000000000000000000000000000000dead"],
+});
+```
+
+### `xcfx_stopImpersonatingAccount`
+
+Stop impersonating an address previously enabled with [`xcfx_impersonateAccount`](#xcfx_impersonateaccount).
+
+- **Aliases:** `anvil_stopImpersonatingAccount`, `hardhat_stopImpersonatingAccount`
+- **Params:**
+  1. `address` — Account address (CIP-37 on Core Space, `0x` hex on eSpace).
+- **Returns:** `null`
+
+```ts
+await node.espace.request({
+  method: "xcfx_stopImpersonatingAccount",
+  params: ["0x000000000000000000000000000000000000dead"],
+});
+```
+
+### `xcfx_autoImpersonateAccount`
+
+Enable or disable automatic impersonation for all addresses across both Spaces.
+
+- **Aliases:** `anvil_autoImpersonateAccount`, `hardhat_autoImpersonateAccount`
+- **Params:**
+  1. `enabled` — `boolean`.
+- **Returns:** `null`
+
+```ts
+await node.espace.request({
+  method: "xcfx_autoImpersonateAccount",
+  params: [true],
+});
+```
+
+---
+
+## Transaction Pool
+
+### `xcfx_dropTransaction`
+
+Remove a pending transaction and any consecutive higher-nonce transactions from the same sender (up to the first nonce gap) from the transaction pool.
+
+- **Aliases:** `anvil_dropTransaction`, `hardhat_dropTransaction`
+- **Params:**
+  1. `hash` — 32-byte `0x`-prefixed transaction hash.
+- **Returns:** `string | null` — The removed target transaction hash if it was in the pool, or `null` if not found.
+
+```ts
+const dropped = await node.espace.request({
+  method: "xcfx_dropTransaction",
+  params: [txHash],
+});
+```
+
+### `xcfx_dropAllTransactions`
+
+Remove all pending transactions from the transaction pool across both Spaces.
+
+- **Aliases:** `anvil_dropAllTransactions`, `hardhat_dropAllTransactions`
+- **Params:** none
+- **Returns:** `null`
+
+```ts
+await node.espace.request({ method: "xcfx_dropAllTransactions" });
+```
+
+### `xcfx_removePoolTransactions`
+
+Remove all pending pool transactions sent by a specific address in the called Space.
+
+- **Aliases:** `anvil_removePoolTransactions`
+- **Params:**
+  1. `address` — Sender address (CIP-37 on Core Space, `0x` hex on eSpace).
+- **Returns:** `null`
+
+```ts
+await node.espace.request({
+  method: "xcfx_removePoolTransactions",
+  params: ["0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266"],
+});
+```
+
+---
+
+## Reorgs & Tree-Graph
+
+See [Reorgs & Graph Controls](/docs/guides/reorgs-and-graph) for detailed workflows and boundary rules.
+
+### `xcfx_rollback`
+
+Roll back the pivot chain by a given number of epochs.
+
+- **Aliases:** `anvil_rollback`
+- **Params:**
+  1. `depth` (optional) — Unsigned 64-bit integer. Number of epochs to roll back. Defaults to `1`. Passing `0` is a no-op.
+- **Returns:** `null`
+
+```ts
+await node.core.request({ method: "xcfx_rollback", params: [2] });
+```
+
+Cannot roll back past genesis, a fork baseline, or the reorg boundary (`max(latest_finalized, latest_checkpoint)`). Fails with `-32602` if `depth` exceeds the available local epochs or would push `latest_state` below the reorg boundary.
+
+### `xcfx_reorg`
+
+Reorganize the chain by rolling back `depth` epochs and mining `depth` replacement blocks with optional transactions placed at specific block offsets.
+
+- **Aliases:** `anvil_reorg`
+- **Params:**
+  1. `depth` — Unsigned 64-bit integer. Number of epochs to replace. Passing `0` with an empty `transactions` array is a no-op; any entry with `blockOffset >= depth` fails with `-32602`.
+  2. `transactions` — Array of `[transaction, blockOffset]` tuples:
+     - `transaction` — Either a `0x`-prefixed signed raw transaction or a transaction request object matching the called Space.
+     - `blockOffset` — Unsigned 64-bit integer (`0 <= blockOffset < depth`) specifying which replacement block includes the transaction.
+- **Returns:** `null`
+
+```ts
+await node.espace.request({
+  method: "xcfx_reorg",
+  params: [
+    2,
+    [
+      [{ from: sender, to: receiver, value: "0x1" }, 1],
+    ],
+  ],
+});
+```
+
+Replacement is atomic: if any transaction fails validation, conflicts on nonce, cannot be packed (for example, an eSpace transaction placed on a non-multiple-of-5 epoch), or is skipped during execution, the call fails with `-32602` and the active chain stays unchanged. Fails with `-32602` if the fork point falls below the reorg boundary.
+
+### `xcfx_createBlock`
+
+Create and register a block on any known parent without changing the current pivot head.
+
+- **Params:**
+  1. `options` — Object (unknown fields are rejected):
+     - `parent` (required) — 32-byte `0x` hash of the parent block.
+     - `referees` (optional) — Array of 32-byte `0x` referee block hashes. Defaults to `[]`.
+     - `transactions` (optional) — Array of `0x` raw transactions or Space-specific transaction request objects. Defaults to `[]`.
+     - `timestamp` (optional) — Unsigned 64-bit Unix timestamp in seconds.
+- **Returns:** `string` — 32-byte `0x` hash of the created (or already existing identical) block.
+
+```ts
+const branchHash = await node.core.request({
+  method: "xcfx_createBlock",
+  params: [{ parent: parentHash, referees: [], transactions: [] }],
+});
+```
+
+### `xcfx_setPivot`
+
+Switch the pivot chain head to a target block hash in the Tree-Graph.
+
+- **Params:**
+  1. `blockHash` — 32-byte `0x` hash of an existing block.
+- **Returns:** A chain-change summary object describing the pivot switch:
+
+```json
+{
+  "commonAncestor": {
+    "epochNumber": "0x1",
+    "hash": "0x82ab385e163be01ada5d11dc39912bd95be3220f1be92aa846e2ca783ce52e00"
+  },
+  "oldHead": {
+    "epochNumber": "0x1",
+    "hash": "0x82ab385e163be01ada5d11dc39912bd95be3220f1be92aa846e2ca783ce52e00"
+  },
+  "newHead": {
+    "epochNumber": "0x2",
+    "hash": "0x6a307639f3e251e741edb3b6af0e5d75c550f34e42217d5d41890a6dadb13635"
+  },
+  "removed": [],
+  "added": [
+    {
+      "epochNumber": "0x2",
+      "hash": "0x6a307639f3e251e741edb3b6af0e5d75c550f34e42217d5d41890a6dadb13635"
+    }
+  ]
+}
+```
+
+### `xcfx_mineWithReferees`
+
+Mine a new pivot block on top of the current head that references the given uncle/referee blocks.
+
+- **Params:**
+  1. `referees` — Array of 32-byte `0x` block hashes to include as referees.
+- **Returns:** `string` — 32-byte `0x` hash of the newly mined pivot block.
+
+```ts
+const pivotHash = await node.core.request({
+  method: "xcfx_mineWithReferees",
+  params: [[branchBlockHash]],
+});
+```
+
+---
+
+## Node Information
+
+### `xcfx_nodeInfo`
+
+Return a detailed snapshot of the node's identity, accounts, chain heads, fork baseline, mining mode, limits, and block production environment.
+
+- **Params:** none
+- **Returns:** Node info object. Example output on a fresh default node (account lists truncated to the first entry; a default node starts with 10 accounts in each Space):
+
+```json
+{
+  "clientVersion": "xcfx-node/v0.8.0/x86_64-unknown-linux-gnu",
+  "instanceId": "0x3ecfc3d2b66344e09c14912f36ad22a549c7203b19c159080757aeb971ab1c62",
+  "networkId": "0x31145",
+  "chainIds": {
+    "core": "0x31145",
+    "espace": "0x7a69"
+  },
+  "accounts": {
+    "core": ["net201029:aak39z1fdm02v71y33znvaxwthh99skcp2vrdb4nr2"],
+    "espace": ["0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266"]
+  },
+  "chain": {
+    "bestHash": "0x660b2a232f30253647e3e8c8bd381147377c8dcf84f2a0be58c075c45558d66a",
+    "epochNumber": "0x0",
+    "latestState": "0x0",
+    "latestConfirmed": "0x0",
+    "latestFinalized": "0x0",
+    "latestCheckpoint": "0x0",
+    "coreBlockNumber": "0x0",
+    "coreBlockCount": "0x1",
+    "timestamp": "0x6b193969",
+    "poolTransactions": "0x0"
+  },
+  "fork": null,
+  "mining": { "mode": "auto" },
+  "limits": {
+    "maxTransactions": "0x1000",
+    "maxStateControls": "0x1000",
+    "stateHistoryLimit": "0x1000"
+  },
+  "environment": {
+    "timeOffset": "-1",
+    "nextBlockTimestamp": null,
+    "blockTimestampInterval": null,
+    "coreAuthor": "net201029:aapywaaaaaaaaaaaaaaaaaaaaaaaaaauaet2u4a81x",
+    "blockGasTarget": "0x1c9c380",
+    "difficulty": "0x1"
+  }
+}
+```
+
+Key field notes:
+- `mining` is `{ "mode": "auto" }`, `{ "mode": "manual" }`, or `{ "mode": "interval", "intervalSeconds": "0x...", "intervalNanoseconds": "0x..." }`.
+- `limits.stateHistoryLimit` is `"0x0"` when state history is unlimited.
+- `environment.timeOffset` is a signed decimal string in seconds.
+- When forking is enabled, `fork` contains `{ networkId, chainIds, genesisHash, epochNumber, pivotHash, coreBlockNumber }`.
+
+### `xcfx_metadata`
+
+Return compact node metadata shaped for compatibility with Anvil and Hardhat tooling.
+
+- **Aliases:** `anvil_metadata`, `hardhat_metadata`
+- **Params:** none
+- **Returns:** Metadata object scoped to the called Space (`chainId` and block numbers reflect Core Space on the Core endpoint and eSpace on the eSpace endpoint). Example output on the eSpace endpoint after taking one snapshot (a fresh node returns `"snapshots": {}`):
+
+```json
+{
+  "clientVersion": "xcfx-node/v0.8.0/x86_64-unknown-linux-gnu",
+  "clientSemver": "0.8.0",
+  "clientCommitSha": null,
+  "chainId": 31337,
+  "instanceId": "0x3ecfc3d2b66344e09c14912f36ad22a549c7203b19c159080757aeb971ab1c62",
+  "latestBlockNumber": 0,
+  "latestBlockHash": "0x660b2a232f30253647e3e8c8bd381147377c8dcf84f2a0be58c075c45558d66a",
+  "forkedNetwork": null,
+  "snapshots": {
+    "0x1": [0, "0x660b2a232f30253647e3e8c8bd381147377c8dcf84f2a0be58c075c45558d66a"]
+  }
+}
+```
+
+- `latestBlockNumber` and snapshot block numbers report the Core block number on the Core Space endpoint and the epoch height on the eSpace endpoint.
+- When forking is enabled, `forkedNetwork` contains `{ chainId, forkBlockNumber, forkBlockHash }`.
+
+---
+
+## Compatibility aliases
+
+Aliases use the behavior documented on this page; they do not imply full compatibility with every upstream tool. In particular, `evm_setIntervalMining` uses seconds here, as in Anvil, not milliseconds as in Hardhat.
+
+| Alias | Method |
+| --- | --- |
+| `anvil_mine`, `hardhat_mine` | [`xcfx_mine`](#xcfx_mine) |
+| `anvil_setAutomine`, `evm_setAutomine` | [`xcfx_setAutomine`](#xcfx_setautomine) |
+| `anvil_getAutomine`, `hardhat_getAutomine` | [`xcfx_getAutomine`](#xcfx_getautomine) |
+| `anvil_setIntervalMining`, `evm_setIntervalMining` | [`xcfx_setIntervalMining`](#xcfx_setintervalmining) |
+| `anvil_getIntervalMining` | [`xcfx_getIntervalMining`](#xcfx_getintervalmining) |
+| `anvil_increaseTime`, `evm_increaseTime` | [`xcfx_increaseTime`](#xcfx_increasetime) |
+| `anvil_setNextBlockTimestamp`, `evm_setNextBlockTimestamp` | [`xcfx_setNextBlockTimestamp`](#xcfx_setnextblocktimestamp) |
+| `anvil_setBlockTimestampInterval` | [`xcfx_setBlockTimestampInterval`](#xcfx_setblocktimestampinterval) |
+| `anvil_removeBlockTimestampInterval` | [`xcfx_removeBlockTimestampInterval`](#xcfx_removeblocktimestampinterval) |
+| `anvil_snapshot`, `evm_snapshot` | [`xcfx_snapshot`](#xcfx_snapshot) |
+| `anvil_revert`, `evm_revert` | [`xcfx_revert`](#xcfx_revert) |
+| `anvil_reset`, `hardhat_reset` | [`xcfx_reset`](#xcfx_reset) |
+| `anvil_setBalance`, `hardhat_setBalance` | [`xcfx_setBalance`](#xcfx_setbalance) |
+| `anvil_addBalance`, `hardhat_addBalance` | [`xcfx_addBalance`](#xcfx_addbalance) |
+| `anvil_setNonce`, `hardhat_setNonce`, `evm_setAccountNonce` | [`xcfx_setNonce`](#xcfx_setnonce) |
+| `anvil_setCode`, `hardhat_setCode` | [`xcfx_setCode`](#xcfx_setcode) |
+| `anvil_setStorageAt`, `hardhat_setStorageAt` | [`xcfx_setStorageAt`](#xcfx_setstorageat) |
+| `anvil_setCoinbase`, `hardhat_setCoinbase` | [`xcfx_setCoinbase`](#xcfx_setcoinbase) |
+| `anvil_impersonateAccount`, `hardhat_impersonateAccount` | [`xcfx_impersonateAccount`](#xcfx_impersonateaccount) |
+| `anvil_stopImpersonatingAccount`, `hardhat_stopImpersonatingAccount` | [`xcfx_stopImpersonatingAccount`](#xcfx_stopimpersonatingaccount) |
+| `anvil_autoImpersonateAccount`, `hardhat_autoImpersonateAccount` | [`xcfx_autoImpersonateAccount`](#xcfx_autoimpersonateaccount) |
+| `anvil_dropTransaction`, `hardhat_dropTransaction` | [`xcfx_dropTransaction`](#xcfx_droptransaction) |
+| `anvil_dropAllTransactions`, `hardhat_dropAllTransactions` | [`xcfx_dropAllTransactions`](#xcfx_dropalltransactions) |
+| `anvil_removePoolTransactions` | [`xcfx_removePoolTransactions`](#xcfx_removepooltransactions) |
+| `anvil_rollback` | [`xcfx_rollback`](#xcfx_rollback) |
+| `anvil_reorg` | [`xcfx_reorg`](#xcfx_reorg) |
+| `anvil_metadata`, `hardhat_metadata` | [`xcfx_metadata`](#xcfx_metadata) |
