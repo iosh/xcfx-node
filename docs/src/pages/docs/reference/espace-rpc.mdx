@@ -1,0 +1,162 @@
+---
+title: eSpace RPC
+description: Supported eth_*, net_*, web3_*, txpool_*, and rpc_modules JSON-RPC methods and local node behavior on the eSpace endpoint.
+---
+
+# eSpace RPC [Supported `eth_*`, `net_*`, `web3_*`, and `txpool_*` methods on the eSpace endpoint.]
+
+The eSpace endpoint (`node.espace` or the listener's eSpace HTTP/WebSocket URL) implements Ethereum-compatible Conflux eSpace JSON-RPC along with all [Development RPC](/docs/reference/dev-rpc) controls (including eSpace-only `xcfx_setCode` and `xcfx_setStorageAt`).
+
+```ts
+import { createNode } from "@xcfx/node";
+
+const node = await createNode();
+try {
+  const [chainId, blockNumber] = await Promise.all([
+    node.espace.request({ method: "eth_chainId" }),
+    node.espace.request({ method: "eth_blockNumber" }),
+  ]);
+  console.log(chainId, blockNumber);
+} finally {
+  await node.close();
+}
+```
+
+## Local behavior & conventions
+
+- **Addresses:** Standard 20-byte `0x`-prefixed hex addresses.
+- **Block tag mapping:** eSpace blocks correspond to Conflux epochs. Block tags map to the underlying chain as:
+  - `earliest` → genesis (or fork earliest)
+  - `latest` and `pending` → `latest_state` (except `eth_getTransactionCount(..., "pending")`, which advances past contiguous pending pool transactions)
+  - `safe` → `latest_confirmed`
+  - `finalized` → `latest_finalized`
+- **Block numbers & `eth_blockNumber`:** `eth_blockNumber` returns the `latest_state` epoch height as a hex quantity.
+- **Deferred execution & eSpace packing:** In manual or interval mining mode, remember Conflux's 5-epoch deferred execution window and eSpace's 5-epoch transaction packing cadence (see [How It Works](/docs/how-it-works)).
+- **Forking & state history:** Historical chain and state reads at or before the fork pin are served from the remote eSpace RPC and cached locally, while local client/network stubs still return local values. Local historical state is bounded by `stateHistoryLimit` (see [State & Snapshots](/docs/guides/state-and-snapshots)).
+- **Unsupported methods:** Unlisted methods (such as `eth_sign`, `debug_traceTransaction`, `trace_*`, or `cfx_*`) return JSON-RPC error `-32601` (`Method not found`).
+
+---
+
+## Chain, network & client
+
+| Method | Description & local notes |
+| --- | --- |
+| `eth_chainId` | Returns the eSpace chain ID as a hex quantity (defaults to `"0x7a69"` / `31337`). |
+| `eth_blockNumber` | Returns the current `latest_state` epoch height as a hex quantity. |
+| `eth_syncing` | Always returns `false`. |
+| `eth_protocolVersion` | Always returns `"0x41"`. |
+| `eth_coinbase` | Always returns `"0x0000000000000000000000000000000000000000"`, even after [`xcfx_setCoinbase`](/docs/reference/dev-rpc#xcfx_setcoinbase) (which updates block headers and the `COINBASE` opcode). |
+| `eth_mining` | Always returns `false`. |
+| `eth_hashrate` | Always returns `"0x0"`. |
+| `net_version` | Returns the eSpace chain ID as a decimal string (for example, `"31337"`). |
+| `net_listening` | Always returns `true`. |
+| `net_peerCount` | Always returns `"0x0"`. |
+| `web3_clientVersion` | Returns the node client string (`xcfx-node/v<version>/<target>`). |
+| `web3_sha3` | Returns the Keccak-256 hash of the given `0x` hex bytes. |
+| `rpc_modules` | Returns enabled namespaces (`eth`, `net`, `web3`, `parity`, `rpc`, `txpool`, `xcfx`, `anvil`, `evm`, `hardhat`, all `"1.0"`). |
+
+---
+
+## Blocks, receipts & legacy mining stubs
+
+| Method | Description & local notes |
+| --- | --- |
+| `eth_getBlockByHash` | Returns an eSpace block by pivot hash (transactions as hashes or full objects), or `null`. |
+| `eth_getBlockByNumber` | Returns an eSpace block by block number or tag (`earliest`, `latest`, `pending`, `safe`, `finalized`), or `null`. |
+| `eth_getBlockTransactionCountByHash` | Returns the number of eSpace transactions in the block, or `null`. |
+| `eth_getBlockTransactionCountByNumber` | Returns the number of eSpace transactions in the block, or `null`. |
+| `eth_getBlockReceipts` | Returns all eSpace transaction receipts for a block hash, number, or tag (fails with `-32602` if the block is unknown). Also callable as **`parity_getBlockReceipts`**. |
+| `eth_getUncleCountByBlockHash` | Always returns `"0x0"`. |
+| `eth_getUncleCountByBlockNumber` | Always returns `"0x0"`. |
+| `eth_getUncleByBlockHashAndIndex` | Always returns `null`. |
+| `eth_getUncleByBlockNumberAndIndex` | Always returns `null`. |
+| `eth_submitWork` | Always returns `false`. |
+| `eth_submitHashrate` | Always returns `false`. |
+
+---
+
+## Transactions
+
+| Method | Description & local notes |
+| --- | --- |
+| `eth_getTransactionByHash` | Returns a mined, pending, or forked eSpace transaction by hash, or `null`. |
+| `eth_getTransactionByBlockHashAndIndex` | Returns the eSpace transaction at the given block hash and index, or `null`. |
+| `eth_getTransactionByBlockNumberAndIndex` | Returns the eSpace transaction at the given block number/tag and index, or `null`. |
+| `eth_getTransactionReceipt` | Returns the execution receipt for a mined or forked eSpace transaction, or `null`. |
+| `eth_getRawTransactionByHash` | Returns the RLP-encoded signed eSpace transaction by hash, or `null`. |
+| `eth_getRawTransactionByBlockHashAndIndex` | Returns the raw signed transaction at the given block hash and index, or `null`. |
+| `eth_getRawTransactionByBlockNumberAndIndex` | Returns the raw signed transaction at the given block number/tag and index, or `null`. |
+| `eth_getTransactionBySenderAndNonce` | Returns the eSpace transaction for `(sender, nonce)`, or `null`. `nonce` accepts a hex quantity or JSON integer. |
+
+---
+
+## State
+
+All state queries accept an optional block number, tag, or `{ blockHash, requireCanonical }` object (defaults to `latest`).
+
+| Method | Description & local notes |
+| --- | --- |
+| `eth_getBalance` | Returns an account's Drip balance as a hex quantity. |
+| `eth_getCode` | Returns contract bytecode at the address (`"0x"` if none). |
+| `eth_getStorageAt` | Returns the 32-byte value at a storage slot (zero-filled if unset). |
+| `eth_getTransactionCount` | Returns the account nonce. Passing `"pending"` advances past contiguous pending pool transactions starting from the current state nonce; other tags read committed state. |
+
+---
+
+## Execution & fees
+
+| Method | Description & local notes |
+| --- | --- |
+| `eth_call` | Simulates an eSpace call. Supports optional `blockId`, `stateOverrides` (`balance`, `nonce`, `code`, `state`, `stateDiff`; `movePrecompileTo` is not supported and `state`/`stateDiff` are mutually exclusive), and `blockOverrides` (`number`/`blockNumber`, `difficulty`, `time`/`timestamp`, `gasLimit`, `coinbase`/`feeRecipient`; `baseFee`, `prevRandao`, and `blockHash` are not supported). |
+| `eth_estimateGas` | Estimates execution gas for a transaction. Supports optional `blockId` and `stateOverrides`. |
+| `eth_createAccessList` | Simulates a transaction and returns its EIP-2930 `accessList` and `gasUsed`. Supports optional `blockId` and `stateOverrides`. |
+| `eth_gasPrice` | Returns the current eSpace base gas price from the execution parent header (or the default gas price before any base fee is set). |
+| `eth_maxPriorityFeePerGas` | Estimates the suggested priority fee per gas from recent fee history. |
+| `eth_feeHistory` | Returns `oldestBlock`, `baseFeePerGas`, `gasUsedRatio`, and `reward` percentiles. Returns an empty history when `blockCount` is `0` or `newestBlock` is `"pending"`. |
+
+---
+
+## Accounts, signing & sending
+
+Transactions can be signed with managed local dev accounts or sent from any impersonated address (see [Accounts & Impersonation](/docs/guides/accounts)).
+
+| Method | Description & local notes |
+| --- | --- |
+| `eth_accounts` | Returns all managed local eSpace dev account addresses. |
+| `personal_sign` | Signs an EIP-191 personal message (`[messageHex, address]`) with a managed eSpace account. |
+| `eth_signTypedData_v4` | Signs EIP-712 typed structured data (`[address, typedData]`) with a managed eSpace account. |
+| `eth_signTransaction` | Fills omitted fields and returns the RLP-encoded signed eSpace transaction without submitting it. |
+| `eth_sendTransaction` | Fills omitted fields, signs (or impersonates), submits to the pool, and returns the transaction hash. |
+| `eth_sendTransactionSync` | Same as `eth_sendTransaction`, then waits up to 30 seconds for the transaction receipt. On timeout, fails with code `4` and `data` set to the transaction hash. |
+| `eth_sendRawTransaction` | Submits an RLP-encoded signed eSpace transaction and returns its hash. Also callable as **`eth_submitTransaction`**. |
+| `eth_sendRawTransactionSync` | Submits a raw signed transaction and waits for its receipt (`[rawTx, timeoutMs?]`). `timeoutMs` defaults to and caps at `30000` ms; on timeout, fails with code `4` and `data` set to the transaction hash. |
+
+---
+
+## Logs, filters & subscriptions
+
+See [Subscriptions & Filters](/docs/guides/subscriptions-and-filters) for filter lifecycle, timeout cleanup, and in-process vs. WebSocket delivery.
+
+| Method | Description & local notes |
+| --- | --- |
+| `eth_getLogs` | Queries event logs matching an eSpace filter (`fromBlock`/`toBlock` or `blockHash`, `address`, `topics`). |
+| `eth_newFilter` | Installs a stateful log filter and returns its filter ID. |
+| `eth_newBlockFilter` | Installs a filter that reports newly mined eSpace block hashes. |
+| `eth_newPendingTransactionFilter` | Installs a pending transaction filter. Accepts an optional boolean (`true` for full transaction objects, `false` or omitted for hashes). |
+| `eth_getFilterChanges` | Returns new items since the last poll for the given filter ID. |
+| `eth_getFilterLogs` | Returns all historical logs matching an installed log filter. |
+| `eth_uninstallFilter` | Removes an installed filter and returns whether it existed. |
+| `eth_subscribe` | Supports `newHeads`, `logs` (optional filter), and `newPendingTransactions` (optional `true` for full transaction objects). |
+| `eth_unsubscribe` | Cancels an active subscription by ID and returns whether it existed. |
+
+---
+
+## Transaction pool (`txpool_*` & pending)
+
+| Method | Description & local notes |
+| --- | --- |
+| `txpool_status` | Returns hex counts of `pending` and `queued` eSpace transactions in the pool. |
+| `txpool_content` | Returns all `pending` and `queued` eSpace pool transactions grouped by sender and nonce. |
+| `txpool_contentFrom` | Returns `pending` and `queued` eSpace pool transactions for a single sender address. |
+| `txpool_inspect` | Returns compact string summaries of `pending` and `queued` eSpace pool transactions. |
+| `eth_getAccountPendingTransactions` | Conflux eSpace extension listing pending transactions for an address with optional `startNonce` and `limit`. |
