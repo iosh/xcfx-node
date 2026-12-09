@@ -7,7 +7,7 @@ use thiserror::Error;
 use xcfx_state::State;
 
 use crate::state::{
-  balance::{BalanceChangeError, burn_balance, mint_balance},
+  balance::{BalanceChangeError, burn_balance, display_address, mint_balance},
   state_version::{CommittedStateVersion, StateCandidate, StateVersion},
 };
 
@@ -114,17 +114,22 @@ fn validate_address(address: AddressWithSpace) -> Result<(), StateControlValidat
 /// Input errors detectable before candidate preparation.
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 pub(crate) enum StateControlValidationError {
-  #[error("a transfer must use the same space: from={from:?}, to={to:?}")]
+  #[error(
+    "transfer must use the same Space: from {}, to {}",
+    display_address(*from),
+    display_address(*to)
+  )]
   TransferSpaceMismatch {
     from: AddressWithSpace,
     to: AddressWithSpace,
   },
 
-  #[error("the Native address is not valid for state control: {address:?}")]
+  #[error("invalid Core Space address for state control: {:#x}", .address.address)]
   InvalidNativeAddress { address: AddressWithSpace },
 
   #[error(
-    "nonce exceeds the supported account range for {address:?}: requested={requested}, maximum={maximum}"
+    "nonce exceeds supported range for {}: requested={requested}, maximum={maximum}",
+    display_address(*address)
   )]
   NonceOutOfRange {
     address: AddressWithSpace,
@@ -152,7 +157,8 @@ pub(crate) enum StateControlPreparationError {
   },
 
   #[error(
-    "nonce is below committed state for {address:?}: committed={committed}, requested={requested}"
+    "nonce is below committed state for {}: committed={committed}, requested={requested}",
+    display_address(*address)
   )]
   NonceBelowCommitted {
     address: AddressWithSpace,
