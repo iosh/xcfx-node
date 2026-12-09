@@ -464,6 +464,13 @@ pub(crate) enum ReorgError {
   BlockNumberExhausted,
   #[error("the selected fork point is below the reorg boundary at epoch {boundary}")]
   BelowReorgBoundary { boundary: u64 },
+  #[error(
+    "the resulting latest_state epoch {resulting_latest_state} would fall below the reorg boundary at epoch {boundary}"
+  )]
+  LatestStateBelowReorgBoundary {
+    resulting_latest_state: u64,
+    boundary: u64,
+  },
   #[error("rollback depth {depth} exceeds the {available} local epochs after the fixed origin")]
   InvalidDepth { depth: u64, available: u64 },
   #[error("block offset {offset} must be smaller than reorg depth {depth}")]
@@ -837,6 +844,14 @@ impl NodeRuntime {
       accepted,
       ..
     } = branch;
+    let boundary = self.runtime_state.epoch_positions.reorg_boundary();
+    let resulting_latest_state = history.latest_state_height();
+    if resulting_latest_state < boundary {
+      return Err(ReorgError::LatestStateBelowReorgBoundary {
+        resulting_latest_state,
+        boundary,
+      });
+    }
     let current = &self.runtime_state.history;
     let new_head = Arc::clone(history.execution_head());
     let removed = &current.epochs()[shared + 1..];

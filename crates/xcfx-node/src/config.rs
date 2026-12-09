@@ -121,7 +121,8 @@ pub struct NodeConfig {
   /// Initial block-production mode.
   pub mining: MiningMode,
   /// Epochs behind `latest_state` for local confirmation, independent of consensus risk.
-  /// Zero adds no confirmation delay; the initial baseline still applies.
+  /// Must not exceed `finalized_depth`. Zero adds no confirmation delay; the initial baseline
+  /// and finalized lower bound still apply.
   pub confirmed_depth: u64,
   /// Epochs behind `latest_state` for local finality, independent of PoS decisions.
   /// Zero adds no finality delay; the baseline and monotonicity still apply.
@@ -174,6 +175,9 @@ impl NodeConfig {
     if matches!(self.mining, MiningMode::Interval(interval) if interval.is_zero()) {
       return Err(ConfigError::ZeroMiningInterval);
     }
+    if self.confirmed_depth > self.finalized_depth {
+      return Err(ConfigError::ConfirmedDepthExceedsFinalized);
+    }
     if let Some(fork) = &self.fork {
       fork.validate()?;
     }
@@ -186,6 +190,8 @@ impl NodeConfig {
 pub(crate) enum ConfigError {
   #[error("mining interval must be greater than zero")]
   ZeroMiningInterval,
+  #[error("confirmed depth must not exceed finalized depth")]
+  ConfirmedDepthExceedsFinalized,
   #[error("fork {field} must be an HTTP or HTTPS endpoint with a host")]
   InvalidForkEndpoint { field: &'static str },
 }

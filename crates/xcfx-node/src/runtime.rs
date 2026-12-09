@@ -41,7 +41,6 @@ use crate::{
     AccountKey, TransactionPool, TransactionPoolCheckpoint, TransactionPoolPolicy,
   },
 };
-use cfx_parameters::consensus::DEFERRED_STATE_EPOCH_COUNT;
 use cfx_statedb::{Result as StateResult, global_params::TOTAL_GLOBAL_PARAMS};
 use cfx_types::{Address, AddressWithSpace, H256, U256};
 use cfxkey::KeyPair;
@@ -170,7 +169,6 @@ impl RuntimeState {
     let recovery_from = self
       .epoch_positions
       .reorg_boundary()
-      .saturating_sub(DEFERRED_STATE_EPOCH_COUNT - 1)
       .saturating_sub(recent_depth.max(depths.confirmed));
     let initial = self.history.epochs()[0].epoch_height();
     // Stable selectors and the reset origin can lie outside this window.

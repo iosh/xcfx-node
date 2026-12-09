@@ -61,7 +61,8 @@ pub(super) struct ConfirmationDepths {
 /// Computes positions from initial metadata without modifying the chain.
 ///
 /// `None` initializes from Genesis or Fork metadata on startup and reset.
-/// Otherwise only confirmed may retreat; finalized and checkpoint never retreat.
+/// Otherwise only confirmed may retreat (never below finalized or its initial baseline);
+/// finalized and checkpoint never retreat.
 /// Snapshot revert restores saved positions without deriving them.
 pub(super) fn derive_epoch_positions(
   initial: &EpochRecord,
@@ -102,12 +103,17 @@ pub(super) fn derive_epoch_positions(
   };
   let previous = previous.unwrap_or(baseline);
 
-  let confirmed = baseline
-    .confirmed
-    .advance_to(latest_state.saturating_sub(depths.confirmed));
   let finalized = previous
     .finalized
     .advance_to(latest_state.saturating_sub(depths.finalized));
+  let confirmed_candidate = baseline
+    .confirmed
+    .advance_to(latest_state.saturating_sub(depths.confirmed));
+  let confirmed = if finalized.height > confirmed_candidate.height {
+    finalized
+  } else {
+    confirmed_candidate
+  };
   // The remote checkpoint baseline is independent of remote PoS finality.
   let checkpoint = previous
     .checkpoint
