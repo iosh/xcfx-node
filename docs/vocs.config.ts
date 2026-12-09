@@ -40,6 +40,14 @@ export default defineConfig({
             text: "State & Snapshots",
             link: "/docs/guides/state-and-snapshots",
           },
+          {
+            text: "Reorgs & Graph Controls",
+            link: "/docs/guides/reorgs-and-graph",
+          },
+          {
+            text: "Subscriptions & Filters",
+            link: "/docs/guides/subscriptions-and-filters",
+          },
         ],
       },
       {

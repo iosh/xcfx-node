@@ -297,8 +297,9 @@ In-memory LRU cache limits for fetched remote state and execution commitments:
 
 Local offsets behind `latest_state` used to derive `latest_confirmed` and `latest_finalized` (`latest_state - depth`, floored at `0`):
 
+- `confirmedDepth` must not exceed `finalizedDepth` (otherwise startup fails with `START_FAILED`).
 - In fork mode, neither position drops below the remote network's baseline `latest_confirmed` / `latest_finalized` captured at the fork epoch.
-- During rollbacks and reorgs (`xcfx_rollback`, `xcfx_reorg`), `latest_confirmed` can retreat with `latest_state` (down to the startup baseline), while `latest_finalized` never retreats.
+- During rollbacks and reorgs (`xcfx_rollback`, `xcfx_reorg`, `xcfx_setPivot`), `latest_confirmed` can retreat with `latest_state` (never below `latest_finalized` or the startup baseline), while `latest_finalized` never retreats.
 - Reverting a snapshot (`xcfx_revert`) restores the saved positions, and `xcfx_reset` reinitializes them from the genesis or fork baseline.
 
 #### `stateHistoryLimit`
