@@ -50,6 +50,7 @@ pub(super) fn chain_control(error: ChainControlError, space: Space) -> RpcError 
     },
     error @ (ReorgError::Graph(_)
     | ReorgError::BelowReorgBoundary { .. }
+    | ReorgError::LatestStateBelowReorgBoundary { .. }
     | ReorgError::InvalidDepth { .. }
     | ReorgError::InvalidBlockOffset { .. }
     | ReorgError::ConflictingTransactions { .. }

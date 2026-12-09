@@ -525,15 +525,7 @@ impl NodeRuntime {
   ) -> Result<&EpochExecutionView, StateUnavailable> {
     let epoch_height = self.epoch_height(selector);
     let earliest = self.reset_state.initial_view.record().epoch_height();
-    let latest_readable = match selector {
-      EpochSelector::Confirmed | EpochSelector::Finalized | EpochSelector::Checkpoint => {
-        self.runtime_state.history.optimistic_height()
-      }
-      EpochSelector::Number(_)
-      | EpochSelector::Earliest
-      | EpochSelector::LatestMined
-      | EpochSelector::LatestState => self.runtime_state.history.latest_state_height(),
-    };
+    let latest_readable = self.runtime_state.history.latest_state_height();
 
     if epoch_height < earliest || epoch_height > latest_readable {
       return Err(StateUnavailable { epoch_height });
