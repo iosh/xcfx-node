@@ -1,0 +1,159 @@
+---
+title: Core Space RPC
+description: Supported cfx_*, txpool_*, and debug_* JSON-RPC methods and local node behavior on the Core Space endpoint.
+---
+
+# Core Space RPC [Supported `cfx_*`, `txpool_*`, and `debug_*` methods on the Core Space endpoint.]
+
+The Core Space endpoint (`node.core` or the listener's Core HTTP/WebSocket URL) implements Conflux Core Space JSON-RPC along with the shared [Development RPC](/docs/reference/dev-rpc) controls (except eSpace-only `xcfx_setCode` and `xcfx_setStorageAt`).
+
+```ts
+import { createNode } from "@xcfx/node";
+
+const node = await createNode();
+try {
+  const status = await node.core.request({ method: "cfx_getStatus" });
+  console.log(status.epochNumber, status.chainId);
+} finally {
+  await node.close();
+}
+```
+
+## Local behavior & conventions
+
+- **Addresses:** Inputs expect CIP-37 addresses matching the node's `networkId`. Responses always encode Core Space addresses in simple CIP-37 format (no type/verbose segment).
+- **Default epoch tags:** `cfx_epochNumber` defaults to `latest_mined`. Account, state, protocol, and estimation queries default to `latest_state`.
+- **Deferred execution:** State changes take effect at `latest_state` after Conflux's 5-epoch execution window. In auto-mining mode, `xcfx-node` advances the chain automatically; in manual or interval mode, mine enough blocks for changes to reach `latest_state`.
+- **Forking & state history:** Historical chain and state reads at or before the fork pin are served from the remote Core Space RPC and cached locally (with explicit local exceptions noted below, such as `cfx_getStorageRoot` and cross-pin reward settlement). Local historical state is bounded by `stateHistoryLimit` (see [State & Snapshots](/docs/guides/state-and-snapshots)).
+- **Signing & passwords:** `cfx_sendTransaction`, `cfx_signTransaction`, and `cfx_sign` accept an optional password argument for compatibility and ignore it. Transactions can be sent from managed dev accounts or any impersonated address (see [Accounts & Impersonation](/docs/guides/accounts)).
+- **Unsupported methods:** Unlisted namespaces (such as `pos_*`, `trace_*`, or `eth_*`) return JSON-RPC error `-32601` (`Method not found`).
+
+---
+
+## Chain & status
+
+| Method | Description & local notes |
+| --- | --- |
+| `cfx_clientVersion` | Returns the node client string (`xcfx-node/v<version>/<target>`). |
+| `cfx_getStatus` | Returns current head hash, chain IDs, network ID, epoch/block counts, pending tx count, and `latest_state` / `latest_checkpoint` / `latest_confirmed` / `latest_finalized` positions. |
+| `cfx_epochNumber` | Returns the epoch height for an optional epoch tag (defaults to `latest_mined`). |
+| `cfx_getBestBlockHash` | Returns the current pivot head block hash. |
+| `cfx_getConfirmationRiskByHash` | Deterministic local approximation: `"0x0"` for epoch `0`, `(2^256 - 1) / 100,000,000` at or below `latest_confirmed`, `(2^256 - 1) / 10,000` above it, or `null` for detached/unknown blocks. |
+| `cfx_getBlockRewardInfo` | Returns block rewards settled 12 epochs after the target epoch. Fails with `-32602` until `epoch + 12` reaches `latest_state` (after which epoch `0` returns `[]`), proxies settled remote epochs in fork mode, and returns `-32000` for remote epochs whose 12-epoch settlement crosses the fork pin. |
+
+---
+
+## Blocks & transactions
+
+| Method | Description & local notes |
+| --- | --- |
+| `cfx_getBlocksByEpoch` | Returns all block hashes in the given epoch (pivot block last). |
+| `cfx_getSkippedBlocksByEpoch` | Returns skipped block hashes in the given epoch. |
+| `cfx_getBlockByHash` | Returns a block by hash (transactions as hashes or full objects). Also resolves detached blocks created with `xcfx_createBlock`. |
+| `cfx_getBlockByEpochNumber` | Returns the pivot block for the given epoch tag or number. |
+| `cfx_getBlockByBlockNumber` | Returns a block by sequential Core block number. |
+| `cfx_getBlockByHashWithPivotAssumption` | Returns a full block if it belongs to the specified epoch under the given pivot hash assumption; fails with `-32602` if the assumption does not hold. |
+| `cfx_getTransactionByHash` | Returns a mined, pending, or forked Core Space transaction by hash, or `null`. |
+| `cfx_getTransactionReceipt` | Returns the execution receipt for a mined or forked transaction, or `null`. |
+| `cfx_getEpochReceipts` | Accepts an epoch tag/number or block hash and an optional boolean to include eSpace receipts (defaults to `false`). |
+| `cfx_checkBalanceAgainstTransaction` | Checks whether an account and sponsor can cover a transaction's gas and storage collateral at an optional epoch (defaults to `latest_state`). |
+
+---
+
+## Account & state
+
+`cfx_getBalance`, `cfx_getNextNonce`, `cfx_getCode`, and `cfx_getStorageAt` accept either an epoch tag/number or a block hash selector. The remaining Core-specific account queries accept an epoch tag or number.
+
+| Method | Description & local notes |
+| --- | --- |
+| `cfx_getBalance` | Returns an account's Drip balance. |
+| `cfx_getNextNonce` | Returns the next state nonce for an account. |
+| `cfx_getCode` | Returns contract bytecode at the address (`"0x"` if none). |
+| `cfx_getStorageAt` | Returns the 32-byte value at a storage slot, or `null` if the slot is unset. |
+| `cfx_getStorageRoot` | Returns local storage root hashes (`delta`, `intermediate`, `snapshot`). Returns `-32000` on forked remote epochs (or unsupported states) and `-32602` if the requested epoch state is pruned or unavailable. |
+| `cfx_getAccount` | Returns full Core account metadata (balance, nonce, code hash, staking, collateral, admin, accumulated interest). |
+| `cfx_getAdmin` | Returns the contract admin CIP-37 address, or `null`. |
+| `cfx_getSponsorInfo` | Returns gas and collateral sponsor addresses, balances, bounds, and unused storage points. |
+| `cfx_getStakingBalance` | Returns the account's staked CFX balance in Drip. |
+| `cfx_getDepositList` | Returns the account's staking deposit entries. |
+| `cfx_getVoteList` | Returns the account's governance vote lock entries. |
+| `cfx_getCollateralForStorage` | Returns Drip locked as storage collateral for the account. |
+
+---
+
+## Protocol & economics
+
+All methods below accept an optional epoch tag or number (defaults to `latest_state`).
+
+| Method | Description & local notes |
+| --- | --- |
+| `cfx_getInterestRate` | Returns the current annualized staking interest rate. |
+| `cfx_getAccumulateInterestRate` | Returns the accumulated interest rate. |
+| `cfx_getPoSEconomics` | Returns PoS economics summary (`totalPosStakingTokens`, `distributablePosInterest`, `lastDistributeBlock`). |
+| `cfx_getSupplyInfo` | Returns `totalIssued`, `totalCirculating`, `totalStaking`, `totalCollateral`, and `totalEspaceTokens`. |
+| `cfx_getCollateralInfo` | Returns storage collateral point statistics (`totalStorageTokens`, `convertedStoragePoints`, `usedStoragePoints`). |
+| `cfx_getFeeBurnt` | Returns cumulative burnt transaction fees. |
+| `cfx_getParamsFromVote` | Returns active governance vote parameters (`powBaseReward`, `interestRate`, `storagePointProp`, `baseFeeShareProp`). |
+
+---
+
+## Execution, fees & signing
+
+| Method | Description & local notes |
+| --- | --- |
+| `cfx_call` | Simulates a call without modifying state; accepts an optional epoch or block hash (defaults to `latest_state`). |
+| `cfx_estimateGasAndCollateral` | Estimates execution gas and storage collateral at an optional epoch (defaults to `latest_state`). Reports the suggested gas limit in both `gasLimit` and `gasUsed`. |
+| `cfx_gasPrice` | Estimates gas price by sampling recent ordered local/forked Core blocks. |
+| `cfx_maxPriorityFeePerGas` | Computes the average median priority fee across recent fee history blocks. |
+| `cfx_feeHistory` | Returns base fees, gas ratios, and reward percentiles. Rejects `latest_mined` with `-32602`; `blockCount = 0` returns an empty history. |
+| `cfx_accounts` | Returns all managed local Core Space dev account addresses. |
+| `cfx_sendRawTransaction` | Submits an RLP-encoded signed Core Space transaction and returns its hash. |
+| `cfx_sendTransaction` | Fills omitted fields, signs using a managed key (or impersonates), submits to the pool, and returns the transaction hash. |
+| `cfx_signTransaction` | Fills omitted fields and returns the RLP-encoded signed transaction without submitting it. |
+| `cfx_sign` | Signs arbitrary bytes with a managed Core Space account and returns a 65-byte signature. |
+
+---
+
+## Logs, filters & subscriptions
+
+See [Subscriptions & Filters](/docs/guides/subscriptions-and-filters) for filter lifecycle, timeout cleanup, and in-process vs. WebSocket delivery.
+
+| Method | Description & local notes |
+| --- | --- |
+| `cfx_getLogs` | Queries event logs matching a Core Space filter (epoch range or block hashes, addresses, topics, optional `limit`). |
+| `cfx_newFilter` | Installs a stateful log filter and returns its filter ID. |
+| `cfx_newBlockFilter` | Installs a filter that reports newly mined Core Space block hashes. |
+| `cfx_newPendingTransactionFilter` | Installs a filter that reports newly accepted Core Space pending transaction hashes. |
+| `cfx_getFilterChanges` | Returns new items since the last poll for the given filter ID. |
+| `cfx_getFilterLogs` | Returns all historical logs matching an installed log filter. |
+| `cfx_uninstallFilter` | Removes an installed filter and returns whether it existed. |
+| `cfx_subscribe` | Supports `newHeads`, `logs` (optional filter), `newPendingTransactions`, and `epochs` (`latest_mined` or `latest_state`). |
+| `cfx_unsubscribe` | Cancels an active subscription by ID and returns whether it existed. |
+
+---
+
+## Transaction pool (`txpool_*`)
+
+| Method | Description & local notes |
+| --- | --- |
+| `txpool_status` | Returns counts across the shared transaction pool (`ready` accounts, total retained transactions in `deferred` and `unexecuted`, and `"0x0"` for `received`). |
+| `txpool_nextNonce` | Returns the next usable nonce for a Core Space address, advancing past contiguous pending pool transactions starting from the current state nonce. |
+| `txpool_transactionByAddressAndNonce` | Returns a pending Core Space transaction for `(address, nonce)`, or `null`. |
+| `txpool_pendingNonceRange` | Returns the minimum and maximum pending nonces for a Core Space address. |
+| `txpool_txWithPoolInfo` | Returns pool status metadata for a pending transaction hash. |
+| `txpool_accountPendingInfo` | Returns pending summary for a Core Space account. Also callable as **`cfx_getAccountPendingInfo`**. |
+| `txpool_accountPendingTransactions` | Lists pending transactions for a Core Space account with optional `startNonce` and `limit`. Also callable as **`cfx_getAccountPendingTransactions`**. |
+
+---
+
+## Debug (`debug_*`)
+
+| Method | Description & local notes |
+| --- | --- |
+| `debug_inspectTxPool` | Returns compact string summaries of pool transactions (across the shared pool when omitted, or filtered to a single Core Space address). |
+| `debug_txPoolContent` | Returns full pool transactions grouped by sender (across the shared pool when omitted, or filtered to a single Core Space address). |
+| `debug_txPoolAccountTransactions` | Returns full pending pool transactions for a single Core Space address. |
+| `debug_clearTxPool` | Clears all pending transactions from the shared transaction pool across **both** Core Space and eSpace. |
+| `debug_currentSyncPhase` | Always returns `"NormalSyncPhase"`. |
+| `debug_getTransactionsByEpoch` | Returns transactions executed in the given epoch number. |
+| `debug_getTransactionsByBlock` | Returns executed transactions in the given block hash (`[]` for skipped blocks); fails with `-32602` if the block is unknown or detached. |
