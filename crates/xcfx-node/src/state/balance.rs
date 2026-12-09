@@ -17,27 +17,57 @@ pub(crate) enum SupplyCounter {
   TotalEvmToken,
 }
 
+impl fmt::Display for SupplyCounter {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::TotalIssued => formatter.write_str("total issued supply"),
+      Self::TotalEvmToken => formatter.write_str("eSpace total supply"),
+    }
+  }
+}
+
+pub(crate) fn display_address(address: AddressWithSpace) -> impl fmt::Display {
+  struct DisplayAddress(AddressWithSpace);
+
+  impl fmt::Display for DisplayAddress {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+      match self.0.space {
+        Space::Native => write!(formatter, "Core Space address {:#x}", self.0.address),
+        Space::Ethereum => write!(formatter, "eSpace address {:#x}", self.0.address),
+      }
+    }
+  }
+
+  DisplayAddress(address)
+}
+
 /// Display and Debug omit backend diagnostics; sources retain the original cause.
 #[derive(Error)]
 pub(crate) enum BalanceChangeError {
   #[error("balance state access failed")]
   State(#[from] cfx_statedb::Error),
 
-  #[error("insufficient balance for {address:?}: requested={requested}, available={available}")]
+  #[error(
+    "insufficient balance for {}: requested={requested}, available={available}",
+    display_address(*address)
+  )]
   InsufficientBalance {
     address: AddressWithSpace,
     requested: U256,
     available: U256,
   },
 
-  #[error("balance overflow for {address:?}: current={current}, amount={amount}")]
+  #[error(
+    "balance overflow for {}: current={current}, amount={amount}",
+    display_address(*address)
+  )]
   BalanceOverflow {
     address: AddressWithSpace,
     current: U256,
     amount: U256,
   },
 
-  #[error("supply overflow for {counter:?}: current={current}, amount={amount}")]
+  #[error("supply overflow for {counter}: current={current}, amount={amount}")]
   SupplyOverflow {
     counter: SupplyCounter,
     current: U256,
