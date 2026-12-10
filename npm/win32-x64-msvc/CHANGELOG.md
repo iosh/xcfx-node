@@ -1,5 +1,12 @@
 # @xcfx/node-win32-x64-msvc
 
+## 0.9.0
+
+### Minor Changes
+
+- 69a4ce2: Update the binary that `@xcfx/node` uses to run Core Space and eSpace directly
+  in Node.js. The binary also supports RPC over HTTP and WebSocket.
+
 ## 0.8.0
 
 ### Minor Changes
