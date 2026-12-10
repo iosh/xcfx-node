@@ -231,9 +231,27 @@ export function EpochTimeline() {
             strokeWidth="3"
             strokeLinecap="round"
           />
-          <circle cx="154" cy={axisY} r="1.5" fill="var(--vocs-color-success)" opacity="0.6" />
-          <circle cx="161" cy={axisY} r="1.5" fill="var(--vocs-color-success)" opacity="0.6" />
-          <circle cx="168" cy={axisY} r="1.5" fill="var(--vocs-color-success)" opacity="0.6" />
+          <circle
+            cx="154"
+            cy={axisY}
+            r="1.5"
+            fill="var(--vocs-color-success)"
+            opacity="0.6"
+          />
+          <circle
+            cx="161"
+            cy={axisY}
+            r="1.5"
+            fill="var(--vocs-color-success)"
+            opacity="0.6"
+          />
+          <circle
+            cx="168"
+            cy={axisY}
+            r="1.5"
+            fill="var(--vocs-color-success)"
+            opacity="0.6"
+          />
           <line
             x1="178"
             y1={axisY}
