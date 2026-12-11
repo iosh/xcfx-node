@@ -71,8 +71,9 @@ impl NativeCreateNodeResult {
 #[napi(object, object_from_js = false)]
 pub struct NativeForkInfo {
   /// Endpoint origins omit user information, paths, query strings, and fragments.
-  pub core_origin: String,
-  pub espace_origin: String,
+  /// Omitted when restoring a forked state file offline without remote endpoints.
+  pub core_origin: Option<String>,
+  pub espace_origin: Option<String>,
   pub chain_id: u32,
   pub espace_chain_id: u32,
   pub network_id: String,
@@ -137,10 +138,13 @@ impl CreationData {
       },
       fork: info.fork().map(|fork| {
         let ids = fork.chain_ids();
-        let origins = fork_origins.expect("fork startup information must have source endpoints");
+        let (core_origin, espace_origin) = match fork_origins {
+          Some(origins) => (Some(origins.core), Some(origins.espace)),
+          None => (None, None),
+        };
         NativeForkInfo {
-          core_origin: origins.core,
-          espace_origin: origins.espace,
+          core_origin,
+          espace_origin,
           chain_id: ids.chain_id,
           espace_chain_id: ids.espace_chain_id,
           network_id: ids.network_id.to_string(),

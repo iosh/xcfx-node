@@ -103,9 +103,12 @@ export interface NativeForkCacheOptions {
 
 /** Remote source identity before local overrides, with the fixed baseline position. */
 export interface NativeForkInfo {
-  /** Endpoint origins omit user information, paths, query strings, and fragments. */
-  coreOrigin: string
-  espaceOrigin: string
+  /**
+   * Endpoint origins omit user information, paths, query strings, and fragments.
+   * Omitted when restoring a forked state file offline without remote endpoints.
+   */
+  coreOrigin?: string
+  espaceOrigin?: string
   chainId: number
   espaceChainId: number
   networkId: string

@@ -76,11 +76,15 @@ export function formatStartup(output: StartupOutput): string {
   lines.push(`Mining: ${mining}`);
   if (output.fork !== undefined) {
     const fork = output.fork;
-    lines.push(
-      "",
-      `Fork Core: ${fork.coreOrigin}`,
-      `Fork eSpace: ${fork.espaceOrigin}`,
-    );
+    if (fork.coreOrigin !== undefined && fork.espaceOrigin !== undefined) {
+      lines.push(
+        "",
+        `Fork Core: ${fork.coreOrigin}`,
+        `Fork eSpace: ${fork.espaceOrigin}`,
+      );
+    } else {
+      lines.push("", "Fork mode: offline (cached state)");
+    }
     lines.push(
       `Fork epoch: ${fork.epochHeight}`,
       `Fork pivot: ${fork.pivotHash}`,
