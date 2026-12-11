@@ -625,8 +625,8 @@ impl ForkRpc {
 
 /// Owned keys for state entries exposed by the remote RPC methods.
 /// Every key selects one corresponding state-value variant.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(super) enum StateKey {
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(crate) enum StateKey {
   Account(AddressWithSpace),
   Code {
     address: AddressWithSpace,

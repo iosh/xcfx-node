@@ -52,6 +52,40 @@ function mergeNodeOptions(
     node.finalizedDepth = args.finalizedDepth;
   if (args.stateHistoryLimit !== undefined)
     node.stateHistoryLimit = args.stateHistoryLimit;
+  if (args.state !== undefined) node.state = args.state;
+  if (args.loadState !== undefined) node.loadState = args.loadState;
+  if (args.dumpState !== undefined) node.dumpState = args.dumpState;
+  if (args.stateInterval !== undefined)
+    node.stateIntervalMs = secondsToMs(
+      args.stateInterval,
+      "--state-interval",
+      true,
+    );
+  if (args.preserveHistoricalStates !== undefined)
+    node.preserveHistoricalStates = args.preserveHistoricalStates;
+  if (
+    node.state !== undefined &&
+    (node.loadState !== undefined || node.dumpState !== undefined)
+  )
+    throw new CliUsageError(
+      "--state conflicts with --load-state and --dump-state.",
+    );
+  if (
+    node.stateIntervalMs !== undefined &&
+    node.state === undefined &&
+    node.dumpState === undefined
+  )
+    throw new CliUsageError(
+      "--state-interval requires --state or --dump-state.",
+    );
+  if (
+    node.preserveHistoricalStates === true &&
+    node.state === undefined &&
+    node.dumpState === undefined
+  )
+    throw new CliUsageError(
+      "--preserve-historical-states requires --state or --dump-state.",
+    );
 
   node.accounts = mergeAccounts(file.accounts, args);
   node.mining = mergeMining(file.mining, args);

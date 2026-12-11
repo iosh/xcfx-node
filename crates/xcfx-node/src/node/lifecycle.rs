@@ -178,6 +178,19 @@ impl Lifecycle {
     }
   }
 
+  pub(super) async fn wait_for_start(&self) -> bool {
+    loop {
+      let changed = self.changed.notified();
+      tokio::pin!(changed);
+      changed.as_mut().enable();
+      match self.status() {
+        NodeStatus::Starting => changed.await,
+        NodeStatus::Ready => return true,
+        _ => return false,
+      }
+    }
+  }
+
   pub(super) async fn closed(&self) -> Result<(), NodeError> {
     loop {
       let changed = self.changed.notified();

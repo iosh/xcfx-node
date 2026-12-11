@@ -18,6 +18,11 @@ use super::{
   EspaceTransactionView, MinedBlockView, MinedTransactionView, TransactionReceiptView,
 };
 
+/// The queryable state lags the mined tip and cannot precede the chain origin.
+pub(crate) fn latest_state_height(origin: BlockHeight, head: BlockHeight) -> BlockHeight {
+  origin.max(head.saturating_sub(DEFERRED_STATE_EPOCH_COUNT - 1))
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct BlockLocation {
   epoch_height: BlockHeight,
@@ -112,6 +117,28 @@ impl ChainHistory {
       espace_transaction_locations: HashMap::new(),
       espace_sender_nonce_locations: HashMap::new(),
     }
+  }
+
+  /// Rebuilds the indexes independently of the current active branch.
+  pub(crate) fn from_records(
+    epochs: &[Arc<EpochRecord>],
+    states: OrdMap<BlockHeight, Arc<EpochExecutionView>>,
+  ) -> Result<Self, &'static str> {
+    let (origin, epochs) = epochs.split_first().ok_or("chain history has no origin")?;
+    let head = epochs.last().unwrap_or(origin).epoch_height();
+    if !states.contains_key(&head) {
+      return Err("state for the execution head is missing");
+    }
+
+    let mut history = Self::from_initial_record(Arc::clone(origin), states);
+    for epoch in epochs {
+      history.try_append_record(Arc::clone(epoch))?;
+    }
+    Ok(history)
+  }
+
+  pub(crate) fn states(&self) -> &OrdMap<BlockHeight, Arc<EpochExecutionView>> {
+    &self.states
   }
 
   pub(crate) fn epochs(&self) -> &[Arc<EpochRecord>] {
@@ -228,22 +255,28 @@ impl ChainHistory {
   }
 
   fn append_record(&mut self, view: Arc<EpochRecord>) {
-    let artifacts = view.local_artifacts();
+    self
+      .try_append_record(view)
+      .expect("an executed epoch must extend the committed history");
+  }
+
+  fn try_append_record(&mut self, view: Arc<EpochRecord>) -> Result<(), &'static str> {
+    let artifacts = view
+      .artifacts()
+      .ok_or("an appended epoch must be executed locally")?;
     let epoch_height = view.epoch_height();
     let expected_epoch_height = self
       .optimistic_height()
       .checked_add(1)
-      .expect("a committed parent must permit a subsequent epoch height");
+      .ok_or("epoch height overflow")?;
 
-    assert_eq!(
-      epoch_height, expected_epoch_height,
-      "an executed epoch append must contain the next epoch height",
-    );
-    assert_eq!(
-      artifacts.start_block_number,
-      self.head_record().next_epoch_start_block_number(),
-      "an executed epoch must continue the cumulative Core block number",
-    );
+    if epoch_height != expected_epoch_height {
+      return Err("non-contiguous epoch heights");
+    }
+    if self.head_record().pivot_block_number().checked_add(1) != Some(artifacts.start_block_number)
+    {
+      return Err("non-contiguous cumulative Core block numbers");
+    }
 
     let mut block_locations = HashMap::with_capacity(artifacts.ordered_blocks.len());
     let mut transaction_locations = HashMap::new();
@@ -255,14 +288,11 @@ impl ChainHistory {
         block_index: BlockIndex::Ordered(block_index),
       };
 
-      assert!(
-        !self.block_locations.contains_key(&block_hash),
-        "a committed block hash must not already exist in history",
-      );
-      assert!(
-        block_locations.insert(block_hash, block_location).is_none(),
-        "a committed epoch must not contain duplicate block hashes",
-      );
+      if self.block_locations.contains_key(&block_hash)
+        || block_locations.insert(block_hash, block_location).is_some()
+      {
+        return Err("duplicate block hash in chain history");
+      }
 
       for result in block.transaction_receipts() {
         if result.receipt().tx_skipped() {
@@ -275,37 +305,31 @@ impl ChainHistory {
           transaction_index: result.block_transaction_index(),
         };
 
-        assert!(
-          !self.transaction_locations.contains_key(&transaction_hash),
-          "an executed transaction hash must not already exist in history",
-        );
-        assert!(
-          transaction_locations
+        if self.transaction_locations.contains_key(&transaction_hash)
+          || transaction_locations
             .insert(transaction_hash, transaction_location)
-            .is_none(),
-          "a committed epoch must not execute a transaction hash twice",
-        );
+            .is_some()
+        {
+          return Err("duplicate executed transaction hash in chain history");
+        }
       }
     }
 
     for (index, block) in artifacts.skipped_blocks.iter().enumerate() {
       let hash = block.runtime_block().hash();
-      assert!(
-        !self.block_locations.contains_key(&hash),
-        "a skipped block cannot already belong to history"
-      );
-      assert!(
-        block_locations
+      if self.block_locations.contains_key(&hash)
+        || block_locations
           .insert(
             hash,
             BlockLocation {
               epoch_height,
               block_index: BlockIndex::Skipped(index),
-            }
+            },
           )
-          .is_none(),
-        "a skipped block cannot also execute in the epoch"
-      );
+          .is_some()
+      {
+        return Err("duplicate skipped block hash in chain history");
+      }
     }
 
     let mut espace_transaction_locations = HashMap::new();
@@ -316,16 +340,13 @@ impl ChainHistory {
         epoch_height,
         transaction_index,
       };
-      assert!(
-        !self.espace_transaction_locations.contains_key(&hash),
-        "an eSpace transaction hash must not already exist in history",
-      );
-      assert!(
-        espace_transaction_locations
-          .insert(hash, location,)
-          .is_none(),
-        "an epoch must not contain duplicate eSpace transaction hashes",
-      );
+      if self.espace_transaction_locations.contains_key(&hash)
+        || espace_transaction_locations
+          .insert(hash, location)
+          .is_some()
+      {
+        return Err("duplicate projected eSpace transaction hash in chain history");
+      }
       // Phantom entries may repeat sender/nonce. Projection order selects the last match.
       espace_sender_nonce_locations.insert(
         (transaction.sender(), *transaction.transaction().nonce()),
@@ -354,6 +375,7 @@ impl ChainHistory {
     self
       .espace_sender_nonce_locations
       .extend(espace_sender_nonce_locations);
+    Ok(())
   }
 
   pub(crate) fn epoch_at_height(&self, epoch_height: BlockHeight) -> Option<&Arc<EpochRecord>> {
@@ -404,10 +426,9 @@ impl ChainHistory {
   }
 
   pub(crate) fn latest_state_height(&self) -> BlockHeight {
-    self.initial_epoch().epoch_height().max(
-      self
-        .optimistic_height()
-        .saturating_sub(DEFERRED_STATE_EPOCH_COUNT - 1),
+    latest_state_height(
+      self.initial_epoch().epoch_height(),
+      self.optimistic_height(),
     )
   }
 

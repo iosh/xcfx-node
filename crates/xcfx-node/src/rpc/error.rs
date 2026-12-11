@@ -74,6 +74,7 @@ pub(super) fn fork_error(error: ForkReadError) -> RpcError {
       data: None,
     },
     ForkReadError::ServiceStopped => RpcError::internal(),
+    ForkReadError::OfflineUnavailable => processing_error(&error.to_string()),
     _ => processing_error("Remote query failed"),
   }
 }

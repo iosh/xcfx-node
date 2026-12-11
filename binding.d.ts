@@ -38,6 +38,8 @@ export declare class NativeNode {
    * Rejects with CLOSE_FAILED if the service reports a retained or cleanup failure.
    */
   close(): Promise<undefined>
+  /** Atomically saves the current state and returns the actual output path. */
+  dumpState(path?: string | undefined | null): Promise<string>
 }
 
 /**
@@ -181,6 +183,14 @@ export interface NativeNodeOptions {
    * Execution dependencies and saved snapshots retain additional states as needed.
    */
   stateHistoryLimit?: number
+  /** Load when present and save to the same path. */
+  state?: string
+  loadState?: string
+  dumpState?: string
+  /** Zero disables periodic saves. Omit to use the core default. */
+  stateIntervalMs?: number
+  /** Save all available historical state versions instead of only the active recovery window. */
+  preserveHistoricalStates?: boolean
   filterIdleTimeoutMs?: number
   /** Enables this instance's runtime logs on stderr. */
   logging?: boolean

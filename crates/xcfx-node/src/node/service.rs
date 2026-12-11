@@ -4,21 +4,26 @@ use std::{
   future::Future,
   mem,
   panic::{AssertUnwindSafe, catch_unwind},
+  path::PathBuf,
   pin::Pin,
   sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
   },
   thread,
+  time::Duration,
 };
 
 use tokio::{
   runtime::{Builder, Runtime},
-  sync::{mpsc, oneshot, watch},
+  sync::{Mutex, OwnedMutexGuard, mpsc, oneshot, watch},
   task::{JoinError, JoinHandle, JoinSet},
 };
 
-use crate::config::{MiningMode, NodeConfig};
+use crate::{
+  StateDumpError,
+  config::{MiningMode, NodeConfig},
+};
 
 use super::{
   NodeError, NodeEvent, NodeStartError,
@@ -37,6 +42,12 @@ pub(crate) type NodeEvents = mpsc::UnboundedReceiver<NodeEvent>;
 
 type IoTask = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
+pub(super) struct StateWriter {
+  pub(super) path: Option<PathBuf>,
+  pub(super) gate: Arc<Mutex<()>>,
+  pub(super) preserve_historical_states: bool,
+}
+
 /// The unique instance owner. Dropping it starts the same cleanup as `close`.
 /// Cloned handles and background tasks do not keep this owner alive.
 pub(crate) struct NodeService {
@@ -48,7 +59,7 @@ impl NodeService {
   /// Startup failure awaits resource cleanup; dropping this future also initiates
   /// cleanup, which continues independently of the caller.
   pub(crate) async fn start<F, Fut>(
-    config: NodeConfig,
+    mut config: NodeConfig,
     io_service: F,
   ) -> Result<Self, NodeStartError>
   where
@@ -60,33 +71,44 @@ impl NodeService {
       // Initialization must not consume the first scheduling interval.
       interval_deadline(period)?;
     }
+    if let Some(state) = &mut config.state_file {
+      state
+        .make_paths_absolute()
+        .map_err(NodeStartError::StateFilePath)?;
+    }
     let lifecycle = Arc::new(Lifecycle::new());
     let (requests, receiver) = mpsc::channel(COMMAND_QUEUE_CAPACITY);
     let (events, event_receiver) = mpsc::unbounded_channel();
     let (io_tasks, task_receiver) = mpsc::unbounded_channel();
     let (ready, started) = oneshot::channel();
+    let state_file = config.state_file.as_ref();
     let service = Self {
       handle: NodeHandle {
-        requests: requests.clone(),
+        requests,
         lifecycle: Arc::clone(&lifecycle),
         next_message: Arc::new(AtomicU64::new(1)),
         io_tasks,
+        state_writer: Arc::new(StateWriter {
+          path: state_file.and_then(|state| state.dump_path.clone()),
+          gate: Arc::default(),
+          preserve_historical_states: state_file
+            .is_some_and(|state| state.preserve_historical_states),
+        }),
       },
     };
 
-    let io_lifecycle = Arc::clone(&lifecycle);
     let io_handle = service.handle();
+    let io_node = io_handle.clone();
     if let Err(source) = thread::Builder::new()
       .name("xcfx-io".into())
       .spawn(move || {
         run_io(
           config,
-          requests,
+          io_node,
           receiver,
           events,
           task_receiver,
           ready,
-          io_lifecycle,
           move || io_service(io_handle, event_receiver),
         )
       })
@@ -156,11 +178,37 @@ pub(crate) struct NodeHandle {
   lifecycle: Arc<Lifecycle>,
   next_message: Arc<AtomicU64>,
   io_tasks: mpsc::UnboundedSender<IoTask>,
+  state_writer: Arc<StateWriter>,
 }
 
 impl NodeHandle {
   pub(crate) fn status(&self) -> NodeStatus {
     self.lifecycle.status()
+  }
+
+  pub(crate) async fn dump_state(&self, path: Option<PathBuf>) -> Result<PathBuf, StateDumpError> {
+    self.check_ready().map_err(RequestError::from)?;
+    let path = path
+      .or_else(|| self.state_writer.path.clone())
+      .ok_or(StateDumpError::NotConfigured)?;
+    if path.as_os_str().is_empty() {
+      return Err(StateDumpError::EmptyPath);
+    }
+    let guard = Arc::clone(&self.state_writer.gate).lock_owned().await;
+    self.write_state(path, guard).await
+  }
+
+  async fn write_state(
+    &self,
+    path: PathBuf,
+    guard: OwnedMutexGuard<()>,
+  ) -> Result<PathBuf, StateDumpError> {
+    let preserve = self.state_writer.preserve_historical_states;
+    self
+      .call(move |call| call.spawn_state_save(path, guard, preserve))
+      .await?
+      .await
+      .map_err(StateDumpError::WriterStopped)?
   }
 
   /// Executes one typed operation through the same queue as batched messages.
@@ -437,17 +485,22 @@ impl IoProgress {
 
 fn run_io<F, Fut>(
   config: NodeConfig,
-  requests: mpsc::Sender<Work>,
+  node: NodeHandle,
   receiver: mpsc::Receiver<Work>,
   events: mpsc::UnboundedSender<NodeEvent>,
   task_receiver: mpsc::UnboundedReceiver<IoTask>,
   ready: oneshot::Sender<Result<(), NodeStartError>>,
-  lifecycle: Arc<Lifecycle>,
   io_service: F,
 ) where
   F: FnOnce() -> Fut,
   Fut: Future<Output = ()> + Send + 'static,
 {
+  let lifecycle = Arc::clone(&node.lifecycle);
+  let periodic = config
+    .state_file
+    .as_ref()
+    .and_then(|config| config.periodic_interval())
+    .map(|period| (period, events.clone()));
   // Keep resource ownership outside the unwind boundary so an IO panic cannot
   // detach a worker that is still waiting on Fork reads.
   let mut runtime = None;
@@ -478,6 +531,7 @@ fn run_io<F, Fut>(
     let (finished, finishing) = oneshot::channel();
     let worker_io = io.clone();
     let worker_lifecycle = Arc::clone(&lifecycle);
+    let writer = Arc::clone(&node.state_writer);
     execution = Some(
       thread::Builder::new()
         .name("xcfx-execution".into())
@@ -491,6 +545,7 @@ fn run_io<F, Fut>(
               schedule,
               started,
               Arc::clone(&worker_lifecycle),
+              writer,
             )
           }))
           .unwrap_or_else(|_| {
@@ -508,8 +563,17 @@ fn run_io<F, Fut>(
     );
     progress.started = Some(starting);
     progress.finished = Some(finishing);
-    progress.timer = Some(io.spawn(run_timer(requests, schedules, Arc::clone(&lifecycle))));
+    progress.timer = Some(io.spawn(run_timer(
+      node.requests.clone(),
+      schedules,
+      Arc::clone(&lifecycle),
+    )));
     progress.service = Some(io.spawn(io_service()));
+    if let Some((period, periodic_events)) = periodic {
+      progress
+        .tasks
+        .spawn_on(run_state_timer(node, periodic_events, period), &io);
+    }
     runtime
       .as_ref()
       .expect("the IO owner retains its runtime")
@@ -558,6 +622,46 @@ fn run_io<F, Fut>(
     &lifecycle,
   );
   lifecycle.finish(Ok(()));
+}
+
+async fn run_state_timer(
+  node: NodeHandle,
+  events: mpsc::UnboundedSender<NodeEvent>,
+  period: Duration,
+) {
+  let Some(path) = node.state_writer.path.clone() else {
+    return;
+  };
+  if !node.lifecycle.wait_for_start().await {
+    return;
+  }
+  let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+  ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+  let mut active: Option<JoinHandle<Result<PathBuf, StateDumpError>>> = None;
+  loop {
+    tokio::select! {
+      biased;
+      _ = node.stopped() => break,
+      result = async { active.as_mut().expect("the periodic write is active").await }, if active.is_some() => {
+        active = None;
+        if let Err(error) = result.map_err(StateDumpError::WriterStopped).and_then(|result| result)
+          && node.status() == NodeStatus::Ready
+        {
+          let _ = events.send(NodeEvent::StateSaveFailed(error));
+        }
+      }
+      _ = ticker.tick() => {
+        if active.is_none() && let Ok(guard) = Arc::clone(&node.state_writer.gate).try_lock_owned() {
+          let node = node.clone();
+          let path = path.clone();
+          active = Some(tokio::spawn(async move { node.write_state(path, guard).await }));
+        }
+      }
+    }
+  }
+  if let Some(active) = active {
+    let _ = active.await;
+  }
 }
 
 fn dispose_io(runtime: &mut Option<Runtime>, lifecycle: &Lifecycle) {

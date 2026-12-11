@@ -135,7 +135,7 @@ impl NodeRuntime {
       .core_epoch_number(selector)
       .ok_or(EpochNumberTooLarge)?;
     let paying_height = height.checked_add(crate::rewards::REWARD_EPOCH_DELAY);
-    if let Some(client) = self.reset_state.initial_view.record().fork_client()
+    if let Some(client) = self.reset_state.origin_record().fork_client()
       && height != 0
       && height <= client.base().epoch_height
     {
@@ -411,7 +411,7 @@ impl NodeRuntime {
       .core_epoch_number(EpochSelector::Number(epoch_height))
       .ok_or(EpochNumberTooLarge)?;
 
-    if let Some(client) = self.reset_state.initial_view.record().fork_client()
+    if let Some(client) = self.reset_state.origin_record().fork_client()
       && epoch_height <= client.base().epoch_height
     {
       return Ok(CoreDebugTransactionsSource::ForkEpoch {
@@ -460,8 +460,7 @@ impl NodeRuntime {
 
     self
       .reset_state
-      .initial_view
-      .record()
+      .origin_record()
       .fork_client()
       .map(|client| CoreDebugTransactionsSource::ForkBlock { client, hash })
   }
@@ -483,7 +482,7 @@ impl NodeRuntime {
   }
 
   pub(crate) fn core_confirmation_risk(&self, hash: H256) -> Result<Option<U256>, ForkReadError> {
-    let initial = self.reset_state.initial_view.record();
+    let initial = self.reset_state.origin_record();
     let height = if hash == initial.epoch_id() {
       Some(initial.epoch_height())
     } else if let Some(block) = self.runtime_state.history.mined_block_by_hash(&hash) {
@@ -512,7 +511,7 @@ impl NodeRuntime {
     selector: CoreBlockSelector,
   ) -> Result<Option<CoreBlockSource<'_>>, EpochNumberTooLarge> {
     let history = &self.runtime_state.history;
-    let client = self.reset_state.initial_view.record().fork_client();
+    let client = self.reset_state.origin_record().fork_client();
     Ok(match selector {
       CoreBlockSelector::Hash(hash) => {
         if let Some(block) = history.mined_block_by_hash(&hash) {
@@ -574,7 +573,7 @@ impl NodeRuntime {
       .ok_or(EpochNumberTooLarge)?;
     let history = &self.runtime_state.history;
 
-    if let Some(client) = self.reset_state.initial_view.record().fork_client()
+    if let Some(client) = self.reset_state.origin_record().fork_client()
       && epoch_height <= client.base().epoch_height
     {
       if history.mined_block_by_hash(&hash).is_some()
@@ -622,8 +621,7 @@ impl NodeRuntime {
     }
     self
       .reset_state
-      .initial_view
-      .record()
+      .origin_record()
       .fork_client()
       .map(|client| CoreTransactionSource::Fork { client, hash })
   }
@@ -660,7 +658,7 @@ impl NodeRuntime {
     if height > self.runtime_state.history.latest_state_height() {
       return Ok(None);
     }
-    if let Some(client) = self.reset_state.initial_view.record().fork_client()
+    if let Some(client) = self.reset_state.origin_record().fork_client()
       && height <= client.base().epoch_height
     {
       return Ok(Some(CoreEpochReceiptsSource::Fork {

@@ -29,19 +29,24 @@ use std::{
   collections::BTreeMap,
   fmt,
   panic::{AssertUnwindSafe, catch_unwind},
+  path::PathBuf,
   sync::Arc,
 };
 
 use cfx_parameters::genesis::GENESIS_ACCOUNT_ADDRESS;
 use cfx_types::{AddressSpaceUtil, AddressWithSpace, H256, Space, U256};
 use thiserror::Error;
-use tokio::{runtime::Handle, sync::mpsc, task::JoinError};
+use tokio::{
+  runtime::Handle,
+  sync::{OwnedMutexGuard, mpsc},
+  task::{JoinError, JoinHandle},
+};
 
 use crate::{
   chain_spec::{ChainIds, ChainSpec},
-  config::{ConfigError, NodeConfig},
+  config::{ConfigError, ForkOptions, NodeConfig},
   fork::{
-    ForkBase, ForkCacheConfig, ForkLoadError, ForkReadError, ForkReadTask, ForkRpc,
+    ForkBase, ForkCacheConfig, ForkEpoch, ForkLoadError, ForkReadError, ForkReadTask, ForkRpc,
     HiddenWhitelistReadCallback,
   },
   genesis::{GenesisError, GenesisHeaderInput},
@@ -53,12 +58,17 @@ use crate::{
   runtime::{ChainChange, NodeRuntime, RuntimeConfig},
   signing::AccountConfigError,
   state::balance::BalanceChangeError,
+  state_file::{PendingStateFile, StateDumpError, StateLoadError, write_snapshot},
   transaction_pool::TransactionPoolPolicy,
 };
 
 /// Startup stages with safe public text. Sources retain lower-level diagnostics.
 #[derive(Error)]
 pub(crate) enum NodeStartError {
+  #[error("could not resolve the configured state file path")]
+  StateFilePath(#[source] std::io::Error),
+  #[error("{0}")]
+  StateLoad(#[from] StateLoadError),
   #[error("could not start the {thread} thread")]
   Thread {
     thread: &'static str,
@@ -133,6 +143,8 @@ impl fmt::Debug for NodeStartError {
 /// Display and Debug omit task panic payloads; sources retain join failures.
 #[derive(Clone, Error)]
 pub enum NodeError {
+  #[error("final state save failed: {0}")]
+  StateSave(#[source] Arc<StateDumpError>),
   #[error("node is closing or closed")]
   Closed,
   /// The worker detects termination at operation boundaries; `close` can attach a join failure.
@@ -185,16 +197,30 @@ impl Node {
     config: NodeConfig,
     events: &mpsc::UnboundedSender<NodeEvent>,
   ) -> Result<Self, NodeStartError> {
+    let loaded = config
+      .state_file
+      .as_ref()
+      .map(PendingStateFile::read)
+      .transpose()?
+      .flatten();
+    let loaded_ids = loaded
+      .as_ref()
+      .map(|file| file.chain_ids(&config))
+      .transpose()?;
     let balance = config.accounts.balance;
     let signing_keys = config.accounts.source.build_signing_keys()?;
-    let allocations = [Space::Native, Space::Ethereum]
-      .into_iter()
-      .flat_map(|space| {
-        signing_keys
-          .addresses(space)
-          .map(move |address| (address.with_space(space), balance))
-      })
-      .collect();
+    let allocations = if loaded.is_none() {
+      [Space::Native, Space::Ethereum]
+        .into_iter()
+        .flat_map(|space| {
+          signing_keys
+            .addresses(space)
+            .map(move |address| (address.with_space(space), balance))
+        })
+        .collect()
+    } else {
+      BTreeMap::new()
+    };
 
     let make_runtime_config = |chain_ids| RuntimeConfig {
       chain_spec: Arc::new(ChainSpec::new(chain_ids)),
@@ -206,6 +232,24 @@ impl Node {
       confirmed_depth: config.confirmed_depth,
       finalized_depth: config.finalized_depth,
     };
+
+    let on_hidden_whitelist_read = config.logging.then(|| -> HiddenWhitelistReadCallback {
+      let events = events.downgrade();
+      Box::new(move |read| {
+        if let Some(events) = events.upgrade() {
+          let _ = events.send(NodeEvent::HiddenWhitelistRead(read));
+        }
+      })
+    });
+    if let Some((file, ids)) = loaded.zip(loaded_ids) {
+      return Self::from_state_file(
+        io,
+        file,
+        make_runtime_config(ids),
+        config.fork,
+        on_hidden_whitelist_read,
+      );
+    }
 
     match config.fork {
       None => {
@@ -233,16 +277,6 @@ impl Node {
           espace_chain_id: config.espace_chain_id.unwrap_or(source.espace_chain_id),
           network_id: config.network_id.unwrap_or(source.network_id),
         };
-        // Startup uses the read service only for initial funding. Whitelist
-        // reads start with Runtime operations after the worker publishes Ready.
-        let on_hidden_whitelist_read = config.logging.then(|| -> HiddenWhitelistReadCallback {
-          let events = events.downgrade();
-          Box::new(move |read| {
-            if let Some(events) = events.upgrade() {
-              let _ = events.send(NodeEvent::HiddenWhitelistRead(read));
-            }
-          })
-        });
         Self::from_fork(
           io,
           rpc,
@@ -253,6 +287,82 @@ impl Node {
         )
       }
     }
+  }
+
+  fn from_state_file(
+    io: Handle,
+    mut file: PendingStateFile,
+    config: RuntimeConfig,
+    fork: Option<ForkOptions>,
+    on_hidden_whitelist_read: Option<HiddenWhitelistReadCallback>,
+  ) -> Result<Self, NodeStartError> {
+    let Some((base, seed)) = file.fork_base_and_cache()? else {
+      let runtime = file.restore(config, None)?;
+      return Ok(Self {
+        io,
+        runtime,
+        read_task: None,
+        instance_id: H256::random(),
+      });
+    };
+    validate_execution_config(&config, &base)?;
+    let (rpc, cache) = match fork {
+      Some(fork) => {
+        if matches!(fork.epoch, ForkEpoch::Number(height) if height != base.epoch_height) {
+          return Err(
+            StateLoadError::IncompatibleConfig("Fork epoch differs from the file").into(),
+          );
+        }
+        if fork
+          .era_epoch_count
+          .is_some_and(|era| era != base.era_epoch_count)
+        {
+          return Err(
+            StateLoadError::IncompatibleConfig("Fork era length differs from the file").into(),
+          );
+        }
+        let client = ConfluxRpcClient::http(fork.core_url, fork.espace_url, &fork.http)
+          .map_err(NodeStartError::HttpClient)?;
+        let source = io.block_on(ForkRpc::connect(
+          client,
+          ForkEpoch::Number(base.epoch_height),
+          Some(base.era_epoch_count),
+        ))?;
+        if !base.matches_anchor(source.base()) {
+          return Err(
+            StateLoadError::IncompatibleConfig("remote Fork origin differs from the file").into(),
+          );
+        }
+        (Some(source), fork.cache)
+      }
+      None => (None, ForkCacheConfig::default()),
+    };
+    let (client, mut read_task) = ForkReadTask::spawn_with_cache(
+      Arc::new(base),
+      rpc,
+      &io,
+      cache,
+      seed,
+      on_hidden_whitelist_read,
+    );
+    let runtime = match file.restore(config, Some(client)) {
+      Ok(runtime) => runtime,
+      Err(error) => {
+        let error = NodeStartError::from(error);
+        return Err(match io.block_on(read_task.close()) {
+          Ok(()) => error,
+          Err(source) => {
+            error.with_service_failure(NodeError::ForkServiceStopped(Some(Arc::new(source))))
+          }
+        });
+      }
+    };
+    Ok(Self {
+      io,
+      runtime,
+      read_task: Some(read_task),
+      instance_id: H256::random(),
+    })
   }
 
   /// Executes Genesis on the calling thread and takes ownership of its Runtime.
@@ -329,6 +439,20 @@ impl Node {
 
   fn runtime_mut(&mut self) -> &mut NodeRuntime {
     &mut self.runtime
+  }
+
+  fn spawn_state_save(
+    &self,
+    path: PathBuf,
+    guard: OwnedMutexGuard<()>,
+    preserve_historical_states: bool,
+  ) -> JoinHandle<Result<PathBuf, StateDumpError>> {
+    let (spec, snapshot) = self.runtime.capture_dump_snapshot();
+    self.io.spawn_blocking(move || {
+      // Cancelling a caller's wait leaves the blocking write running.
+      let _guard = guard;
+      write_snapshot(&path, &spec, snapshot, preserve_historical_states)
+    })
   }
 
   fn reset(&mut self) -> ChainChange {

@@ -237,6 +237,16 @@ impl StateOverlay {
     self.controls.len()
   }
 
+  pub(crate) fn controls(&self) -> &[StateControl] {
+    &self.controls
+  }
+
+  pub(crate) fn from_batch(batch: StateControlBatch) -> Self {
+    Self {
+      controls: batch.controls,
+    }
+  }
+
   /// Builds the next overlay. Publication happens outside this type.
   pub(crate) fn with_appended(&self, batch: &StateControlBatch) -> Self {
     let mut controls = self.controls.clone();

@@ -7,7 +7,7 @@ use std::{mem::size_of, sync::Arc};
 use primitives::{DepositInfo, DepositList, VoteStakeInfo, VoteStakeList};
 use xcfx_state::database::{CodeEntry, StorageEntry};
 
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 pub(crate) enum StateValue {
   Account(Arc<Account>),
   Code(CodeEntry),

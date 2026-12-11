@@ -136,6 +136,8 @@ pub struct NodeConfig {
   /// Recent queryable epochs whose executable states are retained. None keeps all.
   /// Execution anchors and saved checkpoints retain their required states separately.
   pub state_history_limit: Option<NonZeroUsize>,
+  /// Startup state loading and file output.
+  pub state_file: Option<crate::StateFileConfig>,
   /// Idle time before a polling filter may be reclaimed.
   pub filter_idle_timeout: Duration,
   /// Enables this instance's runtime logs on stderr. Disabled by default.
@@ -160,6 +162,7 @@ impl Default for NodeConfig {
       max_transactions: 4_096,
       max_state_controls: 4_096,
       state_history_limit: NonZeroUsize::new(4_096),
+      state_file: None,
       filter_idle_timeout: Duration::from_secs(300),
       logging: false,
       log_color: LogColor::default(),
@@ -181,6 +184,9 @@ impl NodeConfig {
     if let Some(fork) = &self.fork {
       fork.validate()?;
     }
+    if let Some(state) = &self.state_file {
+      state.validate().map_err(ConfigError::StateFile)?;
+    }
     Ok(())
   }
 }
@@ -188,6 +194,8 @@ impl NodeConfig {
 /// Startup configuration failures, independent of any RPC or N-API error format.
 #[derive(Debug, Error)]
 pub(crate) enum ConfigError {
+  #[error("state file: {0}")]
+  StateFile(&'static str),
   #[error("mining interval must be greater than zero")]
   ZeroMiningInterval,
   #[error("confirmed depth must not exceed finalized depth")]

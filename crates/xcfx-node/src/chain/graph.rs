@@ -50,6 +50,10 @@ impl BlockGraph {
     self.blocks.len()
   }
 
+  pub(crate) fn blocks(&self) -> impl Iterator<Item = &RuntimeBlock> {
+    self.blocks.values().map(Arc::as_ref)
+  }
+
   pub(crate) fn block(&self, hash: &H256) -> Option<&Arc<RuntimeBlock>> {
     self.blocks.get(hash)
   }

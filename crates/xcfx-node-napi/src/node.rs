@@ -15,7 +15,10 @@ use crate::{
   callback::MessageCallback,
   connection::NativeConnection,
   create_result::{CreationData, ForkOrigins, NativeCreateNodeResult},
-  error::{NativeResult, close_failed, internal_panic, into_js_error, listen_failed, start_failed},
+  error::{
+    NativeResult, close_failed, dump_state_failed, internal_panic, into_js_error, listen_failed,
+    start_failed,
+  },
   listen_options::NativeListenOptions,
   listener::NativeListener,
   options::NativeNodeOptions,
@@ -111,6 +114,31 @@ impl NativeNode {
           Ok(cleanup_result)
         },
         |env, result: NativeResult<()>| result.map_err(|error| into_js_error(env, error)),
+      )
+    }))
+    .unwrap_or_else(|_| Err(into_js_error(env, internal_panic())))
+  }
+
+  /// Atomically saves the current state and returns the actual output path.
+  #[napi]
+  pub fn dump_state<'env>(
+    &self,
+    env: &'env Env,
+    path: Option<String>,
+  ) -> napi::Result<PromiseRaw<'env, String>> {
+    catch_unwind(AssertUnwindSafe(|| {
+      let write = self.service.dump_state(path.map(std::path::PathBuf::from));
+      env.spawn_future_with_callback(
+        async move {
+          let result = AssertUnwindSafe(write)
+            .catch_unwind()
+            .await
+            .map_err(|_| internal_panic())
+            .and_then(|result| result.map_err(dump_state_failed))
+            .map(|path| path.to_string_lossy().into_owned());
+          Ok(result)
+        },
+        |env, result: NativeResult<String>| result.map_err(|error| into_js_error(env, error)),
       )
     }))
     .unwrap_or_else(|_| Err(into_js_error(env, internal_panic())))

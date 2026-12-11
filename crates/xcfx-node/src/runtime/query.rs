@@ -295,7 +295,7 @@ impl NodeRuntime {
 
   /// The original remote identity, unchanged by local execution or reset.
   pub(crate) fn fork_base(&self) -> Option<&ForkBase> {
-    self.reset_state.initial_view.record().fork_base()
+    self.reset_state.origin_record().fork_base()
   }
 
   /// A retained epoch record, starting at Local Genesis or the fixed Fork Base.
@@ -460,7 +460,7 @@ impl NodeRuntime {
 
   fn state_epoch_source(&self, epoch: EpochSelector) -> Result<StateSource<'_>, StateUnavailable> {
     let height = self.epoch_height(epoch);
-    if let Some(client) = self.reset_state.initial_view.record().fork_client()
+    if let Some(client) = self.reset_state.origin_record().fork_client()
       && height < client.base().epoch_height
     {
       return Ok(StateSource::Fork {
@@ -498,7 +498,7 @@ impl NodeRuntime {
     hash: H256,
     require_pivot: bool,
   ) -> Result<BlockHeight, StateSelectionError> {
-    let initial = self.reset_state.initial_view.record();
+    let initial = self.reset_state.origin_record();
     if hash == initial.epoch_id() {
       return Ok(initial.epoch_height());
     }
@@ -524,7 +524,7 @@ impl NodeRuntime {
     selector: EpochSelector,
   ) -> Result<&EpochExecutionView, StateUnavailable> {
     let epoch_height = self.epoch_height(selector);
-    let earliest = self.reset_state.initial_view.record().epoch_height();
+    let earliest = self.reset_state.origin_record().epoch_height();
     let latest_readable = self.runtime_state.history.latest_state_height();
 
     if epoch_height < earliest || epoch_height > latest_readable {

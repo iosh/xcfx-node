@@ -1,5 +1,5 @@
 use std::{
-  collections::{BTreeMap, BTreeSet, HashMap, btree_map::Entry},
+  collections::{BTreeMap, BTreeSet, HashMap, HashSet, btree_map::Entry},
   ops::RangeInclusive,
 };
 
@@ -59,9 +59,52 @@ pub(crate) enum TransactionPoolInsertOutcome {
   Replaced { previous: RuntimeTransaction },
 }
 
+#[derive(Clone)]
 pub(crate) struct TransactionPoolCheckpoint {
   transactions: Vec<PoolTransaction>,
   next_arrival_sequence: u64,
+}
+
+impl TransactionPoolCheckpoint {
+  pub(crate) fn transactions(&self) -> &[PoolTransaction] {
+    &self.transactions
+  }
+
+  pub(crate) fn next_arrival_sequence(&self) -> u64 {
+    self.next_arrival_sequence
+  }
+
+  pub(crate) fn from_restored(
+    entries: Vec<(RuntimeTransaction, u64)>,
+    next_arrival_sequence: u64,
+    policy: TransactionPoolPolicy,
+  ) -> Result<Self, &'static str> {
+    if entries.len() > policy.max_transactions {
+      return Err("transaction pool exceeds its configured capacity");
+    }
+    let mut keys = HashSet::with_capacity(entries.len());
+    let mut hashes = HashSet::with_capacity(entries.len());
+    let mut sequences = HashSet::with_capacity(entries.len());
+    let mut transactions = Vec::with_capacity(entries.len());
+    for (transaction, arrival_sequence) in entries {
+      if matches!(transaction, RuntimeTransaction::System(_))
+        || !keys.insert(TransactionKey::from_transaction(&transaction))
+        || !hashes.insert(transaction.hash())
+        || arrival_sequence >= next_arrival_sequence
+        || !sequences.insert(arrival_sequence)
+      {
+        return Err("invalid or duplicate transaction pool entry");
+      }
+      transactions.push(PoolTransaction {
+        transaction,
+        arrival_sequence,
+      });
+    }
+    Ok(Self {
+      transactions,
+      next_arrival_sequence,
+    })
+  }
 }
 
 pub(crate) struct TransactionPoolReconciliation {
@@ -246,7 +289,7 @@ impl TransactionPool {
           return Err(TransactionError::TooCheapToReplace);
         }
 
-        let arrival_sequence = Self::next_arrival_sequence(&mut self.next_arrival_sequence);
+        let arrival_sequence = Self::next_arrival_sequence(&mut self.next_arrival_sequence)?;
         let previous = entry.insert(PoolTransaction {
           transaction,
           arrival_sequence,
@@ -265,7 +308,7 @@ impl TransactionPool {
           return Err(TransactionError::LimitReached);
         }
 
-        let arrival_sequence = Self::next_arrival_sequence(&mut self.next_arrival_sequence);
+        let arrival_sequence = Self::next_arrival_sequence(&mut self.next_arrival_sequence)?;
         entry.insert(PoolTransaction {
           transaction,
           arrival_sequence,
@@ -276,12 +319,12 @@ impl TransactionPool {
     }
   }
 
-  fn next_arrival_sequence(next: &mut u64) -> u64 {
+  fn next_arrival_sequence(next: &mut u64) -> Result<u64, TransactionError> {
     let sequence = *next;
     *next = sequence
       .checked_add(1)
-      .expect("transaction pool arrival sequence exhausted");
-    sequence
+      .ok_or(TransactionError::LimitReached)?;
+    Ok(sequence)
   }
 
   fn replacement_is_sufficient(

@@ -2,6 +2,7 @@ use std::{
   collections::HashMap,
   future::Future,
   panic::{AssertUnwindSafe, catch_unwind},
+  path::PathBuf,
   sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -156,6 +157,17 @@ impl RpcService {
   /// Returns the existing request error if the instance is closing or has failed.
   pub async fn info(&self) -> Result<NodeInfo, RequestError> {
     self.node.handle().call(|node| node.info()).await
+  }
+
+  /// Atomically saves the current state and returns the actual output path.
+  ///
+  /// With no path this uses the configured dump target.
+  pub fn dump_state(
+    &self,
+    path: Option<PathBuf>,
+  ) -> impl Future<Output = Result<PathBuf, crate::StateDumpError>> + Send + 'static + use<> {
+    let node = self.node.handle();
+    async move { node.dump_state(path).await }
   }
 
   /// A latest-value diagnostic view, not a lossless event or logging stream.
@@ -370,7 +382,9 @@ impl Dispatcher {
       logger.event(&event);
     }
     match event {
-      NodeEvent::Ready { .. } | NodeEvent::HiddenWhitelistRead(_) => {}
+      NodeEvent::Ready { .. }
+      | NodeEvent::HiddenWhitelistRead(_)
+      | NodeEvent::StateSaveFailed(_) => {}
       NodeEvent::BlockAccepted { call, block } => {
         self.connections.block_accepted(&block, call.message);
       }

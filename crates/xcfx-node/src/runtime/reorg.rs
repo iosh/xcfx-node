@@ -868,7 +868,7 @@ impl NodeRuntime {
     };
     let effective_state = EffectiveState::prepare(new_head.state(), &state_overlay)?;
     let epoch_positions = derive_epoch_positions(
-      self.reset_state.initial_view.record(),
+      self.reset_state.origin_record(),
       Some(self.runtime_state.epoch_positions),
       history.latest_state_height(),
       self.confirmation_depths,

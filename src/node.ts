@@ -69,6 +69,11 @@ export class Node {
   async close(): Promise<void> {
     await this.#native.close();
   }
+
+  /** Atomically saves the current state, using the configured path when omitted. */
+  async dumpState(path?: string): Promise<string> {
+    return this.#native.dumpState(path);
+  }
 }
 
 /** Starts a node with public development accounts unless an account source is supplied. */

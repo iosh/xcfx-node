@@ -20,6 +20,7 @@ mod runtime_transaction;
 mod server;
 mod signing;
 mod state;
+mod state_file;
 mod state_overlay;
 mod transaction_ingress;
 mod transaction_pool;
@@ -39,6 +40,7 @@ pub use signing::{
   AccountConfigError, AccountSource, DerivationPathPrefix, MnemonicAccountConfig, MnemonicPhrase,
   SigningKeyConflict,
 };
+pub use state_file::{StateDumpError, StateFileConfig, StateLoadError};
 
 /// Identifies the Rust product code included in the current build.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

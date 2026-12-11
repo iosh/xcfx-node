@@ -8,7 +8,7 @@ pub(crate) use espace::{
   EspaceBlockView, EspaceReceiptRef, EspaceTransactionRef, EspaceTransactionView,
 };
 pub(crate) use graph::{BlockGraph, GraphError, OrderedEpoch};
-pub(crate) use history::{ChainHistory, ChainHistoryCheckpoint};
+pub(crate) use history::{ChainHistory, ChainHistoryCheckpoint, latest_state_height};
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -158,6 +158,10 @@ impl<'a> TransactionReceiptRef<'a> {
 }
 
 impl EpochArtifacts {
+  pub(crate) fn start_block_number(&self) -> BlockNumber {
+    self.start_block_number
+  }
+
   pub(crate) fn ordered_blocks(&self) -> &[EpochBlock] {
     &self.ordered_blocks
   }
@@ -267,7 +271,34 @@ pub(crate) struct EpochRecord {
   source: EpochSource,
 }
 
+/// Restored block execution artifacts with their receipt correspondence checked.
+pub(crate) struct RestoredEpoch {
+  pub(crate) start_block_number: BlockNumber,
+  pub(crate) ordered_blocks: Vec<(RuntimeBlock, Arc<BlockReceipts>)>,
+  pub(crate) skipped_blocks: Vec<RuntimeBlock>,
+  pub(crate) commitment: ExecutionCommitment,
+  pub(crate) has_state_controls: bool,
+  pub(crate) deferred_state_validity: DeferredStateValidity,
+  pub(crate) settled_reward: Option<SettledEpochReward>,
+}
+
 impl EpochExecutionView {
+  pub(crate) fn from_restored(
+    record: Arc<EpochRecord>,
+    version: Arc<StateVersion>,
+    pos_context: PosContext,
+  ) -> Self {
+    let state = CommittedStateVersion {
+      epoch_id: record.epoch_id(),
+      version,
+    };
+    Self {
+      record,
+      state,
+      pos_context,
+    }
+  }
+
   pub(crate) fn from_genesis(genesis: ExecutedGenesisWithPos) -> Self {
     let ExecutedGenesisWithPos {
       execution,
@@ -390,6 +421,62 @@ impl EpochExecutionView {
 }
 
 impl EpochRecord {
+  pub(crate) fn from_fork_base(client: ForkClient) -> Self {
+    Self {
+      source: EpochSource::ForkBase(client),
+    }
+  }
+
+  pub(crate) fn from_restored(
+    machine: &Machine,
+    epoch: RestoredEpoch,
+  ) -> Result<Self, &'static str> {
+    let RestoredEpoch {
+      start_block_number,
+      ordered_blocks,
+      skipped_blocks,
+      commitment,
+      has_state_controls,
+      deferred_state_validity,
+      settled_reward,
+    } = epoch;
+    let height = ordered_blocks
+      .last()
+      .ok_or("an epoch has no pivot")?
+      .0
+      .header()
+      .height();
+    let ordered_blocks: Vec<_> = ordered_blocks
+      .into_iter()
+      .map(|(block, receipts)| EpochBlock::new(block, Some(receipts)))
+      .collect();
+    let espace = if height == 0 {
+      EspaceProjection::default()
+    } else {
+      EspaceProjection::try_from_executed_epoch(
+        machine,
+        start_block_number,
+        height,
+        &ordered_blocks,
+      )?
+    };
+    Ok(Self {
+      source: EpochSource::Executed(EpochArtifacts {
+        start_block_number,
+        ordered_blocks,
+        skipped_blocks: skipped_blocks
+          .into_iter()
+          .map(EpochBlock::from_skipped)
+          .collect(),
+        commitment,
+        espace,
+        has_state_controls,
+        deferred_state_validity,
+        settled_reward,
+      }),
+    })
+  }
+
   /// The fixed origin is trusted only as a local execution anchor.
   pub(crate) fn deferred_state_validity(&self) -> DeferredStateValidity {
     match &self.source {

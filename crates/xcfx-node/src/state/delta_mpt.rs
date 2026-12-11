@@ -11,7 +11,6 @@ use cfx_mpt::TrieProof;
 use primitives::{MerkleHash, MptValue};
 
 use crate::mpt::Mpt;
-#[cfg(test)]
 use crate::mpt::MptEntry;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -30,7 +29,6 @@ impl DeltaMptValue {
     }
   }
 
-  #[cfg(test)]
   fn as_encoded_bytes(&self) -> &[u8] {
     match self {
       Self::Tombstone => &[],
@@ -44,12 +42,10 @@ impl DeltaMptValue {
 /// Missing keys are not stored. Every stored key maps to either a tombstone or
 /// a present value, and iteration follows physical key order.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-#[cfg(test)]
 pub(crate) struct DeltaMptEntries {
   entries: BTreeMap<Vec<u8>, DeltaMptValue>,
 }
 
-#[cfg(test)]
 impl DeltaMptEntries {
   pub(crate) fn set_value(&mut self, key: Vec<u8>, value: Box<[u8]>) {
     self.entries.insert(key, DeltaMptValue::from_bytes(value));
@@ -79,10 +75,18 @@ pub(crate) struct DeltaMptVersion {
 }
 
 impl DeltaMptVersion {
-  #[cfg(test)]
   pub(crate) fn new(entries: DeltaMptEntries) -> Self {
     let mpt = Mpt::build(entries.encoded_entries());
     Self { mpt }
+  }
+
+  pub(crate) fn apply_physical_changes(
+    &self,
+    changes: impl IntoIterator<Item = (Vec<u8>, Option<Box<[u8]>>)>,
+  ) -> Self {
+    Self {
+      mpt: self.mpt.apply(changes),
+    }
   }
 
   pub(crate) fn empty() -> Self {

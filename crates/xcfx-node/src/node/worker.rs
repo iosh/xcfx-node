@@ -13,6 +13,7 @@ pub(crate) use reorg::{ChainControlError, TransactionInput};
 
 use std::{
   panic::{AssertUnwindSafe, catch_unwind},
+  path::PathBuf,
   sync::Arc,
   time::Duration,
 };
@@ -29,10 +30,12 @@ use primitives::{BlockNumber, log_entry::LocalizedLogEntry};
 use thiserror::Error;
 use tokio::{
   runtime::Handle,
-  sync::{mpsc, oneshot, watch},
+  sync::{OwnedMutexGuard, mpsc, oneshot, watch},
+  task::JoinHandle,
 };
 
 use crate::{
+  StateDumpError,
   chain::{EspaceBlockView, EspaceTransactionView, MinedBlockView, TransactionReceiptView},
   config::{MiningMode, NodeConfig},
   fee_history::{FeeHistory, RewardPercentiles},
@@ -73,6 +76,7 @@ pub(super) fn run(
   schedule: watch::Sender<Option<TimerSchedule>>,
   started: oneshot::Sender<Result<(), NodeStartError>>,
   lifecycle: Arc<Lifecycle>,
+  state_writer: Arc<super::service::StateWriter>,
 ) -> Result<(), NodeError> {
   let mode = config.mining;
   let filter_idle_timeout = config.filter_idle_timeout;
@@ -94,6 +98,7 @@ pub(super) fn run(
   };
   // Keep the node and queued replies outside the unwind boundary. A failed
   // command loop must not discard the resources needed for orderly shutdown.
+  let mut did_start = false;
   let result = catch_unwind(AssertUnwindSafe(|| {
     // Retain the original sender until stop is recorded. Dropping a panicked
     // worker must not make the timer report an unrelated scheduler failure.
@@ -115,6 +120,7 @@ pub(super) fn run(
       filters: Filters::new(filter_idle_timeout),
     };
     if worker.lifecycle.mark_ready() {
+      did_start = true;
       let _ = worker.events.send(NodeEvent::Ready {
         network: network(worker.node.runtime().network_id()),
       });
@@ -136,8 +142,27 @@ pub(super) fn run(
   {
     lifecycle.fail(NodeError::ExecutionPanicked);
   }
-  let result =
+  let save = catch_unwind(AssertUnwindSafe(|| {
+    if !did_start || lifecycle.status() != NodeStatus::Stopping {
+      return Ok(());
+    }
+    let Some(path) = state_writer.path.clone() else {
+      return Ok(());
+    };
+    io.block_on(async {
+      let guard = Arc::clone(&state_writer.gate).lock_owned().await;
+      node
+        .spawn_state_save(path, guard, state_writer.preserve_historical_states)
+        .await
+        .map_err(StateDumpError::WriterStopped)?
+    })
+    .map(|_| ())
+    .map_err(|error| NodeError::StateSave(Arc::new(error)))
+  }))
+  .unwrap_or(Err(NodeError::CleanupPanicked));
+  let cleanup =
     catch_unwind(AssertUnwindSafe(|| node.close())).unwrap_or(Err(NodeError::CleanupPanicked));
+  let result = save.and(cleanup);
   if let Err(error) = &result {
     lifecycle.fail(error.clone());
   }
@@ -506,6 +531,15 @@ pub(crate) struct NodeCall<'call, 'worker> {
 }
 
 impl NodeCall<'_, '_> {
+  pub(super) fn spawn_state_save(
+    self,
+    path: PathBuf,
+    guard: OwnedMutexGuard<()>,
+    preserve: bool,
+  ) -> JoinHandle<Result<PathBuf, StateDumpError>> {
+    self.worker.node.spawn_state_save(path, guard, preserve)
+  }
+
   pub(crate) fn info(self) -> NodeInfo {
     self.worker.node.info(self.worker.scheduler.mode())
   }

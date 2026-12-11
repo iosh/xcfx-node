@@ -100,7 +100,32 @@ impl PreparedProductionEnvironment {
 #[error("block difficulty must be non-zero")]
 pub(crate) struct InvalidBlockDifficulty;
 
+pub(crate) struct RestoredProductionEnvironment {
+  pub(crate) time_offset: i128,
+  pub(crate) next_block_timestamp: Option<u64>,
+  pub(crate) block_timestamp_interval: Option<u64>,
+  pub(crate) author: Address,
+  pub(crate) block_gas_target: u64,
+  pub(crate) difficulty: U256,
+}
+
 impl ProductionEnvironment {
+  pub(crate) fn from_restored(
+    input: RestoredProductionEnvironment,
+  ) -> Result<Self, InvalidBlockDifficulty> {
+    if input.difficulty.is_zero() {
+      return Err(InvalidBlockDifficulty);
+    }
+    Ok(Self {
+      time_offset: input.time_offset,
+      next_block_timestamp: input.next_block_timestamp,
+      block_timestamp_interval: input.block_timestamp_interval,
+      author: input.author,
+      block_gas_target: input.block_gas_target,
+      difficulty: input.difficulty,
+    })
+  }
+
   pub(crate) const fn time_offset(&self) -> i128 {
     self.time_offset
   }

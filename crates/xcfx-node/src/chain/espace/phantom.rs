@@ -68,20 +68,21 @@ impl CrossSpaceCall {
   }
 }
 
-fn event_address(log: &LogEntry, index: usize) -> Address {
+fn event_address(log: &LogEntry, index: usize) -> Result<Address, &'static str> {
   let topic = log
     .topics
     .get(index)
-    .expect("a cross-space event must contain its indexed address");
-  Address::from(
-    <[u8; 20]>::abi_decode(topic.as_bytes())
-      .expect("a cross-space event address must have the declared ABI encoding"),
-  )
+    .ok_or("missing indexed cross-space address")?;
+  <[u8; 20]>::abi_decode(topic.as_bytes())
+    .map(Address::from)
+    .map_err(|_| "invalid indexed cross-space address")
 }
 
-/// The caller supplies logs from a successful local Native receipt with CIP-90 active.
-/// Malformed events violate executor invariants; this is not an external log parser.
-pub(super) fn recover_phantom(logs: &[LogEntry], source_hash: H256) -> Vec<PhantomTransaction> {
+/// Reconstructs phantom transactions from a successful CIP-90 Native receipt.
+pub(super) fn recover_phantom(
+  logs: &[LogEntry],
+  source_hash: H256,
+) -> Result<Vec<PhantomTransaction>, &'static str> {
   let mut transactions = Vec::new();
   let mut current_call: Option<CrossSpaceCall> = None;
   let mut cross_space_nonce = 0u32;
@@ -91,17 +92,16 @@ pub(super) fn recover_phantom(logs: &[LogEntry], source_hash: H256) -> Vec<Phant
       let signature = log
         .topics
         .first()
-        .expect("a cross-space event must contain its signature");
+        .ok_or("missing cross-space event signature")?;
 
       if signature == &CallEvent::EVENT_SIG || signature == &CreateEvent::EVENT_SIG {
-        assert!(
-          current_call.is_none(),
-          "a cross-space call must finish before the next call begins",
-        );
-        let sender = event_address(log, 1);
-        let recipient = event_address(log, 2);
-        let (value, nonce, data): (U256, U256, Vec<u8>) = ABIDecodable::abi_decode(&log.data)
-          .expect("a cross-space call event must contain value, nonce, and data");
+        if current_call.is_some() {
+          return Err("overlapping cross-space calls");
+        }
+        let sender = event_address(log, 1)?;
+        let recipient = event_address(log, 2)?;
+        let (value, nonce, data): (U256, U256, Vec<u8>) =
+          ABIDecodable::abi_decode(&log.data).map_err(|_| "invalid cross-space event data")?;
 
         // This funding transaction encodes a call ordinal, not the final
         // transaction index: each call produces funding and execution entries.
@@ -114,7 +114,7 @@ pub(super) fn recover_phantom(logs: &[LogEntry], source_hash: H256) -> Vec<Phant
         ));
         cross_space_nonce = cross_space_nonce
           .checked_add(1)
-          .expect("a local receipt's cross-space call count must fit in u32");
+          .ok_or("cross-space call count overflow")?;
 
         current_call = Some(CrossSpaceCall {
           sender,
@@ -130,9 +130,9 @@ pub(super) fn recover_phantom(logs: &[LogEntry], source_hash: H256) -> Vec<Phant
           logs: Vec::new(),
         });
       } else if signature == &WithdrawEvent::EVENT_SIG {
-        let sender = event_address(log, 1);
-        let (value, nonce): (U256, U256) = ABIDecodable::abi_decode(&log.data)
-          .expect("a cross-space withdrawal event must contain value and nonce");
+        let sender = event_address(log, 1)?;
+        let (value, nonce): (U256, U256) =
+          ABIDecodable::abi_decode(&log.data).map_err(|_| "invalid cross-space event data")?;
         transactions.push(PhantomTransaction::transfer(
           sender,
           Address::zero(),
@@ -141,11 +141,10 @@ pub(super) fn recover_phantom(logs: &[LogEntry], source_hash: H256) -> Vec<Phant
           Vec::new(),
         ));
       } else if signature == &ReturnEvent::EVENT_SIG {
-        let success = bool::abi_decode(&log.data)
-          .expect("a cross-space return event must contain its success flag");
+        let success = bool::abi_decode(&log.data).map_err(|_| "invalid cross-space event data")?;
         let call = current_call
           .take()
-          .expect("a cross-space return event must finish an active call");
+          .ok_or("cross-space return has no active call")?;
         transactions.push(call.finish(success));
       }
     } else if log.space == Space::Ethereum {
@@ -156,9 +155,8 @@ pub(super) fn recover_phantom(logs: &[LogEntry], source_hash: H256) -> Vec<Phant
     }
   }
 
-  assert!(
-    current_call.is_none(),
-    "a successful Native receipt must finish every cross-space call",
-  );
-  transactions
+  if current_call.is_some() {
+    return Err("unfinished cross-space call");
+  }
+  Ok(transactions)
 }

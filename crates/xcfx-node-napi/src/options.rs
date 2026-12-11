@@ -2,6 +2,7 @@
 
 use std::{
   num::{NonZeroU64, NonZeroUsize},
+  path::PathBuf,
   time::Duration,
 };
 
@@ -9,7 +10,7 @@ use cfx_types::U256;
 use napi_derive::napi;
 use xcfx_node::{
   AccountConfig, AccountSource, DerivationPathPrefix, ForkEpoch, ForkOptions, LogColor, MiningMode,
-  MnemonicAccountConfig, MnemonicPhrase, NodeConfig,
+  MnemonicAccountConfig, MnemonicPhrase, NodeConfig, StateFileConfig,
 };
 
 use crate::error::{NativeResult, invalid_config};
@@ -53,6 +54,14 @@ pub struct NativeNodeOptions {
   /// Recent queryable epochs whose states are retained; defaults to 4096. Zero keeps all.
   /// Execution dependencies and saved snapshots retain additional states as needed.
   pub state_history_limit: Option<f64>,
+  /// Load when present and save to the same path.
+  pub state: Option<String>,
+  pub load_state: Option<String>,
+  pub dump_state: Option<String>,
+  /// Zero disables periodic saves. Omit to use the core default.
+  pub state_interval_ms: Option<f64>,
+  /// Save all available historical state versions instead of only the active recovery window.
+  pub preserve_historical_states: Option<bool>,
   pub filter_idle_timeout_ms: Option<f64>,
   /// Enables this instance's runtime logs on stderr.
   pub logging: Option<bool>,
@@ -162,6 +171,43 @@ impl NativeNodeOptions {
     if let Some(value) = self.state_history_limit {
       config.state_history_limit =
         NonZeroUsize::new(non_negative_usize(value, "stateHistoryLimit")?);
+    }
+    if self.state.is_some() && (self.load_state.is_some() || self.dump_state.is_some()) {
+      return Err(invalid_config(
+        "state",
+        "conflicts with loadState and dumpState",
+      ));
+    }
+    for (field, path) in [
+      ("state", self.state.as_ref()),
+      ("loadState", self.load_state.as_ref()),
+      ("dumpState", self.dump_state.as_ref()),
+    ] {
+      if path.is_some_and(String::is_empty) {
+        return Err(invalid_config(field, "expected a nonempty path"));
+      }
+    }
+    let load_if_exists = self.state.is_some();
+    let load_path = self.state.clone().or(self.load_state).map(PathBuf::from);
+    let dump_path = self.state.or(self.dump_state).map(PathBuf::from);
+    let dump_interval = self
+      .state_interval_ms
+      .map(|value| non_negative_u64(value, "stateIntervalMs").map(Duration::from_millis))
+      .transpose()?;
+    if dump_interval.is_some() && dump_path.is_none() {
+      return Err(invalid_config(
+        "stateIntervalMs",
+        "requires state or dumpState",
+      ));
+    }
+    if load_path.is_some() || dump_path.is_some() || self.preserve_historical_states.is_some() {
+      config.state_file = Some(StateFileConfig {
+        load_path,
+        dump_path,
+        load_if_exists,
+        dump_interval,
+        preserve_historical_states: self.preserve_historical_states.unwrap_or_default(),
+      });
     }
     if let Some(value) = self.filter_idle_timeout_ms {
       config.filter_idle_timeout =

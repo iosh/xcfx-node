@@ -75,6 +75,10 @@ pub(crate) struct SettledEpochReward {
 }
 
 impl SettledEpochReward {
+  pub(crate) fn from_blocks(blocks: Vec<BlockReward>) -> Self {
+    Self { blocks }
+  }
+
   pub(crate) fn blocks(&self) -> &[BlockReward] {
     &self.blocks
   }

@@ -415,6 +415,12 @@ impl ForkClient {
     self.receive(response)
   }
 
+  pub(crate) fn cache_snapshot(&self) -> Result<super::ForkReadCacheSnapshot, ForkReadError> {
+    let (reply, response) = oneshot::channel();
+    self.send(ReadRequest::CacheSnapshot { reply })?;
+    self.receive(response)
+  }
+
   pub(crate) fn commitment(
     &self,
     epoch: BlockHeight,
@@ -791,6 +797,9 @@ impl ForkClient {
 }
 
 pub(super) enum ReadRequest {
+  CacheSnapshot {
+    reply: Reply<super::ForkReadCacheSnapshot>,
+  },
   History {
     query: HistoryQuery,
     reply: Reply<HistoryResult>,

@@ -230,6 +230,11 @@ impl Logger {
           read.epoch, read.contract, read.user,
         );
       }
+      NodeEvent::StateSaveFailed(error) => {
+        let style = self.styles.error;
+        self.begin(&mut text, style, "state");
+        let _ = writeln!(text, "{style}periodic state save failed: {error}{style:#}");
+      }
       NodeEvent::Ready { .. } | NodeEvent::Observation { .. } => return,
     }
     self.write(text);

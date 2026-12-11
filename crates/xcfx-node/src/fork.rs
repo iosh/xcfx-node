@@ -14,9 +14,11 @@ pub(crate) mod tests;
 pub(crate) use state_value::StateValue;
 
 pub use cache::ForkCacheConfig;
+pub(crate) use cache::ForkReadCacheSnapshot;
 pub(crate) use client::ForkClient;
 pub(crate) use history::HistoryBlockId;
 pub(crate) use rpc::ForkRpc;
+pub(crate) use rpc::StateKey;
 pub(crate) use service::{ForkReadTask, HiddenWhitelistRead, HiddenWhitelistReadCallback};
 
 use history::{CoreStateQuery, EspaceStateQuery, HistoryQuery, HistoryResult};
@@ -78,6 +80,24 @@ pub(crate) struct ForkBase {
   pub(crate) pivot_decision: PivotBlockDecision,
 }
 
+impl ForkBase {
+  /// Compares the pinned execution inputs independently of the source's advancing status.
+  pub(crate) fn matches_anchor(&self, other: &Self) -> bool {
+    self.network == other.network
+      && self.era_epoch_count == other.era_epoch_count
+      && self.epoch_height == other.epoch_height
+      && self.pivot_hash == other.pivot_hash
+      && self.pivot_block_number == other.pivot_block_number
+      && self.timestamp == other.timestamp
+      && self.author == other.author
+      && self.header_gas_limit == other.header_gas_limit
+      && self.base_price == other.base_price
+      && self.pos_reference == other.pos_reference
+      && self.pos_view == other.pos_view
+      && self.pivot_decision == other.pivot_decision
+  }
+}
+
 /// Remote epoch receipts in block execution order, tied to the queried pivot.
 ///
 /// `receipts[i]` belongs to `block_hashes[i]`, including blocks with no receipts.
@@ -90,6 +110,8 @@ pub(crate) struct ForkEpochReceipts {
 /// Display and Debug omit raw RPC errors; the source retains the original cause.
 #[derive(Clone, Error)]
 pub(crate) enum ForkReadError {
+  #[error("the state file lacks this remote data; supply Fork endpoints to read it")]
+  OfflineUnavailable,
   #[error("remote RPC request failed")]
   Rpc(#[source] Arc<TransportError>),
 

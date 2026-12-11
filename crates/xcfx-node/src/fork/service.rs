@@ -18,7 +18,8 @@ use tokio::{
 use crate::execution::ExecutionCommitment;
 
 use super::{
-  ForkEpochReceipts, ForkReadError, HistoryQuery, HistoryResult, StateValue,
+  ForkBase, ForkEpochReceipts, ForkReadCacheSnapshot, ForkReadError, HistoryQuery, HistoryResult,
+  StateValue,
   cache::{ForkCache, ForkCacheConfig},
   client::{ForkClient, ReadRequest, Reply},
   rpc::{ForkRpc, StateKey},
@@ -50,13 +51,32 @@ impl ForkReadTask {
     on_hidden_whitelist_read: Option<HiddenWhitelistReadCallback>,
   ) -> (ForkClient, Self) {
     let base = Arc::clone(&rpc.base);
+    Self::spawn_with_cache(
+      base,
+      Some(rpc),
+      io,
+      config,
+      ForkReadCacheSnapshot::default(),
+      on_hidden_whitelist_read,
+    )
+  }
+
+  pub(crate) fn spawn_with_cache(
+    base: Arc<ForkBase>,
+    rpc: Option<ForkRpc>,
+    io: &Handle,
+    config: ForkCacheConfig,
+    cache: ForkReadCacheSnapshot,
+    on_hidden_whitelist_read: Option<HiddenWhitelistReadCallback>,
+  ) -> (ForkClient, Self) {
     let (requests, receiver) = mpsc::channel(READ_QUEUE_CAPACITY);
     let (stop, stopping) = watch::channel(false);
     let service = ForkService {
-      rpc: Arc::new(rpc),
+      base: Arc::clone(&base),
+      rpc: rpc.map(Arc::new),
       requests: receiver,
       stopping: stopping.clone(),
-      cache: ForkCache::new(config),
+      cache: ForkCache::with_seed(config, cache),
       pending: PendingReads::default(),
       reads: JoinSet::new(),
       on_hidden_whitelist_read,
@@ -101,7 +121,8 @@ impl Drop for ForkReadTask {
 }
 
 struct ForkService {
-  rpc: Arc<ForkRpc>,
+  base: Arc<ForkBase>,
+  rpc: Option<Arc<ForkRpc>>,
   requests: mpsc::Receiver<ReadRequest>,
   stopping: watch::Receiver<bool>,
   cache: ForkCache,
@@ -145,7 +166,14 @@ impl ForkService {
 
   fn start_read(&mut self, request: ReadRequest) {
     match request {
+      ReadRequest::CacheSnapshot { reply } => {
+        let _ = reply.send(Ok(self.cache.snapshot()));
+      }
       ReadRequest::History { query, reply } => {
+        let Some(rpc) = &self.rpc else {
+          let _ = reply.send(Err(ForkReadError::OfflineUnavailable));
+          return;
+        };
         let should_start_rpc = register_waiter(
           &mut self.pending.history,
           &mut self.pending.waiter_count,
@@ -153,7 +181,7 @@ impl ForkService {
           reply,
         );
         if should_start_rpc {
-          let rpc = Arc::clone(&self.rpc);
+          let rpc = Arc::clone(rpc);
           self.reads.spawn(async move {
             let result = rpc.history(query.clone()).await;
             CompletedRead::History { query, result }
@@ -165,6 +193,10 @@ impl ForkService {
           let _ = reply.send(Ok(value));
           return;
         }
+        let Some(rpc) = &self.rpc else {
+          let _ = reply.send(Err(ForkReadError::OfflineUnavailable));
+          return;
+        };
         let should_start_rpc = register_waiter(
           &mut self.pending.balances,
           &mut self.pending.waiter_count,
@@ -172,7 +204,7 @@ impl ForkService {
           reply,
         );
         if should_start_rpc {
-          let rpc = Arc::clone(&self.rpc);
+          let rpc = Arc::clone(rpc);
           self.reads.spawn(async move {
             let result = rpc.balance(address).await;
             CompletedRead::Balance { address, result }
@@ -184,6 +216,10 @@ impl ForkService {
           let _ = reply.send(Ok(value));
           return;
         }
+        let Some(rpc) = &self.rpc else {
+          let _ = reply.send(Err(ForkReadError::OfflineUnavailable));
+          return;
+        };
         let should_start_rpc = register_waiter(
           &mut self.pending.state_values,
           &mut self.pending.waiter_count,
@@ -191,7 +227,7 @@ impl ForkService {
           reply,
         );
         if should_start_rpc {
-          let rpc = Arc::clone(&self.rpc);
+          let rpc = Arc::clone(rpc);
           self.reads.spawn(async move {
             let result = rpc.state_value(key).await;
             CompletedRead::StateValue { key, result }
@@ -221,6 +257,10 @@ impl ForkService {
           None => None,
           Some(Some(_)) => unreachable!("an account cache key must contain account data"),
         };
+        let Some(rpc) = &self.rpc else {
+          let _ = reply.send(Err(ForkReadError::OfflineUnavailable));
+          return;
+        };
         let should_start_rpc = register_waiter(
           &mut self.pending.storage_points_initializations,
           &mut self.pending.waiter_count,
@@ -228,7 +268,7 @@ impl ForkService {
           reply,
         );
         if should_start_rpc {
-          let rpc = Arc::clone(&self.rpc);
+          let rpc = Arc::clone(rpc);
           self.reads.spawn(async move {
             let result = rpc.storage_points_initialized(address, account).await;
             CompletedRead::StoragePointsInitialization { address, result }
@@ -236,6 +276,10 @@ impl ForkService {
         }
       }
       ReadRequest::Pivot { epoch, reply } => {
+        let Some(rpc) = &self.rpc else {
+          let _ = reply.send(Err(ForkReadError::OfflineUnavailable));
+          return;
+        };
         let should_start_rpc = register_waiter(
           &mut self.pending.pivots,
           &mut self.pending.waiter_count,
@@ -243,7 +287,7 @@ impl ForkService {
           reply,
         );
         if should_start_rpc {
-          let rpc = Arc::clone(&self.rpc);
+          let rpc = Arc::clone(rpc);
           self.reads.spawn(async move {
             let result = rpc.pivot(epoch).await;
             CompletedRead::Pivot { epoch, result }
@@ -251,6 +295,10 @@ impl ForkService {
         }
       }
       ReadRequest::Block { epoch, hash, reply } => {
+        let Some(rpc) = &self.rpc else {
+          let _ = reply.send(Err(ForkReadError::OfflineUnavailable));
+          return;
+        };
         let should_start_rpc = register_waiter(
           &mut self.pending.blocks,
           &mut self.pending.waiter_count,
@@ -258,7 +306,7 @@ impl ForkService {
           reply,
         );
         if should_start_rpc {
-          let rpc = Arc::clone(&self.rpc);
+          let rpc = Arc::clone(rpc);
           self.reads.spawn(async move {
             let result = rpc.block(epoch, hash).await;
             CompletedRead::Block {
@@ -270,6 +318,10 @@ impl ForkService {
         }
       }
       ReadRequest::BlockHashes { epoch, reply } => {
+        let Some(rpc) = &self.rpc else {
+          let _ = reply.send(Err(ForkReadError::OfflineUnavailable));
+          return;
+        };
         let should_start_rpc = register_waiter(
           &mut self.pending.block_hashes,
           &mut self.pending.waiter_count,
@@ -277,7 +329,7 @@ impl ForkService {
           reply,
         );
         if should_start_rpc {
-          let rpc = Arc::clone(&self.rpc);
+          let rpc = Arc::clone(rpc);
           self.reads.spawn(async move {
             let result = rpc.block_hashes(epoch).await;
             CompletedRead::BlockHashes { epoch, result }
@@ -289,6 +341,10 @@ impl ForkService {
         include_espace,
         reply,
       } => {
+        let Some(rpc) = &self.rpc else {
+          let _ = reply.send(Err(ForkReadError::OfflineUnavailable));
+          return;
+        };
         let should_start_rpc = register_waiter(
           &mut self.pending.receipts,
           &mut self.pending.waiter_count,
@@ -296,7 +352,7 @@ impl ForkService {
           reply,
         );
         if should_start_rpc {
-          let rpc = Arc::clone(&self.rpc);
+          let rpc = Arc::clone(rpc);
           self.reads.spawn(async move {
             let result = rpc.receipts(epoch, include_espace).await;
             CompletedRead::Receipts {
@@ -312,6 +368,10 @@ impl ForkService {
           let _ = reply.send(Ok(value));
           return;
         }
+        let Some(rpc) = &self.rpc else {
+          let _ = reply.send(Err(ForkReadError::OfflineUnavailable));
+          return;
+        };
         let should_start_rpc = register_waiter(
           &mut self.pending.commitments,
           &mut self.pending.waiter_count,
@@ -319,7 +379,7 @@ impl ForkService {
           reply,
         );
         if should_start_rpc {
-          let rpc = Arc::clone(&self.rpc);
+          let rpc = Arc::clone(rpc);
           self.reads.spawn(async move {
             let result = rpc.commitment(epoch).await;
             CompletedRead::Commitment { epoch, result }
@@ -360,7 +420,7 @@ impl ForkService {
           ) = (&self.on_hidden_whitelist_read, key, value)
           {
             on_hidden_whitelist_read(HiddenWhitelistRead {
-              epoch: self.rpc.base.epoch_height,
+              epoch: self.base.epoch_height,
               contract,
               user,
             });
@@ -546,8 +606,10 @@ mod tests {
   fn service(responses: &Asserter) -> ForkService {
     let (_, requests) = mpsc::channel(READ_QUEUE_CAPACITY);
     let (_, stopping) = watch::channel(false);
+    let rpc = rpc(responses);
     ForkService {
-      rpc: Arc::new(rpc(responses)),
+      base: Arc::clone(&rpc.base),
+      rpc: Some(Arc::new(rpc)),
       requests,
       stopping,
       cache: ForkCache::new(ForkCacheConfig::default()),
@@ -567,7 +629,7 @@ mod tests {
   }
 
   fn absent_account(responses: &Asserter, service: &ForkService) {
-    let header = pivot(&service.rpc.base);
+    let header = pivot(&service.base);
     responses.push_success(&Some(header.clone()));
     responses.push_success(&Option::<RpcAddress>::None);
     responses.push_success(&Some(header));

@@ -46,7 +46,7 @@ impl NodeRuntime {
     &self,
     selector: EspaceBlockSelector,
   ) -> Option<EspaceBlockSource<'_>> {
-    let initial = self.reset_state.initial_view.record();
+    let initial = self.reset_state.origin_record();
     let height = match selector {
       EspaceBlockSelector::Epoch(epoch) => self.epoch_height(epoch),
       EspaceBlockSelector::Hash(hash) => {
@@ -106,8 +106,7 @@ impl NodeRuntime {
     }
     self
       .reset_state
-      .initial_view
-      .record()
+      .origin_record()
       .fork_client()
       .map(|client| EspaceTransactionSource::Fork { client, hash })
   }

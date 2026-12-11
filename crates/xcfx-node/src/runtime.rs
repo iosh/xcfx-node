@@ -16,7 +16,7 @@ use mining::PreparedBlock;
 
 use crate::{
   block_producer::RuntimeBlock,
-  chain::{BlockGraph, ChainHistory, ChainHistoryCheckpoint, EpochExecutionView},
+  chain::{BlockGraph, ChainHistory, ChainHistoryCheckpoint, EpochExecutionView, EpochRecord},
   chain_spec::ChainSpec,
   execution::{
     DeferredStateValidity, ExecutionCommitment, TransactionExecutionDisposition,
@@ -37,6 +37,7 @@ use crate::{
     state_version::{CommittedStateVersion, StateVersion},
   },
   state_overlay::{StateControlBatch, StateControlPreparationError, StateOverlay},
+  transaction_ingress::TransactionValidationContext,
   transaction_pool::{
     AccountKey, TransactionPool, TransactionPoolCheckpoint, TransactionPoolPolicy,
   },
@@ -47,11 +48,13 @@ use cfxkey::KeyPair;
 use epoch_positions::{ConfirmationDepths, derive_epoch_positions};
 pub(crate) use epoch_positions::{EpochPosition, EpochPositionSource, EpochPositions};
 pub(crate) use fees::FeeQueryError;
+use imbl::OrdMap;
 pub(crate) use mining::{AutoMining, BlockPreparationError, RuntimeBlockProductionError};
 pub(crate) use pool::{
   AccountPoolTransactions, CorePoolStatus, PoolAccountInfo, PoolContent, PoolQueryScope,
   PoolTransactionCounts, PoolTransactionInfo, PoolTransactionStatus, QueuedReason,
 };
+use primitives::block::BlockHeight;
 pub use query::{ChainInfo, NodeLimits};
 pub(crate) use query::{
   CheckpointInfo, CoreBlockSelectionError, CoreBlockSelector, CoreBlockSource,
@@ -184,25 +187,86 @@ impl RuntimeState {
   }
 }
 
-struct ResetState {
-  initial_view: Arc<EpochExecutionView>,
+/// Immutable constituents shared with the state-file writer and a loaded reset point.
+#[derive(Clone)]
+pub(crate) struct RuntimeSnapshot {
+  pub(crate) epochs: Vec<Arc<EpochRecord>>,
+  pub(crate) states: OrdMap<BlockHeight, Arc<EpochExecutionView>>,
+  pub(crate) graph: BlockGraph,
+  pub(crate) epoch_positions: EpochPositions,
+  pub(crate) transaction_pool: TransactionPoolCheckpoint,
+  pub(crate) production_environment: ProductionEnvironment,
+  pub(crate) state_overlay: StateOverlay,
+}
+
+impl RuntimeSnapshot {
+  fn build_runtime_state(
+    &self,
+    transaction_pool_policy: TransactionPoolPolicy,
+    effective_state: Option<EffectiveState>,
+  ) -> Result<RuntimeState, &'static str> {
+    let history = ChainHistory::from_records(&self.epochs, self.states.clone())?;
+    let effective_state = match effective_state {
+      Some(state) => state,
+      None => EffectiveState::prepare(history.execution_head().state(), &self.state_overlay)
+        .map_err(|_| "state controls cannot be applied to the restored state")?,
+    };
+    Ok(RuntimeState {
+      history,
+      graph: self.graph.clone(),
+      epoch_positions: self.epoch_positions,
+      transaction_pool: TransactionPool::from_checkpoint(
+        transaction_pool_policy,
+        &self.transaction_pool,
+      ),
+      production_environment: self.production_environment,
+      state_overlay: self.state_overlay.clone(),
+      effective_state,
+    })
+  }
+}
+
+struct LoadedResetState {
+  snapshot: RuntimeSnapshot,
+  effective_state: EffectiveState,
+}
+
+enum ResetState {
+  Initial(Arc<EpochExecutionView>),
+  Loaded(Box<LoadedResetState>),
 }
 
 impl ResetState {
+  fn origin_record(&self) -> &Arc<EpochRecord> {
+    match self {
+      Self::Initial(view) => view.record(),
+      Self::Loaded(saved) => &saved.snapshot.epochs[0],
+    }
+  }
+
   fn build_runtime_state(
     &self,
     transaction_pool_policy: TransactionPoolPolicy,
     production_defaults: &ProductionDefaults,
     confirmation_depths: ConfirmationDepths,
   ) -> RuntimeState {
-    let reset_base_timestamp = self.initial_view.record().execution_parent().timestamp;
-    let history = ChainHistory::from_initial(Arc::clone(&self.initial_view));
+    let initial_view = match self {
+      Self::Initial(view) => view,
+      Self::Loaded(saved) => {
+        return saved
+          .snapshot
+          .build_runtime_state(transaction_pool_policy, Some(saved.effective_state.clone()))
+          .expect("a validated reset point must rebuild its own history");
+      }
+    };
+    let reset_base_timestamp = initial_view.record().execution_parent().timestamp;
+    let history = ChainHistory::from_initial(Arc::clone(initial_view));
     let effective_state = EffectiveState::from_committed(history.execution_head().state());
 
     RuntimeState {
-      graph: BlockGraph::new(self.initial_view.record().execution_parent()),
+      graph: BlockGraph::new(initial_view.record().execution_parent()),
       epoch_positions: derive_epoch_positions(
-        self.initial_view.record(),
+        initial_view.record(),
         None,
         history.latest_state_height(),
         confirmation_depths,
@@ -325,6 +389,77 @@ impl NodeRuntime {
   }
 
   fn from_initial(config: RuntimeConfig, initial_view: Arc<EpochExecutionView>) -> Self {
+    let reset_state = ResetState::Initial(initial_view);
+    let runtime_state = reset_state.build_runtime_state(
+      config.transaction_pool_policy,
+      &config.production_defaults,
+      ConfirmationDepths {
+        confirmed: config.confirmed_depth,
+        finalized: config.finalized_depth,
+      },
+    );
+    Self::new(config, reset_state, runtime_state)
+  }
+
+  pub(crate) fn from_loaded(
+    config: RuntimeConfig,
+    snapshot: RuntimeSnapshot,
+  ) -> Result<Self, &'static str> {
+    let runtime_state = snapshot.build_runtime_state(config.transaction_pool_policy, None)?;
+    let reset_state = ResetState::Loaded(Box::new(LoadedResetState {
+      effective_state: runtime_state.effective_state.clone(),
+      snapshot,
+    }));
+    let runtime = Self::new(config, reset_state, runtime_state);
+    runtime.validate_restored_pool()?;
+    Ok(runtime)
+  }
+
+  fn validate_restored_pool(&self) -> Result<(), &'static str> {
+    if self.runtime_state.transaction_pool.len() == 0 {
+      return Ok(());
+    }
+    let history = &self.runtime_state.history;
+    let head = history.head_record();
+    let machine = self.chain_spec.machine();
+    let spec = machine.spec(head.pivot_block_number(), head.epoch_height());
+    let validation =
+      TransactionValidationContext::new(machine.params(), &spec, head.epoch_height());
+    let state = self
+      .open_effective_state_for_reading()
+      .map_err(|_| "restored transaction pool state is unavailable")?;
+    for pooled in self.runtime_state.transaction_pool.transactions() {
+      let tx = pooled.transaction();
+      let nonce = state
+        .nonce(&tx.sender_with_space())
+        .map_err(|_| "restored transaction pool nonce is unavailable")?;
+      if history.contains_mined_transaction(&tx.hash()) || tx.nonce() < &nonce {
+        return Err("restored pool contains a mined or stale transaction");
+      }
+      validation
+        .validate_runtime_for_pool_admission(tx)
+        .map_err(|_| "restored pool contains an invalid transaction")?;
+    }
+    Ok(())
+  }
+
+  pub(crate) fn capture_dump_snapshot(&self) -> (Arc<ChainSpec>, RuntimeSnapshot) {
+    let state = &self.runtime_state;
+    (
+      Arc::clone(&self.chain_spec),
+      RuntimeSnapshot {
+        epochs: state.history.epochs().to_vec(),
+        states: state.history.states().clone(),
+        graph: state.graph.clone(),
+        epoch_positions: state.epoch_positions,
+        transaction_pool: state.transaction_pool.capture_checkpoint(),
+        production_environment: state.production_environment,
+        state_overlay: state.state_overlay.clone(),
+      },
+    )
+  }
+
+  fn new(config: RuntimeConfig, reset_state: ResetState, runtime_state: RuntimeState) -> Self {
     let RuntimeConfig {
       chain_spec,
       signing_keys,
@@ -339,13 +474,6 @@ impl NodeRuntime {
       confirmed: confirmed_depth,
       finalized: finalized_depth,
     };
-    let reset_state = ResetState { initial_view };
-    let runtime_state = reset_state.build_runtime_state(
-      transaction_pool_policy,
-      &production_defaults,
-      confirmation_depths,
-    );
-
     Self {
       chain_spec,
       production_defaults,
@@ -737,7 +865,7 @@ impl NodeRuntime {
       .history
       .append_executed_epoch(Arc::clone(&next_head));
     self.runtime_state.epoch_positions = derive_epoch_positions(
-      self.reset_state.initial_view.record(),
+      self.reset_state.origin_record(),
       Some(self.runtime_state.epoch_positions),
       self.runtime_state.history.latest_state_height(),
       self.confirmation_depths,

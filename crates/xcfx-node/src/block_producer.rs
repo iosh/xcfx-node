@@ -73,6 +73,36 @@ enum BlockRepresentation {
 }
 
 impl RuntimeBlock {
+  /// Reconstructs a block after recovering its transaction identities.
+  pub(crate) fn from_restored(
+    header: BlockHeader,
+    transactions: Vec<RuntimeTransaction>,
+    standard: bool,
+  ) -> Result<Self, &'static str> {
+    let hashes = transactions
+      .iter()
+      .map(RuntimeTransaction::hash)
+      .collect::<Vec<_>>();
+    if *header.transactions_root() != indexed_mpt_root(hashes.iter().map(|hash| hash.as_bytes())) {
+      return Err("block transactions root does not match its body");
+    }
+    let representation = if standard {
+      let body = transactions
+        .iter()
+        .cloned()
+        .map(RuntimeTransaction::into_fork_transaction)
+        .collect::<Option<Vec<_>>>()
+        .ok_or("a standard block contains an impersonated transaction")?;
+      BlockRepresentation::Standard(Block::new(header, body))
+    } else {
+      BlockRepresentation::Local(header)
+    };
+    Ok(Self {
+      representation,
+      transactions,
+    })
+  }
+
   /// Wraps a standard fork block and its Runtime transactions.
   /// Internal callers derive the transactions from this block in body order.
   fn from_parts(block: Block, transactions: Vec<RuntimeTransaction>) -> Self {

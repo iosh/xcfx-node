@@ -41,6 +41,14 @@ impl IntermediateDeltaLayer {
       mpt,
     }
   }
+
+  pub(crate) fn identity(&self) -> (EpochId, &DeltaMptKeyPadding) {
+    (self.epoch_id, &self.key_padding)
+  }
+
+  pub(crate) fn version(&self) -> &Arc<DeltaMptVersion> {
+    &self.mpt
+  }
 }
 
 /// One immutable Conflux state composed from its three physical MPT layers.
@@ -53,6 +61,26 @@ pub(crate) struct MptStateVersion {
 }
 
 impl MptStateVersion {
+  pub(crate) fn layers(
+    &self,
+  ) -> (
+    EpochId,
+    &Arc<SnapshotMptVersion>,
+    Option<&IntermediateDeltaLayer>,
+    &Arc<DeltaMptVersion>,
+  ) {
+    (
+      self.snapshot_epoch_id,
+      &self.snapshot,
+      self.intermediate.as_ref(),
+      &self.current,
+    )
+  }
+
+  pub(crate) fn current_key_padding(&self) -> &DeltaMptKeyPadding {
+    &self.current_key_padding
+  }
+
   pub(crate) fn new(
     snapshot_epoch_id: EpochId,
     snapshot: Arc<SnapshotMptVersion>,

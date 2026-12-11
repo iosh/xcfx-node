@@ -61,6 +61,7 @@ pub(crate) enum NodeEvent {
     error: Arc<MiningError>,
   },
   HiddenWhitelistRead(HiddenWhitelistRead),
+  StateSaveFailed(crate::StateDumpError),
   Observation {
     call: CallId,
     result: Result<Observation, LogQueryError>,

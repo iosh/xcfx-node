@@ -35,10 +35,10 @@ enum LocalLookup<T> {
 }
 
 #[derive(Clone, Default)]
-struct LocalChanges {
-  entries: OrdMap<Vec<u8>, Option<StateValue>>,
-  cleared_storage: HashSet<AddressWithSpace>,
-  cleared_code: HashSet<AddressWithSpace>,
+pub(crate) struct LocalChanges {
+  pub(crate) entries: OrdMap<Vec<u8>, Option<StateValue>>,
+  pub(crate) cleared_storage: HashSet<AddressWithSpace>,
+  pub(crate) cleared_code: HashSet<AddressWithSpace>,
 }
 
 impl LocalChanges {
@@ -105,6 +105,14 @@ pub(crate) struct ForkStateVersion {
 }
 
 impl ForkStateVersion {
+  pub(crate) fn from_restored(client: ForkClient, changes: LocalChanges) -> Self {
+    Self { client, changes }
+  }
+
+  pub(crate) fn changes(&self) -> &LocalChanges {
+    &self.changes
+  }
+
   pub(super) fn base_client(&self) -> &ForkClient {
     &self.client
   }

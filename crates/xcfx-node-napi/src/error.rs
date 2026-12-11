@@ -16,6 +16,10 @@ pub(crate) fn close_failed(reason: impl ToString) -> Error<&'static str> {
   Error::new("CLOSE_FAILED", reason)
 }
 
+pub(crate) fn dump_state_failed(reason: impl ToString) -> Error<&'static str> {
+  Error::new("DUMP_STATE_FAILED", reason)
+}
+
 pub(crate) fn listen_failed(error: xcfx_node::ListenError) -> Error<&'static str> {
   match error {
     xcfx_node::ListenError::Cors(_) => invalid_config("cors", "invalid HTTP header value"),

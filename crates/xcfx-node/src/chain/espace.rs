@@ -169,6 +169,16 @@ impl EspaceProjection {
     epoch_height: BlockHeight,
     blocks: &[EpochBlock],
   ) -> Self {
+    Self::try_from_executed_epoch(machine, start_block_number, epoch_height, blocks)
+      .expect("local execution must produce a valid eSpace projection")
+  }
+
+  pub(super) fn try_from_executed_epoch(
+    machine: &Machine,
+    start_block_number: BlockNumber,
+    epoch_height: BlockHeight,
+    blocks: &[EpochBlock],
+  ) -> Result<Self, &'static str> {
     let params = machine.params();
     let chain_id = params
       .chain_id
@@ -183,11 +193,16 @@ impl EspaceProjection {
       let block = epoch_block.runtime_block();
       let block_number = start_block_number
         .checked_add(block_index as u64)
-        .expect("an executed epoch must fit the Core block number range");
+        .ok_or("Core block number overflow")?;
       let spec = machine.spec(block_number, epoch_height);
-      projection.total_gas_limit += block
-        .header()
-        .espace_gas_limit(params.can_pack_evm_transaction(block.header().height()));
+      projection.total_gas_limit = projection
+        .total_gas_limit
+        .checked_add(
+          block
+            .header()
+            .espace_gas_limit(params.can_pack_evm_transaction(block.header().height())),
+        )
+        .ok_or("eSpace block gas limit overflow")?;
 
       // Upstream carries the last projected cumulative value between blocks.
       // A normal receipt's value includes both Spaces in its original block.
@@ -201,7 +216,9 @@ impl EspaceProjection {
         };
         match transaction.space() {
           Space::Ethereum if !receipt.tx_skipped() => {
-            accumulated_gas_used = gas_used_offset + receipt.accumulated_gas_used;
+            accumulated_gas_used = gas_used_offset
+              .checked_add(receipt.accumulated_gas_used)
+              .ok_or("eSpace receipt gas overflow")?;
             projection.bloom.accrue_bloom(&receipt.log_bloom);
             projection
               .transactions
@@ -213,7 +230,7 @@ impl EspaceProjection {
             first_log_index += receipt.logs.len();
           }
           Space::Native if receipt.tx_success() && spec.cip90 => {
-            for (index_in_source, phantom) in recover_phantom(&receipt.logs, transaction.hash())
+            for (index_in_source, phantom) in recover_phantom(&receipt.logs, transaction.hash())?
               .into_iter()
               .enumerate()
             {
@@ -235,7 +252,7 @@ impl EspaceProjection {
       }
     }
 
-    projection
+    Ok(projection)
   }
 
   pub(super) fn transactions<'a>(

@@ -181,6 +181,31 @@ export function parseArguments(argv: string[], version: string) {
       describe:
         "Recent queryable state epochs to retain; default 4096, 0 keeps all",
     })
+    .option("state", {
+      ...textOption,
+      group: "State file options:",
+      describe: "Load if present and save to the same path",
+    })
+    .option("load-state", {
+      ...textOption,
+      group: "State file options:",
+      describe: "Load a state file at startup",
+    })
+    .option("dump-state", {
+      ...textOption,
+      group: "State file options:",
+      describe: "Save periodically and at shutdown",
+    })
+    .option("state-interval", {
+      ...numberOption,
+      group: "State file options:",
+      describe: "Periodic save interval in seconds; 0 saves only at shutdown",
+    })
+    .option("preserve-historical-states", {
+      type: "boolean",
+      group: "State file options:",
+      describe: "Save all available historical state versions",
+    })
     .option("config", {
       ...textOption,
       group: "Output options:",
@@ -210,6 +235,7 @@ export function parseArguments(argv: string[], version: string) {
       "no-cors": "cors",
       "no-mining": ["mining", "block-time"],
       mining: "block-time",
+      state: ["load-state", "dump-state"],
     })
     .help("help", "Show help")
     .alias("help", "h")

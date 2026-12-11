@@ -1,6 +1,6 @@
 //! Remote read cache with O(1) LRU eviction.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use cfx_types::{Address, AddressWithSpace, U256};
 
@@ -166,7 +166,17 @@ impl LruList {
   }
 }
 
+/// Successful reads at one immutable Fork origin.
+#[derive(Clone, Default)]
+pub(crate) struct ForkReadCacheSnapshot {
+  pub(crate) balances: BTreeMap<AddressWithSpace, U256>,
+  pub(crate) state_values: BTreeMap<StateKey, Option<StateValue>>,
+  pub(crate) storage_points_initializations: BTreeMap<Address, bool>,
+  pub(crate) commitments: BTreeMap<u64, ExecutionCommitment>,
+}
+
 pub(super) struct ForkCache {
+  seed: ForkReadCacheSnapshot,
   balances: HashMap<AddressWithSpace, CacheEntry<U256>>,
   state_values: HashMap<StateKey, CacheEntry<Option<StateValue>>>,
   storage_points_initializations: HashMap<Address, CacheEntry<bool>>,
@@ -177,8 +187,14 @@ pub(super) struct ForkCache {
 }
 
 impl ForkCache {
+  #[cfg(test)]
   pub(super) fn new(config: ForkCacheConfig) -> Self {
+    Self::with_seed(config, ForkReadCacheSnapshot::default())
+  }
+
+  pub(super) fn with_seed(config: ForkCacheConfig, seed: ForkReadCacheSnapshot) -> Self {
     Self {
+      seed,
       balances: HashMap::new(),
       state_values: HashMap::new(),
       storage_points_initializations: HashMap::new(),
@@ -190,6 +206,9 @@ impl ForkCache {
   }
 
   pub(super) fn balance(&mut self, address: &AddressWithSpace) -> Option<U256> {
+    if let Some(value) = self.seed.balances.get(address) {
+      return Some(*value);
+    }
     let entry = self.balances.get(address)?;
     let (value, node) = (entry.value, entry.node);
     self.lru.touch(node);
@@ -197,6 +216,9 @@ impl ForkCache {
   }
 
   pub(super) fn state_value(&mut self, key: &StateKey) -> Option<Option<StateValue>> {
+    if let Some(value) = self.seed.state_values.get(key) {
+      return Some(value.clone());
+    }
     let entry = self.state_values.get(key)?;
     let (value, node) = (entry.value.clone(), entry.node);
     self.lru.touch(node);
@@ -204,6 +226,9 @@ impl ForkCache {
   }
 
   pub(super) fn storage_points_initialized(&mut self, address: &Address) -> Option<bool> {
+    if let Some(value) = self.seed.storage_points_initializations.get(address) {
+      return Some(*value);
+    }
     let entry = self.storage_points_initializations.get(address)?;
     let (value, node) = (entry.value, entry.node);
     self.lru.touch(node);
@@ -211,10 +236,39 @@ impl ForkCache {
   }
 
   pub(super) fn commitment(&mut self, epoch: u64) -> Option<ExecutionCommitment> {
+    if let Some(value) = self.seed.commitments.get(&epoch) {
+      return Some(value.clone());
+    }
     let entry = self.commitments.get(&epoch)?;
     let (value, node) = (entry.value.clone(), entry.node);
     self.lru.touch(node);
     Some(value)
+  }
+
+  pub(super) fn snapshot(&self) -> ForkReadCacheSnapshot {
+    let mut snapshot = self.seed.clone();
+    snapshot
+      .balances
+      .extend(self.balances.iter().map(|(key, entry)| (*key, entry.value)));
+    snapshot.state_values.extend(
+      self
+        .state_values
+        .iter()
+        .map(|(key, entry)| (*key, entry.value.clone())),
+    );
+    snapshot.storage_points_initializations.extend(
+      self
+        .storage_points_initializations
+        .iter()
+        .map(|(key, entry)| (*key, entry.value)),
+    );
+    snapshot.commitments.extend(
+      self
+        .commitments
+        .iter()
+        .map(|(key, entry)| (*key, entry.value.clone())),
+    );
+    snapshot
   }
 
   pub(super) fn insert_balance(&mut self, address: AddressWithSpace, value: U256) {
