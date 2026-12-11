@@ -273,3 +273,49 @@ await compactNode.close();
 - Pass `0` (or `--state-history-limit 0` on the CLI) to disable pruning and keep every local epoch's state since startup.
 - Even when pruning is enabled, `@xcfx/node` always preserves state for the initial genesis or fork epoch, every active snapshot created with `xcfx_snapshot`, the pinned positions (`latest_confirmed`, `latest_finalized`, `latest_checkpoint`), and the rollback window.
 - Querying historical state at a pruned local epoch returns an error. For full option details, see [`NodeConfig.stateHistoryLimit`](/docs/reference/node#statehistorylimit).
+
+## Saving and loading state files
+
+Save a local node's chain, accounts, storage, and transaction pool to a single JSON or `.gz` file so you can resume a session later or share a pre-deployed test fixture.
+
+:::code-group
+
+```bash [CLI]
+# Load if present, save every 60s, and write a final copy on Ctrl+C
+$ xcfx-node --state ./dev-state.json.gz
+
+# Load a read-only fixture without overwriting it on exit
+$ xcfx-node --load-state ./fixture.json.gz
+```
+
+```ts [Node.js]
+import { createNode } from "@xcfx/node";
+
+const file = "./dev-state.json.gz";
+
+// Start, mine blocks, and save on demand
+const node = await createNode();
+await node.espace.request({ method: "xcfx_mine", params: [3] });
+await node.dumpState(file);
+await node.close();
+
+// Restore into a new node instance
+const restored = await createNode({ loadState: file });
+console.log(
+  await restored.espace.request({ method: "eth_blockNumber" }),
+); // "0x3"
+await restored.close();
+```
+
+:::
+
+Key behaviors:
+
+- **Transparent gzip compression**: Writing to a path ending in `.gz` compresses the JSON automatically. Loading detects gzip or plain JSON from the file header regardless of extension.
+- **Directory paths**: Passing an existing directory resolves to `<path>/state.json`, and missing parent directories are created automatically when saving.
+- **Atomic writes**: Every save writes to a temporary file in the same directory and renames it into place, so an interrupted save does not corrupt an existing file.
+- **What is not saved**: Private keys, mnemonics, fork RPC URLs and credentials, snapshots (`xcfx_snapshot`), and impersonations are never written to state files. When loading a file, balances come from the file (`accounts.balance` does not re-fund accounts), while signing accounts still come from your startup `accounts` config.
+- **Historical state size**: By default, state files save only the active recovery window and pinned epochs. Pass `preserveHistoricalStates: true` (`--preserve-historical-states`) to save all historical local epoch states currently retained in memory.
+- **Reset baseline**: After loading a state file, `xcfx_reset` returns the node to the loaded state rather than empty genesis.
+
+For forked nodes (including offline restore from cached remote state), see [Saving and restoring forked state](/docs/guides/forking#saving-and-restoring-forked-state). For every option, conflict rule, and default interval, see [`NodeConfig` state files](/docs/reference/node#state-files) and [CLI state file flags](/docs/reference/cli#state-files).

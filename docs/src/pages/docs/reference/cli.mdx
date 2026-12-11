@@ -80,6 +80,18 @@ When forking, omitted `--chain-id`, `--espace-chain-id`, and `--network-id` flag
 | `--fork-retries <count>` | `5` | Retries after the initial fork HTTP attempt (`0` disables retries). |
 | `--fork-retry-backoff <ms>` | `1000` | Fallback delay between retries in **milliseconds**. |
 
+### State files
+
+Existing directory paths resolve to `<path>/state.json`, and missing parent directories are created on save. Writing to a `.gz` path compresses automatically; loading detects gzip or plain JSON from file contents.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--state <path>` | `—` | Load the file if it exists, and save to the same path periodically and on shutdown. |
+| `--load-state <path>` | `—` | Load an existing state file at startup. |
+| `--dump-state <path>` | `—` | Save state periodically and on shutdown. |
+| `--state-interval <seconds>` | `60` | Periodic save interval in **seconds** when `--state` or `--dump-state` is set (`0` saves only on shutdown). |
+| `--preserve-historical-states` | `false` | Save all retained historical local epoch states instead of only the active recovery window. |
+
 ### Config and output
 
 | Flag | Default | Description |
@@ -99,7 +111,9 @@ When forking, omitted `--chain-id`, `--espace-chain-id`, and `--network-id` flag
   - `--no-cors` conflicts with `--cors`.
   - `--no-mining` conflicts with `--mining` and `--block-time`.
   - `--mining` conflicts with `--block-time`.
-- **Both fork endpoints are required**: Enabling fork mode requires both Core Space and eSpace HTTP(S) URLs (supplied via CLI flags, `--config`, or one from each).
+  - `--state` conflicts with `--load-state` and `--dump-state` (`--load-state` and `--dump-state` may be combined to read from one path and save to another).
+- **State export dependencies**: `--state-interval` and `--preserve-historical-states` require `--state` or `--dump-state` (otherwise the CLI exits with code `2`).
+- **Both fork endpoints are required**: Enabling fork mode requires both Core Space and eSpace HTTP(S) URLs (supplied via CLI flags, `--config`, or one from each). When loading a forked state file, you may omit both fork URLs to restore offline from cached state.
 - **Quote mnemonics**: Positional arguments are rejected with exit code `2`. Always quote `--mnemonic "word1 word2 ..."`.
 - **Repeated flags**: `--cors` appends every origin passed; for all other single-value flags, the last flag wins.
 - **No automatic `--no-*` negation**: Only the documented `--no-core`, `--no-espace`, `--no-cors`, `--no-mining`, and `--no-request-size-limit` flags exist.
@@ -116,6 +130,7 @@ CLI flags accept **CFX** and **seconds**, whereas [`NodeConfig`](/docs/reference
 | Interval mining | `--block-time 2` (**seconds**) | `"mining": { "mode": "interval", "intervalMs": 2000 }` (**ms**) |
 | Fork HTTP timeout | `--fork-timeout 30` (**seconds**) | `"requestTimeoutMs": 30000` (**ms**) |
 | Fork retry backoff | `--fork-retry-backoff 1000` (**ms**) | `"retryBackoffMs": 1000` (**ms**) |
+| State save interval | `--state-interval 30` (**seconds**) | `"stateIntervalMs": 30000` (**ms**) |
 | Runtime logs (`stderr`) | On by default (`--silent` disables) | Off by default in `createNode()`; on by default in `--config` unless `"logging": false` |
 
 ## Configuration file (`--config`)
@@ -229,7 +244,7 @@ eSpace WS:   ws://127.0.0.1:8545
 
 :::
 
-When running in fork mode, `--config-out` also includes a `fork` object with the pinned remote baseline and source network identity (before local ID overrides): `coreOrigin`, `espaceOrigin`, `chainId`, `espaceChainId`, `networkId`, `genesisHash`, `epochHeight`, `pivotHash`, and `coreBlockNumber`. `coreOrigin` and `espaceOrigin` strip credentials, paths, query strings, and URL fragments so API keys in fork URLs are not written to disk.
+When running in fork mode, `--config-out` also includes a `fork` object with the pinned remote baseline and source network identity (before local ID overrides): `chainId`, `espaceChainId`, `networkId`, `genesisHash`, `epochHeight`, `pivotHash`, `coreBlockNumber`, plus `coreOrigin` and `espaceOrigin` when connected to remote endpoints (`coreOrigin` and `espaceOrigin` are omitted when restoring a forked state file offline, and otherwise strip credentials, paths, query strings, and URL fragments so API keys in fork URLs are not written to disk).
 
 :::note[Secret redaction]
 User-supplied secrets are never echoed to `stdout` or written to `--config-out`. If you pass `--mnemonic`, `node.accounts.privateKeys` (even when equal to the built-in defaults), or `--accounts 0`, `mnemonic`, `derivationPath`, and `privateKeys` are omitted. If you only change `--derivation-path`, the public mnemonic and custom path are shown without precomputed private keys; if you derive more than 10 default accounts, only the first 10 precomputed keys are listed.
@@ -237,7 +252,7 @@ User-supplied secrets are never echoed to `stdout` or written to `--config-out`.
 
 ## Signals and exit codes
 
-- **First `SIGINT` (`Ctrl+C`) or `SIGTERM`**: Stops accepting new requests, closes listeners and runtime resources cleanly, and exits with `0`.
+- **First `SIGINT` (`Ctrl+C`) or `SIGTERM`**: Stops accepting new requests, saves the final state file if `--state` or `--dump-state` is configured, closes listeners and runtime resources cleanly, and exits with `0` (or `1` if the final state save fails).
 - **Second `SIGINT` or `SIGTERM` during shutdown**: Immediately terminates the process with `128 + signal` (`130` for `SIGINT`, `143` for `SIGTERM`).
 - **Both listeners disabled (`--no-core --no-espace`)**: Finishes startup, writes `--config-out` if set, prints the banner unless `--silent` is set, and exits immediately with `0`.
 

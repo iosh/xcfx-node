@@ -209,6 +209,31 @@ Keep these reset rules in mind:
 - **What stays intact**: The active mining mode, configured signing keys, and the in-memory remote read cache are preserved.
 - **Session identity**: `xcfx_reset` generates a new `instanceId`, clears all saved snapshots without reusing earlier snapshot IDs, and clears all impersonation overrides.
 
+## Saving and restoring forked state
+
+You can save a forked node to a state file using the same [`state`, `loadState`, and `dumpState`](/docs/reference/node#state-files) options as a local node. The file stores the pinned fork anchor, your local blocks and state changes, and the remote state cached during the session.
+
+:::code-group
+
+```bash [Online restore]
+# Verifies the remote anchor and keeps fetching uncached reads from RPC
+$ xcfx-node \
+  --load-state ./fork-state.json.gz \
+  --fork-core https://main.confluxrpc.com \
+  --fork-espace https://evm.confluxrpc.com
+```
+
+```bash [Offline restore]
+# Omit fork URLs to run completely offline from cached remote state
+$ xcfx-node --load-state ./fork-state.json.gz
+```
+
+:::
+
+- **Online restore**: Fork RPC URLs and credentials are never saved in state files, so pass `fork` URLs explicitly alongside `loadState` (or `state`) to resume online. You can omit `fork.epoch` and `fork.eraEpochCount` (`--fork-epoch` on the CLI) to match the anchor stored in the file; passing conflicting values or pointing to a different remote chain fails startup. Saved remote cache entries are preloaded and pinned in memory (not evicted by `fork.cache` LRU limits), while any uncached reads fetch from the remote RPC as needed.
+- **Offline restore**: Omit `fork` URLs to start in offline fork mode. All local state and previously cached remote state stay available without network access, and re-saving preserves that cache. Requesting uncached remote state or uncached historical blocks, transactions, receipts, or logs at or before the fork epoch returns an error (`-32016`) rather than returning empty or zero values.
+- **Mode mismatch and reset**: Loading a local state file with `fork` endpoints set fails startup. Calling `xcfx_reset` on a node started from a state file resets to the loaded state point.
+
 ## Limitations
 
 - **No contract simulation before the fork epoch**: Calls that execute bytecode (`cfx_call`, `eth_call`, `cfx_estimateGasAndCollateral`, `eth_estimateGas`, and `eth_createAccessList`) require local execution state, so they only work from `info.fork.epochNumber` onward. At earlier epochs, you can still query blocks, transactions, receipts, logs, and account state (balances, nonces, code, and storage) from the remote RPC.

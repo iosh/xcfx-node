@@ -94,11 +94,27 @@ console.log(listener.urls.espace?.http);
 await listener.close();
 ```
 
+### `node.dumpState`
+
+- **Type:** `(path?: string) => Promise<string>`
+
+Atomically saves the current node state to disk and returns the resolved output path.
+
+```ts
+const savedPath = await node.dumpState("./state.json.gz"); // [!code focus]
+console.log(savedPath);
+```
+
+- If `path` is omitted, uses the configured [`dumpState`](#dumpstate) or [`state`](#state) path.
+- If `path` points to an existing directory, saves to `<path>/state.json`. Missing parent directories are created automatically.
+- If the resolved path ends with `.gz` (case-insensitive), writes gzip-compressed UTF-8 JSON; otherwise writes plain UTF-8 JSON.
+- Rejects with `DUMP_STATE_FAILED` if no output path is configured, `path` is empty, the node is closed, or writing fails.
+
 ### `node.close`
 
 - **Type:** `() => Promise<void>`
 
-Stops accepting new requests right away, shuts down any attached listeners, and waits for native cleanup to finish. Calling `node.close()` multiple times is safe and returns the same cleanup result.
+Stops accepting new requests right away, shuts down any attached listeners, writes a final state file when [`state`](#state) or [`dumpState`](#dumpstate) is configured, and waits for native cleanup to finish. If the final state save fails, `node.close()` rejects with `CLOSE_FAILED`. Calling `node.close()` multiple times is safe and returns the same cleanup result.
 
 ## `NodeConfig`
 
@@ -287,6 +303,63 @@ In-memory LRU cache limits for fetched remote state and execution commitments:
 
 - `maxEntries` (default `8192`): Maximum number of cached items. Pass `0` to disable caching.
 - `maxDataBytes` (default `33_554_432`, `32 MiB`): Maximum cached payload bytes. Pass `0` to disable caching.
+
+### State files
+
+Save a running node to a single JSON (or `.gz`) file and restore it later across both local and forked modes.
+
+```ts
+const node = await createNode({
+  state: "./dev-state.json.gz", // [!code focus]
+  stateIntervalMs: 30_000, // [!code focus]
+});
+```
+
+Shared path and loading rules:
+
+- **Paths and compression**: Relative paths are resolved at startup, and empty paths fail with `INVALID_CONFIG`. Existing directory paths resolve to `<path>/state.json`, missing parent directories are created on save, `.gz` (case-insensitive) writes gzip-compressed JSON, and loading detects gzip or plain JSON from file contents.
+- **What is excluded**: Private keys, mnemonics, fork RPC URLs and credentials, saved snapshots (`xcfx_snapshot`), and impersonation settings are never written to state files.
+- **Startup overrides on load**: Loading a state file skips initial account funding (`accounts.balance` is ignored; balances come from the file) while still registering signing keys from `accounts`. Omitted `chainId`, `espaceChainId`, and `networkId` inherit from the file; explicit conflicting values fail with `START_FAILED`.
+- **Mode and capacity checks**: Loading a local state file with `fork` set, or loading a file whose transaction pool or pending state overrides exceed `maxTransactions` or `maxStateControls`, fails with `START_FAILED`.
+
+#### `state`
+
+- **Type:** `string`
+- **Default:** `undefined`
+
+Combined load and save path. Loads the file at startup if it already exists, and saves to the same path periodically and on `node.close()`. Cannot be combined with `loadState` or `dumpState` (fails with `INVALID_CONFIG`).
+
+#### `loadState`
+
+- **Type:** `string`
+- **Default:** `undefined`
+
+Path to an existing state file to load at startup. Startup fails with `START_FAILED` if the file does not exist or fails validation. Can be combined with `dumpState` to read from one path and save to another.
+
+#### `dumpState`
+
+- **Type:** `string`
+- **Default:** `undefined`
+
+Output path for periodic saves, `node.close()` saves, and `node.dumpState()` calls without an explicit path. Can be combined with `loadState`.
+
+#### `stateIntervalMs`
+
+- **Type:** `number`
+- **Default:** `60_000` (`60` seconds) when `state` or `dumpState` is set
+
+Periodic save interval in milliseconds. Pass `0` to disable periodic saves and write only on `node.close()` or explicit `node.dumpState()` calls. Setting `stateIntervalMs` without `state` or `dumpState` fails with `INVALID_CONFIG`.
+
+While a periodic write is still running, overlapping ticks are skipped. If a periodic save fails, the error is logged to `stderr` (when `logging` is enabled) without stopping the node.
+
+#### `preserveHistoricalStates`
+
+- **Type:** `boolean`
+- **Default:** `false`
+
+When `false`, state files include only the active recovery window and pinned epochs (the initial genesis or fork epoch, `latest_confirmed`, `latest_finalized`, and `latest_checkpoint`). Set to `true` to also save all historical local epoch states currently retained in memory.
+
+Applies to periodic saves, `node.close()`, and explicit `node.dumpState()` calls. Unlike `stateIntervalMs`, you can set `preserveHistoricalStates: true` in `createNode()` without configuring `state` or `dumpState`.
 
 ### State, pool, and logging
 
