@@ -22,8 +22,8 @@ strip = true
 
 [workspace.dependencies]
 xcfx-state = { path = "crates/xcfx-state" }
-cfx-bytes = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
-cfx-util-macros = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
+cfx-bytes = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
+cfx-util-macros = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
 alloy-dyn-abi = { version = "1.6.0", default-features = false, features = ["std", "eip712"] }
 alloy-provider = { version = "2.4.1", default-features = false, features = ["reqwest", "reqwest-rustls-tls"] }
 alloy-rpc-client = { version = "2.4.1", default-features = false, features = ["reqwest"] }
@@ -37,27 +37,27 @@ hyper = { version = "1", default-features = false, features = ["http1", "server"
 hyper-util = { version = "0.1", default-features = false, features = ["tokio", "service"] }
 tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
 tower-http = { version = "0.6", default-features = false, features = ["cors"] }
-cfx-addr = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
-cfxkey = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
-cfx-executor = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
-cfx-internal-common = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
-cfxcore-pow = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
-cfx-math = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
-cfx-mpt = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
-cfx-parameters = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
-cfx-parity-trace-types = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
-cfx-rpc-cfx-types = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
-cfx-rpc-eth-types = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
-cfx-statedb = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
-cfx-storage-types = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
-cfx-types = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
-cfx-vm-types = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
-cfx-vm-interpreter = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
-primitives = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
-solidity-abi = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
-diem-crypto = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
-diem-types = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
-pow-types = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.0" }
+cfx-addr = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
+cfxkey = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
+cfx-executor = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
+cfx-internal-common = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
+cfxcore-pow = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
+cfx-math = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
+cfx-mpt = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
+cfx-parameters = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
+cfx-parity-trace-types = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
+cfx-rpc-cfx-types = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
+cfx-rpc-eth-types = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
+cfx-statedb = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
+cfx-storage-types = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
+cfx-types = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
+cfx-vm-types = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
+cfx-vm-interpreter = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
+primitives = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
+solidity-abi = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
+diem-crypto = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
+diem-types = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
+pow-types = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
 
 rustc-hex = "2"
 reqwest = { version = "0.13.4", default-features = false, features = ["rustls"] }
@@ -66,7 +66,7 @@ serde_json = { version = "1", features = ["raw_value"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tempfile = "3"
 imbl = "7.0.1"
-tokio = { version = "1.53.1", features = ["rt", "net", "sync", "time", "macros"] }
+tokio = { version = "1.53.3", features = ["rt", "net", "sync", "time", "macros"] }
 thiserror = "2"
 anstyle = { version = "1.0", default-features = false }
 anstream = "1.0"
