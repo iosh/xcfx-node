@@ -20,7 +20,6 @@ cfx-storage-types.workspace = true
 cfx-types.workspace = true
 cfx-util-macros.workspace = true
 cfx-vm-types.workspace = true
-diem-types.workspace = true
 hex-literal = "1"
 keccak-hash.workspace = true
 lazy_static = "1"

@@ -7655,7 +7655,6 @@ dependencies = [
  "cfx-types",
  "cfx-util-macros",
  "cfx-vm-types",
- "diem-types",
  "hex-literal",
  "keccak-hash",
  "lazy_static",

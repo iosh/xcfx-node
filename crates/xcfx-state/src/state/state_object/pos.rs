@@ -13,8 +13,7 @@ use cfx_statedb::{
   global_params::{DistributablePoSInterest, InterestRate, LastDistributeBlock, TotalPosStaking},
   Result as DbResult,
 };
-use cfx_types::{Address, AddressSpaceUtil, BigEndianHash, H256, U256};
-use diem_types::term_state::MAX_TERM_POINTS;
+use cfx_types::{Address, AddressSpaceUtil, BigEndianHash, U256};
 
 impl State<'_> {
   pub fn inc_distributable_pos_interest(&mut self, current_block_number: u64) -> DbResult<()> {
@@ -67,59 +66,4 @@ impl State<'_> {
       .record_interest_receive(interest);
     Ok(())
   }
-}
-
-/// Distribute PoS interest to the PoS committee according to their reward
-/// points. Return the rewarded PoW accounts and their rewarded
-/// interest.
-pub fn distribute_pos_interest<'a, I>(
-  state: &mut State,
-  pos_points: I,
-  current_block_number: u64,
-) -> DbResult<Vec<(Address, H256, U256)>>
-where
-  I: Iterator<Item = (&'a H256, u64)> + 'a,
-{
-  assert!(state.checkpoints.get_mut().is_empty());
-
-  let distributable_pos_interest = state.distributable_pos_interest();
-
-  let mut account_rewards = Vec::new();
-  for (identifier, points) in pos_points {
-    let address_value = state.storage_at(
-      &POS_REGISTER_CONTRACT_ADDRESS.with_native_space(),
-      &pos_internal_entries::address_entry(&identifier),
-    )?;
-    let address = Address::from(H256::from_uint(&address_value));
-    let interest = distributable_pos_interest * points / MAX_TERM_POINTS;
-    account_rewards.push((address, *identifier, interest));
-    state.add_pos_interest(&address, &interest)?;
-  }
-  state.reset_pos_distribute_info(current_block_number);
-
-  Ok(account_rewards)
-}
-
-pub fn update_pos_status(state: &mut State, identifier: H256, number: u64) -> DbResult<()> {
-  let old_value = state.storage_at(
-    &POS_REGISTER_CONTRACT_ADDRESS.with_native_space(),
-    &pos_internal_entries::index_entry(&identifier),
-  )?;
-  assert!(
-    !old_value.is_zero(),
-    "If an identifier is unlocked, its index information must be non-zero"
-  );
-  let mut status: IndexStatus = old_value.into();
-  let new_unlocked = number - status.unlocked;
-  status.set_unlocked(number);
-  // .expect("Incorrect unlock information");
-  state
-    .write_native_account_lock(&POS_REGISTER_CONTRACT_ADDRESS)?
-    .change_storage_value(
-      &*state.db,
-      &pos_internal_entries::index_entry(&identifier),
-      status.into(),
-    )?;
-  state.sub_total_pos_staking(*POS_VOTE_PRICE * new_unlocked);
-  Ok(())
 }
