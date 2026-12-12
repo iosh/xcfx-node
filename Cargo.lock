@@ -7568,7 +7568,7 @@ dependencies = [
 
 [[package]]
 name = "xcfx-node"
-version = "0.8.0"
+version = "0.0.0"
 dependencies = [
  "alloy-dyn-abi",
  "alloy-json-rpc",
@@ -7627,7 +7627,7 @@ dependencies = [
 
 [[package]]
 name = "xcfx-node-napi"
-version = "0.8.0"
+version = "0.0.0"
 dependencies = [
  "cfx-addr",
  "cfx-types",
@@ -7641,7 +7641,7 @@ dependencies = [
 
 [[package]]
 name = "xcfx-state"
-version = "0.8.0"
+version = "0.0.0"
 dependencies = [
  "cfx-bytes",
  "cfx-executor",

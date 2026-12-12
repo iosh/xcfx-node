@@ -13,6 +13,7 @@ use xcfx_node::BuildInfo;
 #[napi(object)]
 pub struct NativeBuildInfo {
   pub version: String,
+  pub conflux_version: String,
   pub target: String,
 }
 
@@ -20,6 +21,7 @@ impl From<BuildInfo> for NativeBuildInfo {
   fn from(value: BuildInfo) -> Self {
     Self {
       version: value.version.to_owned(),
+      conflux_version: value.conflux_version.to_owned(),
       target: value.target.to_owned(),
     }
   }

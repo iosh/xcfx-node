@@ -68,6 +68,7 @@ export interface NativeAccountOptions {
 
 export interface NativeBuildInfo {
   version: string
+  confluxVersion: string
   target: string
 }
 

@@ -45,8 +45,10 @@ pub use state_file::{StateDumpError, StateFileConfig, StateLoadError};
 /// Identifies the Rust product code included in the current build.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BuildInfo {
-  /// Version of the `xcfx-node` Rust crate.
+  /// Version of the `@xcfx/node` package included in the build.
   pub version: &'static str,
+  /// Upstream Conflux protocol baseline version included in the build.
+  pub conflux_version: &'static str,
   /// Rust target triple used to compile the crate.
   pub target: &'static str,
 }
@@ -55,7 +57,8 @@ pub struct BuildInfo {
 #[must_use]
 pub const fn build_info() -> BuildInfo {
   BuildInfo {
-    version: env!("CARGO_PKG_VERSION"),
+    version: env!("XCFX_NODE_VERSION"),
+    conflux_version: env!("XCFX_NODE_CONFLUX_VERSION"),
     target: env!("XCFX_NODE_BUILD_TARGET"),
   }
 }
@@ -65,8 +68,10 @@ mod tests {
   use super::build_info;
 
   #[test]
-  fn reports_manifest_version() {
-    assert!(!build_info().version.is_empty());
+  fn reports_product_and_conflux_versions() {
+    let info = build_info();
+    assert!(!info.version.is_empty());
+    assert!(!info.conflux_version.is_empty());
   }
 
   #[test]
