@@ -661,7 +661,7 @@ impl NodeRuntime {
       PreparedBlock::from_selection(
         history,
         selection,
-        params,
+        &self.chain_spec,
         environment,
         referees,
         U256::zero(),

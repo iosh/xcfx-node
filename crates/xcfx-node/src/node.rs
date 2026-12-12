@@ -222,8 +222,8 @@ impl Node {
       BTreeMap::new()
     };
 
-    let make_runtime_config = |chain_ids| RuntimeConfig {
-      chain_spec: Arc::new(ChainSpec::new(chain_ids)),
+    let make_runtime_config = |chain_spec| RuntimeConfig {
+      chain_spec: Arc::new(chain_spec),
       signing_keys,
       production_defaults: ProductionDefaults::default(),
       transaction_pool_policy: TransactionPoolPolicy::new(config.max_transactions),
@@ -245,7 +245,8 @@ impl Node {
       return Self::from_state_file(
         io,
         file,
-        make_runtime_config(ids),
+        ids,
+        make_runtime_config,
         config.fork,
         on_hidden_whitelist_read,
       );
@@ -262,7 +263,7 @@ impl Node {
         };
         Self::from_genesis(
           io,
-          make_runtime_config(chain_ids),
+          make_runtime_config(ChainSpec::new(chain_ids)),
           allocations,
           GenesisPosDefinition::default(),
         )
@@ -280,7 +281,7 @@ impl Node {
         Self::from_fork(
           io,
           rpc,
-          make_runtime_config(chain_ids),
+          make_runtime_config(ChainSpec::for_fork(chain_ids, source)),
           fork.cache,
           allocations,
           on_hidden_whitelist_read,
@@ -292,11 +293,13 @@ impl Node {
   fn from_state_file(
     io: Handle,
     mut file: PendingStateFile,
-    config: RuntimeConfig,
+    ids: ChainIds,
+    make_runtime_config: impl FnOnce(ChainSpec) -> RuntimeConfig,
     fork: Option<ForkOptions>,
     on_hidden_whitelist_read: Option<HiddenWhitelistReadCallback>,
   ) -> Result<Self, NodeStartError> {
     let Some((base, seed)) = file.fork_base_and_cache()? else {
+      let config = make_runtime_config(ChainSpec::new(ids));
       let runtime = file.restore(config, None)?;
       return Ok(Self {
         io,
@@ -305,6 +308,7 @@ impl Node {
         instance_id: H256::random(),
       });
     };
+    let config = make_runtime_config(ChainSpec::for_fork(ids, base.network.chain_ids));
     validate_execution_config(&config, &base)?;
     let (rpc, cache) = match fork {
       Some(fork) => {
@@ -505,10 +509,10 @@ fn validate_execution_config(
 ) -> Result<(), NodeStartError> {
   let params = config.chain_spec.machine().params();
   let next_height = base.epoch_height + 1;
-  // Local rules activate CIP-1559 at Genesis, so every fork extension needs parent fees.
-  if base.base_price.is_none() {
+  // Fork execution only supports post-CIP-1559 baselines, where both spaces carry parent fees.
+  if base.base_price.is_none() || base.epoch_height < params.transition_heights.cip1559 {
     return Err(NodeStartError::UnsupportedConfiguration(
-      "post-CIP-1559 execution requires parent base prices in both spaces",
+      "fork execution requires a post-CIP-1559 baseline with parent base prices in both spaces",
     ));
   }
 

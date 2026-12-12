@@ -2,7 +2,6 @@
 
 use std::{iter::FusedIterator, sync::Arc};
 
-use cfx_executor::spec::CommonParams;
 use cfx_types::{H256, SpaceMap, U256};
 use primitives::{BlockNumber, block::BlockHeight};
 use thiserror::Error;
@@ -10,6 +9,7 @@ use thiserror::Error;
 use crate::{
   block_producer::{RuntimeBlock, produce_block},
   chain::ChainHistory,
+  chain_spec::ChainSpec,
   execution::{EpochExecutionError, ExecutionCommitment},
   fork::ForkReadError,
   production_environment::{
@@ -78,7 +78,7 @@ impl PreparedBlock {
   pub(super) fn from_selection(
     history: &ChainHistory,
     selection: BlockTransactionSelection,
-    params: &CommonParams,
+    chain_spec: &ChainSpec,
     environment: PreparedProductionEnvironment,
     referees: Vec<H256>,
     nonce: U256,
@@ -90,7 +90,7 @@ impl PreparedBlock {
     let block = produce_block(
       &history.head_record().execution_parent(),
       selection,
-      params,
+      chain_spec,
       environment,
       &deferred_commitment,
       referees,
@@ -302,7 +302,7 @@ impl NodeRuntime {
     Ok(PreparedBlock::from_selection(
       history,
       selection.into_block_selection(),
-      self.chain_spec.machine().params(),
+      &self.chain_spec,
       environment,
       referee_hashes,
       nonce,

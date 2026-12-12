@@ -1,11 +1,11 @@
 use std::sync::LazyLock;
 
+use crate::chain_spec::ChainSpec;
 use crate::execution::ExecutionCommitment;
 use crate::{
   mpt::indexed_mpt_root, production_environment::PreparedProductionEnvironment,
   runtime_transaction::RuntimeTransaction, transaction_selector::BlockTransactionSelection,
 };
-use cfx_executor::spec::CommonParams;
 use cfx_types::{Address, H256, SpaceMap, U256};
 use cfxcore_pow::{PowComputer, pow_hash_to_quality};
 use primitives::{
@@ -175,12 +175,13 @@ impl RuntimeBlock {
 pub(crate) fn produce_block(
   parent: &BlockParent,
   selection: BlockTransactionSelection,
-  params: &CommonParams,
+  chain_spec: &ChainSpec,
   prepared_environment: PreparedProductionEnvironment,
   deferred_commitment: &ExecutionCommitment,
   referee_hashes: Vec<H256>,
   nonce: U256,
 ) -> RuntimeBlock {
+  let params = chain_spec.machine().params();
   let epoch_height = selection.epoch_height();
   let block_gas_limit = prepared_environment.block_gas_limit();
   let base_price = *selection.base_price();
@@ -193,7 +194,7 @@ pub(crate) fn produce_block(
 
   let transactions_root = indexed_mpt_root(transaction_hashes.iter().map(|hash| hash.as_bytes()));
 
-  let custom = params.custom_prefix(epoch_height).unwrap_or_default();
+  let custom = chain_spec.custom_prefix(epoch_height);
   let mut block_header = BlockHeaderBuilder::new()
     .with_parent_hash(parent.hash)
     .with_height(epoch_height)
