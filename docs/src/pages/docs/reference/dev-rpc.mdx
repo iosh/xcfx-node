@@ -5,24 +5,40 @@ description: Complete reference for xcfx_* development control RPC methods and c
 
 # Development RPC [Control mining, time, state, snapshots, impersonation, and reorgs over JSON-RPC.]
 
-Development control methods let you manipulate a running `xcfx-node` instance through either in-process providers (`node.core` / `node.espace`) or HTTP and WebSocket endpoints.
-
-## Common rules
-
-- **Endpoint availability:** All methods on this page work on both the Core Space and eSpace endpoints, except [`xcfx_setCode`](#xcfx_setcode) and [`xcfx_setStorageAt`](#xcfx_setstorageat), which are **eSpace only**.
-- **Shared chain vs. Space-scoped state:** Mining, time, snapshots, reset, and chain controls act on the shared underlying chain. Account controls (`setBalance`, `addBalance`, `setNonce`, `impersonateAccount`, `removePoolTransactions`) target the Space of the endpoint you call.
-- **Address format:** Core Space endpoints expect CIP-37 addresses matching the node's network ID. eSpace endpoints expect 20-byte `0x`-prefixed hex addresses.
-- **Numeric parameters:** Unless noted otherwise, numeric arguments accept JSON integers, decimal strings, or `0x`-prefixed hex strings (for example, `10`, `"10"`, or `"0xa"`). For values that exceed JavaScript's `Number.MAX_SAFE_INTEGER` (such as 256-bit Drip balances), pass a decimal or `0x` hex string.
-- **Compatibility aliases:** Most methods accept `anvil_*`, `evm_*`, or `hardhat_*` aliases. See [Compatibility aliases](#compatibility-aliases) for the full lookup table.
+Development control methods let you control a running `xcfx-node` instance through in-process providers (`node.core` / `node.espace`) or HTTP and WebSocket endpoints.
 
 ```ts
 import { createNode } from "@xcfx/node";
 
 const node = await createNode();
-// Call any method below via node.core.request(...) or node.espace.request(...)
-await node.espace.request({ method: "xcfx_mine" });
-await node.close();
+try {
+  // Call any method below via node.core.request(...) or node.espace.request(...)
+  await node.espace.request({ method: "xcfx_mine" });
+} finally {
+  await node.close();
+}
 ```
+
+## Conventions
+
+- **Endpoint availability:** All methods on this page work on both the Core Space and eSpace endpoints, except [`xcfx_setCode`](#xcfx_setcode) and [`xcfx_setStorageAt`](#xcfx_setstorageat), which are **eSpace only**.
+- **Shared chain vs. Space-scoped state:** Mining, time, snapshots, reset, and chain controls act on the shared underlying chain. Account controls (`setBalance`, `addBalance`, `setNonce`, `impersonateAccount`, `removePoolTransactions`) target the Space of the endpoint you call.
+- **Address format:** Core Space endpoints expect CIP-37 addresses matching the node's network ID. eSpace endpoints expect 20-byte `0x`-prefixed hex addresses.
+- **Numeric parameters:** Unless noted otherwise, numeric arguments accept JSON integers, decimal strings, or `0x`-prefixed hex strings (for example, `10`, `"10"`, or `"0xa"`). For values larger than `Number.MAX_SAFE_INTEGER` (such as 256-bit Drip balances), pass a decimal or `0x` hex string.
+- **Compatibility aliases:** Most methods accept `anvil_*`, `evm_*`, or `hardhat_*` aliases. See [Compatibility aliases](#compatibility-aliases) for the full lookup table.
+
+## Method index
+
+| Group | Methods |
+| --- | --- |
+| [Mining](#mining) | [`xcfx_mine`](#xcfx_mine), [`evm_mine`](#evm_mine), [`xcfx_setAutomine`](#xcfx_setautomine), [`xcfx_getAutomine`](#xcfx_getautomine), [`xcfx_setIntervalMining`](#xcfx_setintervalmining), [`xcfx_getIntervalMining`](#xcfx_getintervalmining) |
+| [Time](#time) | [`xcfx_increaseTime`](#xcfx_increasetime), [`xcfx_setNextBlockTimestamp`](#xcfx_setnextblocktimestamp), [`xcfx_setBlockTimestampInterval`](#xcfx_setblocktimestampinterval), [`xcfx_removeBlockTimestampInterval`](#xcfx_removeblocktimestampinterval) |
+| [Snapshots & Reset](#snapshots--reset) | [`xcfx_snapshot`](#xcfx_snapshot), [`xcfx_revert`](#xcfx_revert), [`xcfx_reset`](#xcfx_reset) |
+| [Account & State Overrides](#account--state-overrides) | [`xcfx_setBalance`](#xcfx_setbalance), [`xcfx_addBalance`](#xcfx_addbalance), [`xcfx_setNonce`](#xcfx_setnonce), [`xcfx_setCode`](#xcfx_setcode), [`xcfx_setStorageAt`](#xcfx_setstorageat), [`xcfx_setCoinbase`](#xcfx_setcoinbase) |
+| [Impersonation](#impersonation) | [`xcfx_impersonateAccount`](#xcfx_impersonateaccount), [`xcfx_stopImpersonatingAccount`](#xcfx_stopimpersonatingaccount), [`xcfx_autoImpersonateAccount`](#xcfx_autoimpersonateaccount) |
+| [Transaction Pool](#transaction-pool) | [`xcfx_dropTransaction`](#xcfx_droptransaction), [`xcfx_dropAllTransactions`](#xcfx_dropalltransactions), [`xcfx_removePoolTransactions`](#xcfx_removepooltransactions) |
+| [Reorgs & Tree-Graph](#reorgs--tree-graph) | [`xcfx_rollback`](#xcfx_rollback), [`xcfx_reorg`](#xcfx_reorg), [`xcfx_createBlock`](#xcfx_createblock), [`xcfx_setPivot`](#xcfx_setpivot), [`xcfx_mineWithReferees`](#xcfx_minewithreferees) |
+| [Node Information](#node-information) | [`xcfx_nodeInfo`](#xcfx_nodeinfo), [`xcfx_metadata`](#xcfx_metadata) |
 
 ---
 

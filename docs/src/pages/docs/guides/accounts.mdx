@@ -5,7 +5,7 @@ description: Configure funded development accounts, sign transactions and messag
 
 # Accounts & Impersonation [Configure funded development accounts, sign messages, and impersonate any address in either Space.]
 
-Every `@xcfx/node` instance starts with pre-funded development accounts in both Core Space and eSpace. You can replace them with your own mnemonic or private keys, sign transactions and messages with managed keys, or impersonate any address without its private key.
+Every `xcfx-node` instance starts with pre-funded development accounts in both Core Space and eSpace. You can replace them with your own mnemonic or private keys, sign transactions and messages with managed keys, or impersonate any address without its private key.
 
 ## Default development accounts
 
@@ -273,7 +273,7 @@ await node.close();
 | --- | --- |
 | `xcfx_impersonateAccount` | Aliases: `anvil_impersonateAccount`, `hardhat_impersonateAccount`. Params: `[address]`. Authorizes `address` in the called Space; returns `null`. |
 | `xcfx_stopImpersonatingAccount` | Aliases: `anvil_stopImpersonatingAccount`, `hardhat_stopImpersonatingAccount`. Params: `[address]`. Revokes authorization for `address` in the called Space; returns `null`. |
-| `xcfx_autoImpersonateAccount` | Aliases: `anvil_autoImpersonateAccount`, `hardhat_autoImpersonateAccount`. Params: `[boolean]`. Enables or disables automatic impersonation for all senders in both Spaces; returns `null`. |
+| `xcfx_autoImpersonateAccount` | Aliases: `anvil_autoImpersonateAccount`, `hardhat_autoImpersonateAccount`. Params: `[boolean]`. Enables or disables automatic impersonation for all senders across both Spaces; returns `null`. |
 
 ### Automatic impersonation
 

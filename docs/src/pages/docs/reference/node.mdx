@@ -122,6 +122,15 @@ Stops accepting new requests right away, shuts down any attached listeners, writ
 In `NodeConfig` (and CLI `--config` JSON files), balances are decimal **Drip** strings (`1 CFX = 10^18 Drip`) and durations are **milliseconds**. CLI flags such as `--balance`, `--block-time`, and `--fork-timeout` use CFX and seconds instead.
 :::
 
+| Group | Options |
+| --- | --- |
+| [Chain identity](#chain-identity) | [`chainId`](#chainid), [`espaceChainId`](#espacechainid), [`networkId`](#networkid) |
+| [Accounts](#accounts) | [`accounts.balance`](#accountsbalance), [`accounts.mnemonic`](#accountsmnemonic), [`accounts.count`](#accountscount), [`accounts.derivationPath`](#accountsderivationpath), [`accounts.privateKeys`](#accountsprivatekeys) |
+| [Mining](#mining) | [`mining`](#mining) |
+| [Forking](#forking) | [`fork.coreUrl` / `fork.espaceUrl`](#forkcoreurl-and-forkespaceurl), [`fork.epoch`](#forkepoch), [`fork.eraEpochCount`](#forkeraepochcount), [`fork.http`](#forkhttp), [`fork.cache`](#forkcache) |
+| [State files](#state-files) | [`state`](#state), [`loadState`](#loadstate), [`dumpState`](#dumpstate), [`stateIntervalMs`](#stateintervalms), [`preserveHistoricalStates`](#preservehistoricalstates) |
+| [State, pool, and logging](#state-pool-and-logging) | [`confirmedDepth` / `finalizedDepth`](#confirmeddepth-and-finalizeddepth), [`stateHistoryLimit`](#statehistorylimit), [`maxTransactions`](#maxtransactions), [`maxStateControls`](#maxstatecontrols), [`filterIdleTimeoutMs`](#filteridletimeoutms), [`logging` / `logColor` / `logLabel`](#logging-logcolor-and-loglabel) |
+
 ### Chain identity
 
 When neither `fork` nor a state file is loaded, omitted IDs use local genesis defaults. When `fork` is set, omitted IDs inherit the remote network's values. When loading a state file, omitted IDs inherit the values stored in the file, and passing a conflicting ID fails startup.
@@ -131,14 +140,14 @@ When neither `fork` nor a state file is loaded, omitted IDs use local genesis de
 - **Type:** `number`
 - **Default:** `201029` (or remote / state-file `chainId`)
 
-Core Space transaction chain ID override (`u32`).
+Core Space transaction chain ID override (unsigned 32-bit integer).
 
 #### `espaceChainId`
 
 - **Type:** `number`
 - **Default:** `31337` (or remote / state-file `espaceChainId`)
 
-eSpace transaction chain ID override (`u32`).
+eSpace transaction chain ID override (unsigned 32-bit integer).
 
 #### `networkId`
 

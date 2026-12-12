@@ -7,7 +7,7 @@ import { EpochTimeline } from "../../../components/EpochTimeline";
 
 # Reorgs & Graph Controls [Test rollbacks, reorgs, finality boundaries, and custom Conflux Tree-Graph topologies locally.]
 
-`@xcfx/node` provides development RPCs for testing chain instability and Conflux's Tree-Graph structure. You can roll back epochs, replace recent blocks with alternative transactions, or construct custom side branches and referee links directly.
+`xcfx-node` provides development RPCs for testing chain instability and Conflux's Tree-Graph structure. You can roll back epochs, replace recent blocks with alternative transactions, or build custom side branches and referee links directly.
 
 Because Core Space and eSpace share one underlying chain, chain control RPCs affect both Spaces together.
 
@@ -15,19 +15,19 @@ Because Core Space and eSpace share one underlying chain, chain control RPCs aff
 
 Unlike Ethereum, where the latest mined block is immediately the latest executed state, Conflux uses **deferred execution**: standard state queries lag **4 epochs** behind the latest mined epoch (`latest_state = max(initial, latest_mined - 4)`).
 
-On top of `latest_state`, `@xcfx/node` deterministically derives three stability positions so you can test confirmation and finality transitions locally without PoS voting:
+On top of `latest_state`, `xcfx-node` computes three stability positions so you can test confirmation and finality transitions locally without PoS voting:
 
 <EpochTimeline />
 
-| Core Space tag | eSpace tag | Derivation rule | During rollbacks / reorgs |
-| --- | --- | --- | --- |
-| `latest_mined` | — | Current pivot chain tip | Moves to the new chain tip. |
-| `latest_state` | `latest` | `max(initial, latest_mined - 4)` | Moves with `latest_mined`, never below the reorg boundary. |
-| `latest_confirmed` | `safe` | `max(baseline, latest_finalized, latest_state - confirmedDepth)` (default `32`) | Can retreat with `latest_state`, never below `latest_finalized` or the startup baseline. |
-| `latest_finalized` | `finalized` | `max(previous, baseline, latest_state - finalizedDepth)` (default `64`) | Monotonic — never retreats during rollbacks or reorgs. |
-| `latest_checkpoint` | — | Largest era boundary `<= latest_finalized` (`20,000` locally, or `fork.eraEpochCount`) | Monotonic — never retreats during rollbacks or reorgs. |
+| Tag (Core / eSpace) | Rule | During rollbacks / reorgs |
+| --- | --- | --- |
+| `latest_mined` / — | Current pivot chain tip | Moves to the new chain tip. |
+| `latest_state` / `latest` | `max(initial, latest_mined - 4)` | Moves with `latest_mined`, never below the reorg boundary. |
+| `latest_confirmed` / `safe` | `max(baseline, latest_finalized, latest_state - confirmedDepth)` (default `32`) | Can move back with `latest_state`, never below `latest_finalized` or the startup baseline. |
+| `latest_finalized` / `finalized` | `max(previous, baseline, latest_state - finalizedDepth)` (default `64`) | Never moves back during rollbacks or reorgs. |
+| `latest_checkpoint` / — | Largest era boundary `<= latest_finalized` (`20,000` locally, or `fork.eraEpochCount`) | Never moves back during rollbacks or reorgs. |
 
-At startup, `confirmedDepth` must be `<= finalizedDepth` (otherwise `createNode` rejects with `START_FAILED`). Throughout execution, `@xcfx/node` preserves the ordering `latest_finalized <= latest_confirmed <= latest_state <= latest_mined`.
+At startup, `confirmedDepth` must be `<= finalizedDepth` (otherwise `createNode` rejects with `START_FAILED`). Throughout execution, `xcfx-node` preserves the ordering `latest_finalized <= latest_confirmed <= latest_state <= latest_mined`.
 
 ### How the reorg boundary works
 
@@ -159,14 +159,14 @@ await node.close();
 Keep these rules in mind when using `xcfx_reorg`:
 
 - **eSpace packing cadence**: Conflux packs eSpace transactions only in epochs whose height is a multiple of `5` (see [deferred execution and packing cadence](/docs/guides/mining-and-time#how-conflux-deferred-execution-affects-mining)). If an eSpace transaction is assigned a `blockOffset` that lands on a non-multiple-of-5 epoch, `xcfx_reorg` fails with `-32602` (`cannot be packed in the specified block`).
-- **Atomic replacement**: `@xcfx/node` builds and executes the entire replacement chain before publishing it. If any specified transaction fails validation, conflicts on nonce, cannot be packed, or is skipped during execution, the call fails and the active chain remains unchanged.
+- **Atomic replacement**: `xcfx-node` builds and executes the entire replacement chain before publishing it. If any specified transaction fails validation, conflicts on nonce, cannot be packed, or is skipped during execution, the call fails and the active chain remains unchanged.
 - **No-op at depth 0**: Passing `depth = 0` with an empty transaction array succeeds without modifying the chain. Any non-empty transaction list with `blockOffset >= depth` fails with `-32602`.
 
 ## Custom Tree-Graph topologies
 
 Conflux organizes blocks into a directed acyclic graph (Tree-Graph) rather than a single linear chain. Every block has one **parent** link (forming the pivot tree) and zero or more **referee** links that pull side-branch blocks into an epoch for execution.
 
-`@xcfx/node` exposes three Conflux-specific RPCs to build and switch custom topologies directly:
+`xcfx-node` exposes three Conflux-specific RPCs to build and switch custom topologies directly:
 
 | Method | Parameters and return value |
 | --- | --- |
@@ -280,7 +280,7 @@ await node.close();
 
 ## Effects on the pool, snapshots, and state overrides
 
-Whenever `xcfx_rollback`, `xcfx_reorg`, or `xcfx_setPivot` changes the active pivot chain, `@xcfx/node` reconciles surrounding runtime state:
+Whenever `xcfx_rollback`, `xcfx_reorg`, or `xcfx_setPivot` changes the active pivot chain, `xcfx-node` updates surrounding runtime state:
 
 - **Transaction pool**: Ordinary transactions that were executed in removed epochs are reinserted into the pool if they are not already mined on the new chain and remain valid against the new state. Transactions that are now mined, have a stale nonce, fail validation, or are rejected on the new branch are dropped.
 - **Snapshots**: Saved snapshots from `xcfx_snapshot` remain valid only if their head block still belongs to the new active chain. Snapshots pointing to a replaced branch are automatically invalidated.

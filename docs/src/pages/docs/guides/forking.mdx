@@ -1,11 +1,11 @@
 ---
 title: Forking
-description: Fork Conflux Mainnet, Testnet, or custom networks across both Core Space and eSpace, tune remote RPC retries and caching, reset to the fork baseline, and save or restore forked state files.
+description: Fork Conflux Mainnet, Testnet, or custom networks, tune remote caching, reset state, and save or restore forked state files.
 ---
 
 # Forking [Run a local node against a pinned epoch on a remote Conflux network across both Spaces, online or from saved state.]
 
-`@xcfx/node` lets you fork a remote Conflux network at a fixed epoch and run transactions locally against its Core Space and eSpace state.
+`xcfx-node` lets you fork a remote Conflux network at a fixed epoch and run transactions locally against its Core Space and eSpace state.
 
 ## Requirements
 
@@ -70,7 +70,7 @@ Pin an explicit `epoch` in automated tests so contract state stays deterministic
 
 ## Custom networks (`eraEpochCount`)
 
-Conflux creates checkpoints at a fixed epoch interval called a consensus era (`eraEpochCount`), which defaults to `20000`. Because remote RPC endpoints do not report this value, `@xcfx/node` uses `20000` by default and checks at startup that the remote `latest_checkpoint` is a multiple of it.
+Conflux creates checkpoints at a fixed epoch interval called a consensus era (`eraEpochCount`), which defaults to `20000`. Because remote RPC endpoints do not report this value, `xcfx-node` uses `20000` by default and checks at startup that the remote `latest_checkpoint` is a multiple of it.
 
 If you fork a private or custom network configured with a different era length, pass `fork.eraEpochCount` explicitly (or set it in a `--config` JSON file on the CLI):
 
@@ -149,7 +149,7 @@ await node.close();
 
 ## Tuning remote RPC retries and caching
 
-When local execution reads an untouched account, storage slot, or historical block, `@xcfx/node` fetches it on demand from the remote endpoints. Duplicate concurrent reads share a single remote request.
+When local execution reads an untouched account, storage slot, or historical block, `xcfx-node` fetches it on demand from the remote endpoints. Duplicate concurrent reads share a single remote request.
 
 You can tune both the HTTP transport and the in-memory LRU cache:
 

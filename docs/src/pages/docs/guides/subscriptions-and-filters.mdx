@@ -5,7 +5,7 @@ description: Receive real-time events via in-process providers or WebSockets, po
 
 # Subscriptions & Filters [Stream real-time chain events in-process or over WebSockets, or poll incremental changes with RPC filters.]
 
-`@xcfx/node` supports both **push subscriptions** and **polling filters** for Core Space and eSpace.
+`xcfx-node` supports both **push subscriptions** and **polling filters** for Core Space and eSpace.
 
 | Mechanism | Supported transports | Best for |
 | --- | --- | --- |
@@ -163,7 +163,7 @@ Because `eth_subscribe("newHeads")` and both Spaces' `"logs"` subscriptions trac
 ### Delivery ordering and slow-consumer limits
 
 - **Response-before-notification ordering**: On any single connection, the response to `cfx_subscribe` / `eth_subscribe` always arrives before any notification for that subscription. Likewise, if a request on the same connection triggers an event (such as `eth_sendTransaction` or `xcfx_mine`), the request's response is delivered before notifications caused by that request.
-- **Per-subscription queue limit**: Each subscription buffers up to **1,024** unread notifications. If a consumer falls behind and exceeds 1,024 pending notifications, `@xcfx/node` drops that subscription and frees its queue without blocking the node or other connections.
+- **Per-subscription queue limit**: Each subscription buffers up to **1,024** unread notifications. If a consumer falls behind and exceeds 1,024 pending notifications, `xcfx-node` drops that subscription and frees its queue without blocking the node or other connections.
 - **Connection lifetime**: Subscriptions belong to the connection that created them. Closing the WebSocket connection or calling `node.close()` terminates all subscriptions on that connection.
 
 ## Polling filters

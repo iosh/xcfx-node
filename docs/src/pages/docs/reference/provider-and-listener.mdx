@@ -204,7 +204,7 @@ Resolves when this listener finishes shutting down, or rejects with `LISTENER_FA
 
 ## Errors
 
-`@xcfx/node` separates protocol errors from host lifecycle errors:
+`xcfx-node` separates protocol errors from host lifecycle errors:
 
 - **`provider.request()`** and **`node.info()`** reject with [`RpcError`](#rpcerror) (numeric `error.code`).
 - **`createNode()`, `node.listen()`, `node.dumpState()`, `close()`, and `listener.closed`** reject with a standard `Error` carrying a string `error.code`.

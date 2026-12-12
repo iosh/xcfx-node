@@ -1,11 +1,11 @@
 ---
 title: State & Snapshots
-description: Take and revert chain snapshots, override balances, nonces, contract code, and storage, change the block coinbase, clear the transaction pool, control state history retention, and persist state files.
+description: Take and revert snapshots, override account state, manage the transaction pool, control state history, and save state files.
 ---
 
 # State & Snapshots [Take snapshots, override account state, manage the transaction pool, tune state history retention, and persist state files.]
 
-`@xcfx/node` provides development RPCs for fast test isolation and direct state manipulation. Snapshots, resets, coinbase changes, and pool cleanup operate across the shared chain, while account overrides target the Space of the endpoint you call.
+`xcfx-node` provides development RPCs for fast test isolation and direct state changes. Snapshots, resets, coinbase changes, and pool cleanup operate across the shared chain, while account overrides target the Space of the endpoint you call.
 
 ## Snapshots and reverting
 
@@ -251,7 +251,7 @@ await node.close();
 
 ## Controlling historical state retention
 
-By default, `@xcfx/node` keeps executable state in memory for at least the **4,096** most recent local epochs (`stateHistoryLimit: 4096`) and prunes older local epoch states to bound memory usage in long-running processes.
+By default, `xcfx-node` keeps executable state in memory for at least the **4,096** most recent local epochs (`stateHistoryLimit: 4096`) and prunes older local epoch states to limit memory usage in long-running processes.
 
 ```ts
 import { createNode } from "@xcfx/node";
@@ -271,7 +271,7 @@ await compactNode.close();
 ```
 
 - Pass `0` (or `--state-history-limit 0` on the CLI) to disable pruning and keep every local epoch's state since startup.
-- Even when pruning is enabled, `@xcfx/node` always preserves state for the initial genesis or fork epoch, every active snapshot created with `xcfx_snapshot`, the pinned positions (`latest_confirmed`, `latest_finalized`, `latest_checkpoint`), and the rollback window.
+- Even when pruning is enabled, `xcfx-node` always preserves state for the initial genesis or fork epoch, every active snapshot created with `xcfx_snapshot`, the pinned positions (`latest_confirmed`, `latest_finalized`, `latest_checkpoint`), and the rollback window.
 - Querying historical state at a pruned local epoch returns an error. For full option details, see [`NodeConfig.stateHistoryLimit`](/docs/reference/node#statehistorylimit).
 
 ## Saving and loading state files

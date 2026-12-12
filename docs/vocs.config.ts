@@ -4,6 +4,11 @@ export default defineConfig({
   title: "xcfx-node",
   description:
     "Run a local Conflux node natively in Node.js — in-process or via CLI.",
+  iconUrl: "/icon.svg",
+  editLink: {
+    link: "https://github.com/iosh/xcfx-node/edit/main/docs/src/pages/:path",
+    text: "Edit on GitHub",
+  },
   renderStrategy: "full-static",
   basePath: process.env.DOCS_BASE_PATH ?? "/",
   codeHighlight: {
