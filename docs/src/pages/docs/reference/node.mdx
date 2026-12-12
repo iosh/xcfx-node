@@ -124,26 +124,26 @@ In `NodeConfig` (and CLI `--config` JSON files), balances are decimal **Drip** s
 
 ### Chain identity
 
-When `fork` is omitted, omitted IDs use local genesis defaults. When `fork` is set, omitted IDs inherit the remote network's values.
+When neither `fork` nor a state file is loaded, omitted IDs use local genesis defaults. When `fork` is set, omitted IDs inherit the remote network's values. When loading a state file, omitted IDs inherit the values stored in the file, and passing a conflicting ID fails startup.
 
 #### `chainId`
 
 - **Type:** `number`
-- **Default:** `201029` (or remote `chainId` when forking)
+- **Default:** `201029` (or remote / state-file `chainId`)
 
 Core Space transaction chain ID override (`u32`).
 
 #### `espaceChainId`
 
 - **Type:** `number`
-- **Default:** `31337` (or remote `espaceChainId` when forking)
+- **Default:** `31337` (or remote / state-file `espaceChainId`)
 
 eSpace transaction chain ID override (`u32`).
 
 #### `networkId`
 
 - **Type:** `number`
-- **Default:** Resolved `chainId` (or remote `networkId` when forking)
+- **Default:** Resolved `chainId` (or remote / state-file `networkId`)
 
 Core Space CIP-37 address network ID override. Controls the Core Space address prefix (`1029` formats as `cfx:...`, `1` as `cfxtest:...`, and any other value as `net<id>:...`).
 
@@ -373,7 +373,7 @@ Local offsets behind `latest_state` used to derive `latest_confirmed` and `lates
 - `confirmedDepth` must not exceed `finalizedDepth` (otherwise startup fails with `START_FAILED`).
 - In fork mode, neither position drops below the remote network's baseline `latest_confirmed` / `latest_finalized` captured at the fork epoch.
 - During rollbacks and reorgs (`xcfx_rollback`, `xcfx_reorg`, `xcfx_setPivot`), `latest_confirmed` can retreat with `latest_state` (never below `latest_finalized` or the startup baseline), while `latest_finalized` never retreats.
-- Reverting a snapshot (`xcfx_revert`) restores the saved positions, and `xcfx_reset` reinitializes them from the genesis or fork baseline.
+- Reverting a snapshot (`xcfx_revert`) restores the saved positions, and `xcfx_reset` reinitializes them from the genesis, fork baseline, or loaded state file.
 
 #### `stateHistoryLimit`
 

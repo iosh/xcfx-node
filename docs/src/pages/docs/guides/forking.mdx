@@ -1,9 +1,9 @@
 ---
 title: Forking
-description: Fork Conflux Mainnet, Testnet, or custom networks across both Core Space and eSpace, tune remote RPC retries and caching, and reset to the fork baseline.
+description: Fork Conflux Mainnet, Testnet, or custom networks across both Core Space and eSpace, tune remote RPC retries and caching, reset to the fork baseline, and save or restore forked state files.
 ---
 
-# Forking [Run a local node against a pinned epoch on a remote Conflux network across both Spaces.]
+# Forking [Run a local node against a pinned epoch on a remote Conflux network across both Spaces, online or from saved state.]
 
 `@xcfx/node` lets you fork a remote Conflux network at a fixed epoch and run transactions locally against its Core Space and eSpace state.
 
@@ -205,7 +205,7 @@ await node.close();
 
 Keep these reset rules in mind:
 
-- **Fixed startup baseline**: `xcfx_reset` does not accept non-empty configuration options (pass no params, `[]`, or `[{}]`). You cannot switch the fork URL or fork epoch on a running node — start a new node instead.
+- **Fixed startup baseline**: `xcfx_reset` does not accept non-empty configuration options (pass no params, `[]`, or `[{}]`). You cannot switch the fork URL or fork epoch on a running node — start a new node instead. When the node started from a loaded state file, `xcfx_reset` restores that file's loaded state (including its local blocks, pool, pending overrides, timestamp controls, and coinbase) rather than the original remote fork epoch.
 - **What stays intact**: The active mining mode, configured signing keys, and the in-memory remote read cache are preserved.
 - **Session identity**: `xcfx_reset` generates a new `instanceId`, clears all saved snapshots without reusing earlier snapshot IDs, and clears all impersonation overrides.
 

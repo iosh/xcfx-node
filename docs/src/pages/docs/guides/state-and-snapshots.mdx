@@ -1,9 +1,9 @@
 ---
 title: State & Snapshots
-description: Take and revert chain snapshots, override balances, nonces, contract code, and storage, change the block coinbase, clear the transaction pool, and control state history retention.
+description: Take and revert chain snapshots, override balances, nonces, contract code, and storage, change the block coinbase, clear the transaction pool, control state history retention, and persist state files.
 ---
 
-# State & Snapshots [Take snapshots, override account state, manage the transaction pool, and tune state history retention.]
+# State & Snapshots [Take snapshots, override account state, manage the transaction pool, tune state history retention, and persist state files.]
 
 `@xcfx/node` provides development RPCs for fast test isolation and direct state manipulation. Snapshots, resets, coinbase changes, and pool cleanup operate across the shared chain, while account overrides target the Space of the endpoint you call.
 
@@ -57,9 +57,9 @@ Both `xcfx_revert` and `xcfx_reset` roll back chain history, but they differ in 
 
 | State or setting | `xcfx_revert` | `xcfx_reset` |
 | --- | --- | --- |
-| Blocks, state, and confirmation/finality positions | Restored to snapshot | Reset to genesis or fork baseline |
-| Transaction pool and unmined state overrides | Restored to snapshot | Cleared |
-| Block timestamp controls and coinbase | Restored to snapshot | Reset to startup defaults |
+| Blocks, state, and confirmation/finality positions | Restored to snapshot | Reset to genesis, fork baseline, or loaded state file |
+| Transaction pool and unmined state overrides | Restored to snapshot | Cleared (or restored to loaded state file) |
+| Block timestamp controls and coinbase | Restored to snapshot | Reset to startup defaults (or loaded state file) |
 | Saved snapshots | Consumes target and newer IDs | Clears all snapshots |
 | Impersonated accounts and auto-impersonation | Preserved | Cleared |
 | Active mining mode and signing keys | Preserved | Preserved |

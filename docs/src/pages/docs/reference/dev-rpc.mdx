@@ -234,7 +234,7 @@ Reverting consumes the target snapshot and invalidates all snapshots created aft
 
 ### `xcfx_reset`
 
-Reset the node back to its startup baseline (local genesis or original fork pin).
+Reset the node back to its startup baseline (local genesis, original fork pin, or loaded state file).
 
 - **Aliases:** `anvil_reset`, `hardhat_reset`
 - **Params:** (optional) An empty object `{}` or omitted. Non-empty option objects (such as switching fork URL or block number at runtime) are rejected with `-32602`.
@@ -244,7 +244,7 @@ Reset the node back to its startup baseline (local genesis or original fork pin)
 await node.espace.request({ method: "xcfx_reset" });
 ```
 
-`xcfx_reset` clears the transaction pool, all snapshots, impersonation settings, state overrides, time offsets, and coinbase overrides, and assigns a new `instanceId`. The active mining mode is preserved, and future snapshot IDs continue increasing without reusing cleared IDs.
+`xcfx_reset` clears the transaction pool, all snapshots, impersonation settings, state overrides, time offsets, and coinbase overrides, and assigns a new `instanceId`. When the node started from a loaded state file, `xcfx_reset` restores that file's epochs, state, confirmation and finality positions, transaction pool, pending state overrides, timestamp controls, and coinbase instead of resetting to an empty baseline. The active mining mode is preserved, and future snapshot IDs continue increasing without reusing cleared IDs.
 
 ---
 
