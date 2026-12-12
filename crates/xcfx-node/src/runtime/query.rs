@@ -298,6 +298,11 @@ impl NodeRuntime {
     self.reset_state.origin_record().fork_base()
   }
 
+  /// Whether this instance started by loading an existing state file.
+  pub(crate) fn loaded_from_state_file(&self) -> bool {
+    matches!(self.reset_state, super::ResetState::Loaded(_))
+  }
+
   /// A retained epoch record, starting at Local Genesis or the fixed Fork Base.
   /// Earlier remote epochs are available only through `epoch_history_at_height`.
   /// This may return epochs beyond `latest_state`; use `state_at` for visible state.

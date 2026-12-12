@@ -25,6 +25,7 @@ pub struct NodeInfo {
   pub(crate) mining: MiningMode,
   pub(crate) limits: NodeLimits,
   pub(crate) production: ProductionInfo,
+  pub(crate) loaded_from_state_file: bool,
 }
 
 impl NodeInfo {
@@ -76,6 +77,11 @@ impl NodeInfo {
   /// Current inputs for subsequent local block production.
   pub fn production(&self) -> &ProductionInfo {
     &self.production
+  }
+
+  /// Whether this instance started by loading an existing state file.
+  pub fn loaded_from_state_file(&self) -> bool {
+    self.loaded_from_state_file
   }
 }
 
@@ -201,6 +207,7 @@ impl Node {
       mining,
       limits: runtime.limits(),
       production: runtime.production_environment().into(),
+      loaded_from_state_file: runtime.loaded_from_state_file(),
     }
   }
 

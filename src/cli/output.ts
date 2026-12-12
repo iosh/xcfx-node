@@ -23,7 +23,9 @@ export function startupOutput(
     accounts: info.coreAccounts.map((core, index) => ({
       core,
       espace: info.espaceAccounts[index],
-      balance: info.initialAccountBalance,
+      ...(info.initialAccountBalance === undefined
+        ? {}
+        : { balance: info.initialAccountBalance }),
     })),
     urls,
     ...(info.fork === undefined ? {} : { fork: info.fork }),
@@ -47,9 +49,11 @@ export function formatStartup(output: StartupOutput): string {
   const lines = [`xcfx-node v${output.version}`, "", "Accounts", "========"];
   for (const [index, account] of output.accounts.entries()) {
     lines.push(`(${index}) Core:   ${account.core}`);
-    lines.push(
-      `    eSpace: ${account.espace} (${formatCfx(account.balance)} CFX per Space)`,
-    );
+    const balance =
+      account.balance === undefined
+        ? ""
+        : ` (${formatCfx(account.balance)} CFX per Space)`;
+    lines.push(`    eSpace: ${account.espace}${balance}`);
   }
   if (output.mnemonic !== undefined) {
     const privateKeys = output.privateKeys ?? [];

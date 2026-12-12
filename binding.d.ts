@@ -83,8 +83,11 @@ export interface NativeCreateNodeResult {
   networkId: string
   coreAccounts: Array<string>
   espaceAccounts: Array<string>
-  /** Decimal Drip assigned to each startup account in each Space. */
-  initialAccountBalance: string
+  /**
+   * Decimal Drip assigned to each startup account in each Space.
+   * Omitted when initial funding was skipped because a state file was loaded.
+   */
+  initialAccountBalance?: string
   mining: NativeMiningMode
   fork?: NativeForkInfo
   node: NativeNode

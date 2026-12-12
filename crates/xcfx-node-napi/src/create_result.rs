@@ -19,7 +19,8 @@ pub struct NativeCreateNodeResult {
   pub core_accounts: Vec<String>,
   pub espace_accounts: Vec<String>,
   /// Decimal Drip assigned to each startup account in each Space.
-  pub initial_account_balance: String,
+  /// Omitted when initial funding was skipped because a state file was loaded.
+  pub initial_account_balance: Option<String>,
   pub mining: NativeMiningMode,
   pub fork: Option<NativeForkInfo>,
   // Transfer the resource only after converting the creation data to JavaScript.
@@ -34,7 +35,7 @@ pub(crate) struct CreationData {
   network_id: String,
   core_accounts: Vec<String>,
   espace_accounts: Vec<String>,
-  initial_account_balance: String,
+  initial_account_balance: Option<String>,
   mining: NativeMiningMode,
   fork: Option<NativeForkInfo>,
 }
@@ -128,7 +129,8 @@ impl CreationData {
         .iter()
         .map(|address| format!("{address:#x}"))
         .collect(),
-      initial_account_balance: initial_account_balance.to_string(),
+      initial_account_balance: (!info.loaded_from_state_file())
+        .then(|| initial_account_balance.to_string()),
       mining: match info.mining_mode() {
         MiningMode::Auto => NativeMiningMode::Auto {},
         MiningMode::Manual => NativeMiningMode::Manual {},
