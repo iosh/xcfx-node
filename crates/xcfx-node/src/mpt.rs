@@ -3,11 +3,13 @@
 use std::{ops::Range, sync::Arc};
 
 use cfx_mpt::{
-  CompressedPathRaw, CompressedPathTrait, TrieProof, TrieProofNode, VanillaChildrenTable,
+  CompressedPathRaw, CompressedPathTrait,
   children_table::CHILDREN_COUNT,
   merkle::{compute_merkle, compute_node_merkle},
   walk::{GetChildTrait, WalkStop, walk},
 };
+#[cfg(test)]
+use cfx_mpt::{TrieProof, TrieProofNode, VanillaChildrenTable};
 use cfx_storage_types::access_mode;
 use primitives::{MERKLE_NULL_NODE, MerkleHash, MptValue};
 
@@ -137,6 +139,7 @@ impl Node {
     )
   }
 
+  #[cfg(test)]
   fn proof_node(&self, path_without_first_nibble: bool) -> TrieProofNode {
     TrieProofNode::new(
       VanillaChildrenTable::from(children_merkles(&self.children)),
@@ -254,6 +257,7 @@ impl Mpt {
     }
   }
 
+  #[cfg(test)]
   pub(crate) fn proof(&self, key: &[u8]) -> TrieProof {
     if self.merkle_root() == MERKLE_NULL_NODE {
       return TrieProof::default();

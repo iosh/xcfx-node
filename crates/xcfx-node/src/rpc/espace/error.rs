@@ -72,7 +72,7 @@ fn virtual_execution_error(error: VirtualExecutionError) -> RpcError {
     | VirtualExecutionError::Balance(BalanceChangeError::State(_)) => {
       processing_error("Simulation state access failed")
     }
-    VirtualExecutionError::Execution(error) => execution_error(error),
+    VirtualExecutionError::Execution(error) => execution_error(*error),
     error @ (VirtualExecutionError::Balance(_)
     | VirtualExecutionError::EpochHeightExhausted
     | VirtualExecutionError::StorageLimitOutOfRange { .. }) => RpcError {

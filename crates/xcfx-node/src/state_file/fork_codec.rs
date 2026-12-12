@@ -281,7 +281,7 @@ fn matches_key(value: &StateValue, key: StateKey) -> bool {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum StateValueFile {
-  Account(AccountFile),
+  Account(Box<AccountFile>),
   Code {
     code: HexBytes,
     owner: Option<Address>,
@@ -310,7 +310,7 @@ enum OwnerFile {
 impl From<&StateValue> for StateValueFile {
   fn from(value: &StateValue) -> Self {
     match value {
-      StateValue::Account(account) => Self::Account(AccountFile::from(account.as_ref())),
+      StateValue::Account(account) => Self::Account(Box::new(AccountFile::from(account.as_ref()))),
       StateValue::Code(code) => Self::Code {
         code: HexBytes(code.code().as_ref().clone()),
         owner: code.owner(),

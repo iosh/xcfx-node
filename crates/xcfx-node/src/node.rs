@@ -12,11 +12,10 @@ mod worker;
 pub(crate) use event::{NodeEvent, Observation, ObservationRequest};
 pub(crate) use info::NodeMetadata;
 pub use info::{ForkInfo, NodeInfo, ProductionInfo};
-pub(crate) use lifecycle::NodeStatus;
 pub(crate) use mining::{MineRequest, MineTiming, MiningCause, MiningError, MiningOutcome};
 pub use request::RequestError;
 pub(crate) use request::{BatchResult, CallId, Cancellation, MessageId, NodeTask};
-pub(crate) use service::{NodeEvents, NodeHandle, NodeRequest, NodeService};
+pub(crate) use service::{NodeEvents, NodeHandle, NodeService};
 pub(crate) use worker::{
   AccountAddress, AccountControlError, ChainControlError, CoreBlock, CoreBlockQueryError,
   CoreBlockRewards, CoreBlockRewardsError, CoreDebugTransactions, CoreEpochReceipts,

@@ -11,7 +11,7 @@ use crate::node::TransactionInput;
 
 /// Decode directly from the retained JSON text so nested wide quantities do not
 /// pass through Serde's untagged intermediate representation.
-pub(super) enum BlockTransaction<T> {
+pub(in crate::rpc) enum BlockTransaction<T> {
   Raw(Bytes),
   Request(T),
 }
@@ -60,7 +60,7 @@ impl From<EspaceTransactionRequest> for TransactionInput {
   deny_unknown_fields,
   bound(deserialize = "T: DeserializeOwned")
 )]
-pub(super) struct CreateBlockParams<T> {
+pub(in crate::rpc) struct CreateBlockParams<T> {
   pub(super) parent: H256,
   #[serde(default)]
   pub(super) referees: Vec<H256>,

@@ -143,10 +143,6 @@ impl NodeService {
     self.handle.clone()
   }
 
-  pub(crate) fn status(&self) -> NodeStatus {
-    self.handle.status()
-  }
-
   /// Synchronously closes admission. The current indivisible operation may finish.
   pub(crate) fn stop(&self) {
     self.handle.lifecycle.stop();

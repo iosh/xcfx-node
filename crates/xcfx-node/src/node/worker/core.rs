@@ -106,9 +106,18 @@ pub(crate) enum CoreOperationError<E> {
   #[error("{error}")]
   Operation {
     #[source]
-    error: E,
+    error: Box<E>,
     network: Network,
   },
+}
+
+impl<E> CoreOperationError<E> {
+  fn operation(error: E, network: Network) -> Self {
+    Self::Operation {
+      error: Box::new(error),
+      network,
+    }
+  }
 }
 
 fn capture_block(
@@ -593,7 +602,7 @@ impl NodeCall<'_, '_> {
     let network = network(runtime.network_id());
     runtime
       .sign_message(address.with_native_space(), message)
-      .map_err(|error| CoreOperationError::Operation { error, network })
+      .map_err(|error| CoreOperationError::operation(error, network))
   }
 
   pub(crate) fn core_send_raw_transaction(
@@ -620,7 +629,7 @@ impl NodeCall<'_, '_> {
       .node
       .runtime_mut()
       .submit_transaction_request(request)
-      .map_err(|error| CoreOperationError::Operation { error, network })?;
+      .map_err(|error| CoreOperationError::operation(error, network))?;
     Ok(self.transaction_admitted(hash))
   }
 
@@ -636,7 +645,7 @@ impl NodeCall<'_, '_> {
       .node
       .runtime()
       .sign_transaction_request(request)
-      .map_err(|error| CoreOperationError::Operation { error, network })
+      .map_err(|error| CoreOperationError::operation(error, network))
   }
 
   pub(crate) fn core_call(
@@ -652,7 +661,7 @@ impl NodeCall<'_, '_> {
       .node
       .runtime()
       .core_call(request, selector)
-      .map_err(|error| CoreOperationError::Operation { error, network })
+      .map_err(|error| CoreOperationError::operation(error, network))
   }
 
   pub(crate) fn core_estimate(
@@ -668,6 +677,6 @@ impl NodeCall<'_, '_> {
       .node
       .runtime()
       .core_estimate(request, selector)
-      .map_err(|error| CoreOperationError::Operation { error, network })
+      .map_err(|error| CoreOperationError::operation(error, network))
   }
 }

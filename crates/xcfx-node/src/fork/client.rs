@@ -371,18 +371,6 @@ impl ForkClient {
     self.receive(response)
   }
 
-  pub(crate) fn pivot(&self, epoch: BlockHeight) -> Result<Arc<Block>, ForkReadError> {
-    let (reply, response) = oneshot::channel();
-    self.send(ReadRequest::Pivot { epoch, reply })?;
-    self.receive(response)
-  }
-
-  pub(crate) fn block(&self, epoch: BlockHeight, hash: H256) -> Result<Arc<Block>, ForkReadError> {
-    let (reply, response) = oneshot::channel();
-    self.send(ReadRequest::Block { epoch, hash, reply })?;
-    self.receive(response)
-  }
-
   pub(crate) fn block_hashes(&self, epoch: BlockHeight) -> Result<Arc<[H256]>, ForkReadError> {
     let (reply, response) = oneshot::channel();
     self.send(ReadRequest::BlockHashes { epoch, reply })?;
@@ -815,15 +803,6 @@ pub(super) enum ReadRequest {
   StoragePointsInitialization {
     address: Address,
     reply: Reply<bool>,
-  },
-  Pivot {
-    epoch: BlockHeight,
-    reply: Reply<Arc<Block>>,
-  },
-  Block {
-    epoch: BlockHeight,
-    hash: H256,
-    reply: Reply<Arc<Block>>,
   },
   BlockHashes {
     epoch: BlockHeight,

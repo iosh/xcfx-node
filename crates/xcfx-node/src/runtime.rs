@@ -1,6 +1,5 @@
 //! Coordinates execution, state controls, transaction pool updates, and recovery.
 
-use xcfx_state::AccountNonce;
 mod epoch_positions;
 mod fees;
 mod logs;
@@ -26,12 +25,11 @@ use crate::{
   genesis::{GenesisError, GenesisHeaderInput, execute_genesis_with_pos},
   pos::GenesisPosDefinition,
   production_environment::{
-    InvalidBlockDifficulty, ProductionDefaults, ProductionEnvironment, ProductionTimeError,
-    block_gas_limit_bounds,
+    ProductionDefaults, ProductionEnvironment, ProductionTimeError, block_gas_limit_bounds,
   },
   rewards::PendingRewardSettlement,
   runtime_transaction::RuntimeTransaction,
-  signing::{ImpersonationState, SigningKeyConflict, SigningKeys},
+  signing::{ImpersonationState, SigningKeys},
   state::{
     balance::BalanceChangeError,
     state_version::{CommittedStateVersion, StateVersion},
@@ -44,12 +42,11 @@ use crate::{
 };
 use cfx_statedb::{Result as StateResult, global_params::TOTAL_GLOBAL_PARAMS};
 use cfx_types::{Address, AddressWithSpace, H256, U256};
-use cfxkey::KeyPair;
 use epoch_positions::{ConfirmationDepths, derive_epoch_positions};
 pub(crate) use epoch_positions::{EpochPosition, EpochPositionSource, EpochPositions};
 pub(crate) use fees::FeeQueryError;
 use imbl::OrdMap;
-pub(crate) use mining::{AutoMining, BlockPreparationError, RuntimeBlockProductionError};
+pub(crate) use mining::{BlockPreparationError, RuntimeBlockProductionError};
 pub(crate) use pool::{
   AccountPoolTransactions, CorePoolStatus, PoolAccountInfo, PoolContent, PoolQueryScope,
   PoolTransactionCounts, PoolTransactionInfo, PoolTransactionStatus, QueuedReason,
@@ -110,9 +107,7 @@ impl CheckpointId {
 }
 
 pub(crate) struct TransactionPoolUpdates {
-  pub(crate) transactions_to_repack: Vec<RuntimeTransaction>,
   pub(crate) transactions_dropped_during_preparation: Vec<RuntimeTransaction>,
-  pub(crate) account_nonces: Vec<AccountNonce>,
 }
 
 /// Facts exposed after one Runtime transition has updated history, indexes, and the pool.
@@ -640,23 +635,6 @@ impl NodeRuntime {
     self.runtime_state.production_environment.set_author(author)
   }
 
-  pub(crate) fn set_block_gas_target(&mut self, block_gas_target: u64) -> u64 {
-    self
-      .runtime_state
-      .production_environment
-      .set_block_gas_target(block_gas_target)
-  }
-
-  pub(crate) fn set_difficulty(
-    &mut self,
-    difficulty: U256,
-  ) -> Result<U256, InvalidBlockDifficulty> {
-    self
-      .runtime_state
-      .production_environment
-      .set_difficulty(difficulty)
-  }
-
   pub(crate) fn increase_time(&mut self, increment: u64) -> Result<i64, ProductionTimeError> {
     self
       .runtime_state
@@ -707,10 +685,6 @@ impl NodeRuntime {
     self.checkpoints.get(&checkpoint_id.sequence)
   }
 
-  pub(crate) fn add_signing_key(&mut self, key_pair: KeyPair) -> Result<(), SigningKeyConflict> {
-    self.signing_keys.add(key_pair)
-  }
-
   pub(crate) fn impersonate_account(&mut self, address: AddressWithSpace) -> bool {
     self.impersonation.authorize(address)
   }
@@ -731,21 +705,6 @@ impl NodeRuntime {
   /// for reading.
   fn open_effective_state_for_reading(&self) -> StateResult<State<'static>> {
     open_state_version(self.runtime_state.effective_state.state())
-  }
-
-  /// Executes a constructed block and publishes its complete result on success.
-  ///
-  /// # Errors
-  ///
-  /// Returns state errors without changing the active history, pool, controls,
-  /// or production environment.
-  pub(crate) fn execute_and_commit_single_block_epoch(
-    &mut self,
-    runtime_block: RuntimeBlock,
-  ) -> Result<RuntimeCommitOutcome, RuntimeBlockProductionError> {
-    let prepared =
-      PreparedBlock::from_existing(runtime_block, &self.runtime_state.production_environment);
-    self.execute_and_commit_prepared_block(prepared)
   }
 
   fn execute_and_commit_prepared_block(
@@ -821,7 +780,6 @@ impl NodeRuntime {
       .iter()
       .map(|transaction| transaction.hash())
       .collect::<Vec<_>>();
-    let mut transactions_to_repack = Vec::new();
 
     for result in executed.transactions() {
       let transaction = result.transaction();
@@ -830,9 +788,7 @@ impl NodeRuntime {
         | TransactionExecutionDisposition::SkippedDrop => {
           transaction_hashes_to_remove.push(transaction.hash());
         }
-        TransactionExecutionDisposition::SkippedRepack => {
-          transactions_to_repack.push(transaction.clone());
-        }
+        TransactionExecutionDisposition::SkippedRepack => {}
       }
     }
 
@@ -886,9 +842,7 @@ impl NodeRuntime {
     Ok(RuntimeCommitOutcome {
       change: before_append.finish(&self.runtime_state, block_is_new),
       transaction_pool_updates: TransactionPoolUpdates {
-        transactions_to_repack,
         transactions_dropped_during_preparation: transactions_to_drop,
-        account_nonces,
       },
     })
   }

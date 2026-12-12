@@ -15,7 +15,7 @@ use crate::{execution::ExecutionCommitment, fork::ForkReadError};
 
 use super::{
   BlockIndex, EpochExecutionView, EpochHistoryView, EpochRecord, EpochSource,
-  EspaceTransactionView, MinedBlockView, MinedTransactionView, TransactionReceiptView,
+  EspaceTransactionView, MinedBlockView, MinedTransactionView,
 };
 
 /// The queryable state lags the mined tip and cannot precede the chain origin.
@@ -448,18 +448,6 @@ impl ChainHistory {
     &self.epochs[..end]
   }
 
-  pub(crate) fn latest_header_committed_height(&self) -> BlockHeight {
-    self
-      .optimistic_height()
-      .saturating_sub(DEFERRED_STATE_EPOCH_COUNT)
-  }
-
-  pub(crate) fn latest_header_committed_epoch(&self) -> EpochHistoryView {
-    self
-      .epoch_history_at_height(self.latest_header_committed_height())
-      .expect("a linear history must resolve its latest Header-committed position")
-  }
-
   /// Original transactions only: phantom query identities must not affect
   /// admission, duplicate execution checks, or reorg pool reconciliation.
   pub(crate) fn contains_mined_transaction(&self, transaction_hash: &H256) -> bool {
@@ -530,19 +518,6 @@ impl ChainHistory {
       .get(transaction_hash)
       .copied()
       .map(|location| self.mined_transaction_at(location))
-  }
-
-  pub(crate) fn transaction_receipt_by_hash(
-    &self,
-    transaction_hash: &H256,
-  ) -> Option<TransactionReceiptView> {
-    let location = *self.transaction_locations.get(transaction_hash)?;
-
-    if location.block.epoch_height > self.latest_state_height() {
-      return None;
-    }
-
-    TransactionReceiptView::new(self.mined_transaction_at(location))
   }
 
   fn mined_espace_transaction_at(

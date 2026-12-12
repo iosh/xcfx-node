@@ -55,7 +55,7 @@ impl Default for MineRequest {
 }
 
 pub(crate) enum MiningOutcome {
-  Complete(Vec<H256>),
+  Complete,
   Interrupted {
     hashes: Vec<H256>,
     reason: MiningError,

@@ -22,12 +22,11 @@ use thiserror::Error;
 use crate::{
   chain::{
     EpochExecutionView, EpochHistoryView, EpochRecord, EspaceTransactionView, MinedBlockView,
-    MinedTransactionView, TransactionReceiptView,
   },
-  chain_spec::{ChainIds, ChainSpec},
+  chain_spec::ChainIds,
   fork::{ForkBase, ForkClient, ForkReadError},
   production_environment::ProductionEnvironment,
-  state::{StateReadError, state_version::StateVersion},
+  state::StateReadError,
 };
 
 use super::{CheckpointId, EpochPositions, NodeRuntime};
@@ -289,6 +288,7 @@ impl NodeRuntime {
   }
 
   /// The executed tip, including states not yet queryable through standard selectors.
+  #[cfg(test)]
   pub(crate) fn execution_head(&self) -> Arc<EpochExecutionView> {
     Arc::clone(self.runtime_state.history.execution_head())
   }
@@ -337,40 +337,6 @@ impl NodeRuntime {
     self.runtime_state.history.mined_block_by_number(number)
   }
 
-  pub(crate) fn mined_transaction_by_hash(
-    &self,
-    transaction_hash: &H256,
-  ) -> Option<MinedTransactionView> {
-    self
-      .runtime_state
-      .history
-      .mined_transaction_by_hash(transaction_hash)
-  }
-
-  /// Local receipt visibility. `None` also covers Genesis and not-yet-visible
-  /// transactions; it does not by itself permit a remote history fallback.
-  pub(crate) fn transaction_receipt_by_hash(
-    &self,
-    transaction_hash: &H256,
-  ) -> Option<TransactionReceiptView> {
-    self
-      .runtime_state
-      .history
-      .transaction_receipt_by_hash(transaction_hash)
-  }
-
-  /// Includes ordinary eSpace transactions and phantom entries in retained local
-  /// epochs, even beyond `latest_state`. Does not read the pool or remote history.
-  pub(crate) fn mined_espace_transaction_by_hash(
-    &self,
-    transaction_hash: &H256,
-  ) -> Option<EspaceTransactionView> {
-    self
-      .runtime_state
-      .history
-      .mined_espace_transaction_by_hash(transaction_hash)
-  }
-
   /// Selects a complete eSpace receipt lookup without performing remote IO.
   ///
   /// Pool entries and local transactions without a visible eSpace receipt end
@@ -393,21 +359,6 @@ impl NodeRuntime {
 
   pub(crate) fn latest_state_epoch(&self) -> Arc<EpochRecord> {
     Arc::clone(self.runtime_state.history.latest_state_epoch())
-  }
-
-  pub(crate) fn latest_header_committed_epoch(&self) -> EpochHistoryView {
-    self.runtime_state.history.latest_header_committed_epoch()
-  }
-
-  /// Retained records in ascending epoch order, starting at Genesis or the Fork Base.
-  ///
-  /// Includes epochs beyond `latest_state`; use `state_at` for visible state.
-  pub(crate) fn local_epochs(&self) -> &[Arc<EpochRecord>] {
-    self.runtime_state.history.epochs()
-  }
-
-  pub(crate) fn chain_spec(&self) -> &ChainSpec {
-    self.chain_spec.as_ref()
   }
 
   /// Lists keys in registration order, then other explicit grants in address order.
@@ -436,26 +387,6 @@ impl NodeRuntime {
 
   pub(crate) fn epoch_positions(&self) -> EpochPositions {
     self.runtime_state.epoch_positions
-  }
-
-  /// Pins a committed state version selected under the current visibility rules.
-  ///
-  /// Stable tags resolve retained executed states even when a rollback moves
-  /// `latest_state` below them. Other selectors use the deferred state boundary.
-  ///
-  /// Later chain changes do not modify this version. Uncached Fork reads
-  /// still require the instance's remote read service.
-  ///
-  /// # Errors
-  ///
-  /// Returns an error if the selected epoch is outside the readable range or
-  /// its state version has been evicted.
-  pub(crate) fn state_at(
-    &self,
-    selector: EpochSelector,
-  ) -> Result<Arc<StateVersion>, StateUnavailable> {
-    let epoch = self.epoch_for_state(selector)?;
-    Ok(Arc::clone(&epoch.state().version))
   }
 
   fn state_source(&self, selector: StateSelector) -> Result<StateSource<'_>, StateSelectionError> {

@@ -104,20 +104,6 @@ impl PreparedBlock {
     })
   }
 
-  pub(super) fn block(&self) -> &RuntimeBlock {
-    &self.block
-  }
-
-  pub(super) fn from_existing(block: RuntimeBlock, environment: &ProductionEnvironment) -> Self {
-    let next_environment = environment.at_timestamp(block.header().timestamp());
-    Self {
-      block,
-      next_environment,
-      transactions_to_drop: Vec::new(),
-      deferred_commitment: None,
-    }
-  }
-
   pub(super) fn into_parts(
     self,
   ) -> (

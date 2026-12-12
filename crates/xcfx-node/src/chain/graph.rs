@@ -46,10 +46,6 @@ impl BlockGraph {
     }
   }
 
-  pub(crate) fn len(&self) -> usize {
-    self.blocks.len()
-  }
-
   pub(crate) fn blocks(&self) -> impl Iterator<Item = &RuntimeBlock> {
     self.blocks.values().map(Arc::as_ref)
   }

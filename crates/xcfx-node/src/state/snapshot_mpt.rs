@@ -7,6 +7,7 @@ use std::{
 
 use primitives::MerkleHash;
 
+#[cfg(test)]
 use cfx_mpt::TrieProof;
 
 use crate::mpt::{Mpt, MptEntry};
@@ -56,6 +57,7 @@ impl SnapshotMptVersion {
     }
   }
 
+  #[cfg(test)]
   pub(crate) fn proof(&self, key: &[u8]) -> TrieProof {
     self.mpt.proof(key)
   }

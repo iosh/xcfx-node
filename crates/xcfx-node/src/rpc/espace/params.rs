@@ -72,7 +72,7 @@ impl From<EspaceTransactionRequest> for TransactionRequest {
 
 #[derive(Default, Deserialize)]
 #[serde(try_from = "RpcStateOverride")]
-pub(super) struct StateOverrides(VirtualStateOverrides);
+pub(in crate::rpc) struct StateOverrides(VirtualStateOverrides);
 
 impl TryFrom<RpcStateOverride> for StateOverrides {
   type Error = Error;
@@ -115,7 +115,7 @@ impl From<StateOverrides> for VirtualStateOverrides {
 
 #[derive(Default, Deserialize)]
 #[serde(try_from = "RpcBlockOverrides")]
-pub(super) struct BlockOverrides(VirtualEnvironmentOverrides);
+pub(in crate::rpc) struct BlockOverrides(VirtualEnvironmentOverrides);
 
 #[derive(Deserialize)]
 #[serde(untagged)]

@@ -169,11 +169,6 @@ impl<'a> ExecutedTransactionRef<'a> {
   pub(crate) fn disposition(&self) -> TransactionExecutionDisposition {
     self.block.dispositions[self.index]
   }
-
-  pub(crate) fn execution_error_message(&self) -> Option<&'a str> {
-    let error = &self.block.receipts.tx_execution_error_messages[self.index];
-    (!error.is_empty()).then_some(error.as_str())
-  }
 }
 
 pub(crate) fn compute_epoch_receipts_root(block_receipts: &[Arc<BlockReceipts>]) -> H256 {

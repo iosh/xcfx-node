@@ -361,8 +361,8 @@ impl Logger {
     self.begin(text, style, "pool");
     let _ = write!(text, "{style}tx {hash:#x} dropped: ");
     match reason {
-      PoolDropReason::Invalid(_) => text.push_str("invalid transaction"),
-      PoolDropReason::ExecutionRejected(_) => text.push_str("execution rejected"),
+      PoolDropReason::Invalid => text.push_str("invalid transaction"),
+      PoolDropReason::ExecutionRejected => text.push_str("execution rejected"),
       PoolDropReason::StaleNonce => text.push_str("stale nonce"),
       PoolDropReason::ReplacedBy(replacement) => {
         let _ = write!(text, "replaced by {replacement:#x}");

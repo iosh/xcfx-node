@@ -7,6 +7,7 @@ use std::{
   sync::Arc,
 };
 
+#[cfg(test)]
 use cfx_mpt::TrieProof;
 use primitives::{MerkleHash, MptValue};
 
@@ -121,6 +122,7 @@ impl DeltaMptVersion {
     self.mpt.node_merkle_or_tombstone(key)
   }
 
+  #[cfg(test)]
   pub(crate) fn proof(&self, key: &[u8]) -> TrieProof {
     self.mpt.proof(key)
   }

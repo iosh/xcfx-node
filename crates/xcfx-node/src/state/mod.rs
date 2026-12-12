@@ -7,6 +7,7 @@ pub(crate) mod mpt_state;
 pub(crate) mod native_query;
 mod query;
 pub(crate) mod snapshot_mpt;
+#[cfg(test)]
 pub(crate) mod state_proof;
 pub(crate) mod state_version;
 

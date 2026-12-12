@@ -18,8 +18,8 @@ use tokio::{
 use crate::{
   config::NodeConfig,
   node::{
-    BatchResult, CallId, Cancellation, MessageId, MiningCause, MiningError, NodeError, NodeEvent,
-    NodeEvents, NodeHandle, NodeInfo, NodeService, RequestError,
+    BatchResult, CallId, Cancellation, MessageId, MiningCause, NodeError, NodeEvent, NodeEvents,
+    NodeHandle, NodeInfo, NodeService, RequestError,
   },
 };
 
@@ -36,17 +36,6 @@ use super::{
 const INGRESS_CAPACITY: usize = 64;
 
 type ExecutionResult = BatchResult<ResponseConversion>;
-
-pub(crate) struct MiningDiagnostic {
-  pub(crate) cause: MiningCause,
-  pub(crate) error: Arc<MiningError>,
-}
-
-/// A request-local completion panic. Payloads are never part of RPC errors.
-pub(crate) struct CompletionDiagnostic {
-  pub(crate) call: CallId,
-  pub(crate) source: Option<Arc<JoinError>>,
-}
 
 /// Failure to start a node. Display text is safe for public diagnostics.
 /// Lower-level causes remain available through [`std::error::Error::source`].
@@ -80,8 +69,6 @@ pub struct NodeStartError(#[from] crate::node::NodeStartError);
 pub struct RpcService {
   node: NodeService,
   handle: RpcHandle,
-  mining_diagnostic: watch::Receiver<Option<Arc<MiningDiagnostic>>>,
-  completion_diagnostic: watch::Receiver<Option<Arc<CompletionDiagnostic>>>,
 }
 
 /// A connection factory without ownership of the node or its IO runtime.
@@ -109,18 +96,8 @@ impl RpcService {
     });
     let (commands, receiver) = mpsc::channel(INGRESS_CAPACITY);
     let (disconnects, disconnect_receiver) = mpsc::unbounded_channel();
-    let (mining_diagnostic, mining_latest) = watch::channel(None);
-    let (completion_diagnostic, completion_latest) = watch::channel(None);
     let node = NodeService::start(config, move |node, facts| {
-      run(
-        node,
-        facts,
-        receiver,
-        disconnect_receiver,
-        mining_diagnostic,
-        completion_diagnostic,
-        logging,
-      )
+      run(node, facts, receiver, disconnect_receiver, logging)
     })
     .await?;
     Ok(Self {
@@ -131,8 +108,6 @@ impl RpcService {
         next_connection: Arc::new(AtomicU64::new(1)),
       },
       node,
-      mining_diagnostic: mining_latest,
-      completion_diagnostic: completion_latest,
     })
   }
 
@@ -168,15 +143,6 @@ impl RpcService {
   ) -> impl Future<Output = Result<PathBuf, crate::StateDumpError>> + Send + 'static + use<> {
     let node = self.node.handle();
     async move { node.dump_state(path).await }
-  }
-
-  /// A latest-value diagnostic view, not a lossless event or logging stream.
-  pub(crate) fn mining_diagnostic(&self) -> watch::Receiver<Option<Arc<MiningDiagnostic>>> {
-    self.mining_diagnostic.clone()
-  }
-
-  pub(crate) fn completion_diagnostic(&self) -> watch::Receiver<Option<Arc<CompletionDiagnostic>>> {
-    self.completion_diagnostic.clone()
   }
 
   /// Stops admission immediately and returns an independently owned cleanup wait.
@@ -266,7 +232,6 @@ struct Dispatcher {
   completions: JoinSet<RpcResult>,
   completion_calls: HashMap<TaskId, CompletionTask>,
   changes: watch::Sender<()>,
-  completion_diagnostic: watch::Sender<Option<Arc<CompletionDiagnostic>>>,
 }
 
 async fn run(
@@ -274,8 +239,6 @@ async fn run(
   mut facts: NodeEvents,
   mut commands: mpsc::Receiver<Command>,
   mut disconnects: mpsc::UnboundedReceiver<ConnectionId>,
-  mining_diagnostic: watch::Sender<Option<Arc<MiningDiagnostic>>>,
-  completion_diagnostic: watch::Sender<Option<Arc<CompletionDiagnostic>>>,
   logging: Option<LogSettings>,
 ) {
   let (changes, _) = watch::channel(());
@@ -296,7 +259,6 @@ async fn run(
     completions: JoinSet::new(),
     completion_calls: HashMap::new(),
     changes,
-    completion_diagnostic,
   };
   let mut stopping = false;
   let mut facts_open = true;
@@ -315,7 +277,7 @@ async fn run(
       }
       event = facts.recv(), if facts_open => {
         match event {
-          Some(event) => dispatcher.consume(event, &mining_diagnostic),
+          Some(event) => dispatcher.consume(event),
           None => {
             facts_open = false;
             if node.check_ready().is_ok() {
@@ -373,18 +335,15 @@ impl Dispatcher {
     }
   }
 
-  fn consume(
-    &mut self,
-    event: NodeEvent,
-    diagnostic: &watch::Sender<Option<Arc<MiningDiagnostic>>>,
-  ) {
+  fn consume(&mut self, event: NodeEvent) {
     if let Some(logger) = &self.logger {
       logger.event(&event);
     }
     match event {
       NodeEvent::Ready { .. }
       | NodeEvent::HiddenWhitelistRead(_)
-      | NodeEvent::StateSaveFailed(_) => {}
+      | NodeEvent::StateSaveFailed(_)
+      | NodeEvent::MiningFailed { .. } => {}
       NodeEvent::BlockAccepted { call, block } => {
         self.connections.block_accepted(&block, call.message);
       }
@@ -405,9 +364,6 @@ impl Dispatcher {
         self
           .connections
           .transaction_inserted(&transaction, call.message);
-      }
-      NodeEvent::MiningFailed { cause, error } => {
-        diagnostic.send_replace(Some(Arc::new(MiningDiagnostic { cause, error })));
       }
       NodeEvent::Observation { call, result } => {
         let applied = catch_unwind(AssertUnwindSafe(|| {
@@ -536,14 +492,7 @@ impl Dispatcher {
       .get_mut(&message)
       .expect("an executing request is registered");
     let converted = catch_unwind(AssertUnwindSafe(|| match outcome {
-      Ok(results) => active.dispatch.complete(results, |index| {
-        self
-          .completion_diagnostic
-          .send_replace(Some(Arc::new(CompletionDiagnostic {
-            call: CallId { message, index },
-            source: None,
-          })));
-      }),
+      Ok(results) => active.dispatch.complete(results),
       Err(error) => {
         active.dispatch.reject(&error);
         Vec::new()
@@ -623,15 +572,10 @@ impl Dispatcher {
       Ok((_, response)) => response,
       Err(error) => {
         let isolated = matches!(&owner, CompletionTask::Wait(_)) && error.is_panic();
-        let source = Some(Arc::new(error));
-        if isolated {
-          self
-            .completion_diagnostic
-            .send_replace(Some(Arc::new(CompletionDiagnostic { call, source })));
-        } else {
+        if !isolated {
           // Observation delivery and unexpected task cancellation belong to
           // shared protocol supervision, not the request-local panic boundary.
-          self.node.fail_io_service(source);
+          self.node.fail_io_service(Some(Arc::new(error)));
         }
         Err(RpcError::internal())
       }

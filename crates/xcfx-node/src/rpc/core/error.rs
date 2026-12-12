@@ -38,7 +38,7 @@ fn operation<E>(
 ) -> RpcError {
   match error {
     CoreOperationError::Network(error) => invalid(error),
-    CoreOperationError::Operation { error, network } => convert(error, network),
+    CoreOperationError::Operation { error, network } => convert(*error, network),
   }
 }
 
@@ -165,7 +165,7 @@ fn virtual_error(error: VirtualExecutionError, network: Network, estimating: boo
     | VirtualExecutionError::Balance(BalanceChangeError::State(_)) => {
       processing_error("Simulation state access failed")
     }
-    VirtualExecutionError::Execution(failure) => match failure {
+    VirtualExecutionError::Execution(failure) => match *failure {
       SimulationFailure::Execution {
         error: ExecutionError::VmError(VmError::Reverted),
         output,

@@ -26,7 +26,7 @@ use cfx_rpc_cfx_types::{
 };
 use cfx_rpc_eth_types::{Receipt as EthereumReceipt, Transaction as EthereumTransaction};
 use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, H128, H256, Space, U256};
-use primitives::{BlockNumber, log_entry::LocalizedLogEntry};
+use primitives::log_entry::LocalizedLogEntry;
 use thiserror::Error;
 use tokio::{
   runtime::Handle,
@@ -36,7 +36,7 @@ use tokio::{
 
 use crate::{
   StateDumpError,
-  chain::{EspaceBlockView, EspaceTransactionView, MinedBlockView, TransactionReceiptView},
+  chain::{EspaceBlockView, EspaceTransactionView},
   config::{MiningMode, NodeConfig},
   fee_history::{FeeHistory, RewardPercentiles},
   fork::ForkReadError,
@@ -321,7 +321,7 @@ impl Worker<'_> {
         Err(reason) => return MiningOutcome::Interrupted { hashes, reason },
       }
     }
-    MiningOutcome::Complete(hashes)
+    MiningOutcome::Complete
   }
 
   fn mine_block(&mut self, timestamp: BlockTimestamp) -> Result<RuntimeCommitOutcome, MiningError> {
@@ -882,19 +882,6 @@ impl NodeCall<'_, '_> {
     }
   }
 
-  pub(crate) fn mined_block_by_number(self, number: BlockNumber) -> Option<MinedBlockView> {
-    self.worker.node.runtime().mined_block_by_number(number)
-  }
-
-  pub(crate) fn pool_transaction_by_hash(self, hash: H256) -> Option<RuntimeTransaction> {
-    self
-      .worker
-      .node
-      .runtime()
-      .pool_transaction_by_hash(hash)
-      .cloned()
-  }
-
   pub(crate) fn pool_transaction_counts(
     self,
     space: Space,
@@ -918,11 +905,6 @@ impl NodeCall<'_, '_> {
       .node
       .runtime()
       .pool_account_transactions(address, start_nonce, limit)
-  }
-
-  /// Looks up a local receipt under the Runtime's deferred visibility rules.
-  pub(crate) fn transaction_receipt_by_hash(self, hash: &H256) -> Option<TransactionReceiptView> {
-    self.worker.node.runtime().transaction_receipt_by_hash(hash)
   }
 
   /// Completes pool, local, and fixed-prefix receipt lookup before returning.

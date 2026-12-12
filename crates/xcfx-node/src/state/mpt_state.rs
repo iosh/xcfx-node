@@ -15,10 +15,11 @@ use primitives::{
 };
 use xcfx_state::database::MptDatabase;
 
+#[cfg(test)]
+use super::state_proof::StateProof;
 use super::{
   delta_mpt::{CurrentDeltaCandidate, DeltaMptVersion},
   snapshot_mpt::SnapshotMptVersion,
-  state_proof::StateProof,
 };
 
 /// An intermediate Delta MPT with the epoch and padding used by its physical keys.
@@ -168,6 +169,7 @@ impl MptStateVersion {
     )
   }
 
+  #[cfg(test)]
   pub(crate) fn get(&self, key: StorageKeyWithSpace<'_>) -> Option<&[u8]> {
     let current_key = key.to_delta_mpt_key_bytes(&self.current_key_padding);
 
@@ -180,39 +182,8 @@ impl MptStateVersion {
     self.get_below_current(&key)
   }
 
-  pub(crate) fn visit_visible_prefix<'a>(
-    &'a self,
-    access_key_prefix: StorageKeyWithSpace<'_>,
-    mut visitor: impl FnMut(Vec<u8>, &'a [u8]),
-  ) {
-    let logical_prefix = access_key_prefix.to_key_bytes();
-    let needs_logical_filter = matches!(access_key_prefix.key, StorageKey::AddressPrefixKey(_));
-    let mut shadowed = HashSet::new();
-    let current_prefix = access_key_prefix.to_delta_mpt_key_bytes(&self.current_key_padding);
-
-    self
-      .current
-      .visit_prefix(&current_prefix, |physical_key, value| {
-        visit_visible_delta_entry(
-          physical_key,
-          value,
-          &logical_prefix,
-          needs_logical_filter,
-          &mut shadowed,
-          &mut visitor,
-        );
-      });
-
-    self.visit_visible_below_current_prefix(
-      access_key_prefix,
-      &logical_prefix,
-      needs_logical_filter,
-      &mut shadowed,
-      &mut visitor,
-    );
-  }
-
   /// Returns the logical value together with its layered state proof.
+  #[cfg(test)]
   pub(crate) fn get_with_proof(&self, key: StorageKeyWithSpace<'_>) -> (Option<&[u8]>, StateProof) {
     let mut proof = StateProof::default();
 

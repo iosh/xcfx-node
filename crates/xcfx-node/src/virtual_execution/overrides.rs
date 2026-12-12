@@ -65,7 +65,7 @@ impl VirtualStateOverrides {
         AccountOverride {
           balance: account.balance,
           nonce: account.nonce.map(U64::from),
-          code: account.code.map(Into::into),
+          code: account.code,
           state,
           move_precompile_to: None,
         },

@@ -17,7 +17,7 @@ pub(super) fn chain_control(error: ChainControlError, space: Space) -> RpcError 
   let (error, network) = match error {
     ChainControlError::Network(error) => return invalid(error),
     ChainControlError::Request(error) => return RpcError::from(&error),
-    ChainControlError::Operation { error, network } => (error, network),
+    ChainControlError::Operation { error, network } => (*error, network),
   };
   let transaction = |error| match space {
     Space::Native => crate::rpc::core::transaction_error(error, network),
@@ -93,7 +93,7 @@ pub(super) fn state_control_preparation(error: StateControlPreparationError) -> 
 
 pub(super) fn mining_result(outcome: MiningOutcome) -> Result<(), RpcError> {
   match outcome {
-    MiningOutcome::Complete(_) => Ok(()),
+    MiningOutcome::Complete => Ok(()),
     MiningOutcome::Interrupted { hashes, reason } => {
       let mut error = mining_error(&reason);
       error.data = Some(json!({"hashes": hashes}));

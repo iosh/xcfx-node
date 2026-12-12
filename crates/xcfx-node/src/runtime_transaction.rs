@@ -243,21 +243,6 @@ impl RuntimeTransaction {
     }
   }
 
-  /// Returns canonical bytes only for a genuine signed user transaction.
-  pub(crate) fn standard_raw(&self) -> Option<Vec<u8>> {
-    match self {
-      Self::Signed(transaction) => Some(
-        transaction
-          .as_ref()
-          .transaction
-          .transaction
-          .rlp_bytes()
-          .to_vec(),
-      ),
-      Self::Impersonated(_) | Self::System(_) => None,
-    }
-  }
-
   /// Returns the wire representation used by read-only transaction queries.
   /// Impersonated signatures are placeholders: these bytes do not preserve the
   /// Runtime hash or authorize the Runtime sender when submitted as a raw transaction.
@@ -286,65 +271,6 @@ impl RuntimeTransaction {
         .to_vec()
       }
     }
-  }
-
-  /// Returns the canonical encoding for an impersonated transaction.
-  pub(crate) fn impersonated_encoding(&self) -> Option<Vec<u8>> {
-    match self {
-      Self::Impersonated(transaction) => Some(encode_impersonated_transaction(
-        transaction.transaction(),
-        transaction.sender(),
-      )),
-      Self::Signed(_) | Self::System(_) => None,
-    }
-  }
-
-  /// Decodes the canonical representation used for an impersonated transaction.
-  /// This is a replay/query boundary, not a raw ingress path and does not
-  /// re-authorize the sender.
-  pub(crate) fn decode_impersonated_transaction(
-    raw: &[u8],
-  ) -> Result<Self, primitives::transaction::TransactionError> {
-    let rlp = rlp::Rlp::new(raw);
-    if !rlp.is_list() || rlp.item_count()? != 4 {
-      return Err(primitives::transaction::TransactionError::InvalidRlp(
-        "impersonated transaction encoding must be a four-item list".into(),
-      ));
-    }
-
-    let tag: Vec<u8> = rlp.val_at(0)?;
-    if tag.as_slice() != IMPERSONATED_TRANSACTION_TAG {
-      return Err(primitives::transaction::TransactionError::InvalidRlp(
-        "unknown impersonated transaction tag".into(),
-      ));
-    }
-
-    let payload_bytes: Vec<u8> = rlp.val_at(1)?;
-    let payload: TransactionWithSignature = rlp::decode(&payload_bytes)?;
-    if !payload.is_unsigned() || !payload.is_canonical_rlp() {
-      return Err(primitives::transaction::TransactionError::InvalidRlp(
-        "impersonated transaction payload must be canonical and unsigned".into(),
-      ));
-    }
-
-    let sender: Address = rlp.val_at(2)?;
-    let space: Space = rlp.val_at(3)?;
-    let transaction = payload.unsigned.clone();
-
-    if transaction.space() != space {
-      return Err(primitives::transaction::TransactionError::InvalidRlp(
-        "impersonated transaction sender space does not match payload".into(),
-      ));
-    }
-
-    let expected = encode_impersonated_transaction(&transaction, sender);
-    if expected != raw {
-      return Err(primitives::transaction::TransactionError::InvalidRlp(
-        "impersonated transaction encoding is not canonical".into(),
-      ));
-    }
-
-    Ok(Self::from_impersonated(transaction, sender))
   }
 
   /// Gives a controlled caller a fork-compatible signed view.

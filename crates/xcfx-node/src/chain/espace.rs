@@ -13,10 +13,7 @@ use primitives::{
 
 use crate::runtime_transaction::RuntimeTransaction;
 
-use super::{
-  BlockIndex, EpochArtifacts, EpochBlock, EpochRecord, EpochTransactionIndex, MinedBlockView,
-  MinedTransactionView,
-};
+use super::{EpochArtifacts, EpochBlock, EpochRecord, EpochTransactionIndex};
 use phantom::{PhantomTransaction, recover_phantom};
 
 struct PhantomExecution {
@@ -71,20 +68,12 @@ enum ProjectedTransaction {
     first_log_index: usize,
   },
   Phantom {
-    source: EpochTransactionIndex,
-    index_in_source: usize,
     execution: Box<PhantomExecution>,
     first_log_index: usize,
   },
 }
 
 impl ProjectedTransaction {
-  fn source(&self) -> EpochTransactionIndex {
-    match self {
-      Self::Original { source, .. } | Self::Phantom { source, .. } => *source,
-    }
-  }
-
   fn transaction<'a>(&'a self, artifacts: &'a EpochArtifacts) -> EspaceTransactionRef<'a> {
     match self {
       Self::Original { source, .. } => {
@@ -114,15 +103,6 @@ impl ProjectedTransaction {
         // Cross-space events provide an outcome, but no VM error text.
         execution_error_message: None,
       },
-    }
-  }
-
-  fn phantom_index(&self) -> Option<usize> {
-    match self {
-      Self::Original { .. } => None,
-      Self::Phantom {
-        index_in_source, ..
-      } => Some(*index_in_source),
     }
   }
 
@@ -230,17 +210,12 @@ impl EspaceProjection {
             first_log_index += receipt.logs.len();
           }
           Space::Native if receipt.tx_success() && spec.cip90 => {
-            for (index_in_source, phantom) in recover_phantom(&receipt.logs, transaction.hash())?
-              .into_iter()
-              .enumerate()
-            {
+            for phantom in recover_phantom(&receipt.logs, transaction.hash())? {
               let execution =
                 PhantomExecution::from_recovered(phantom, chain_id, accumulated_gas_used);
               projection.bloom.accrue_bloom(&execution.receipt.log_bloom);
               let log_count = execution.receipt.logs.len();
               projection.transactions.push(ProjectedTransaction::Phantom {
-                source,
-                index_in_source,
                 execution: Box::new(execution),
                 first_log_index,
               });
@@ -450,22 +425,5 @@ impl EspaceTransactionView {
   /// The first log's index in the entire epoch's eSpace sequence.
   pub(crate) fn first_log_index(&self) -> usize {
     self.projected().first_log_index()
-  }
-
-  /// Ordinal among phantom transactions recovered from the same Native transaction.
-  pub(crate) fn phantom_index(&self) -> Option<usize> {
-    self.projected().phantom_index()
-  }
-
-  /// The original block transaction; for a phantom entry this is its Native source.
-  pub(crate) fn source_transaction(&self) -> MinedTransactionView {
-    let source = self.projected().source();
-    MinedTransactionView {
-      block: MinedBlockView {
-        epoch: Arc::clone(&self.block.epoch),
-        block_index: BlockIndex::Ordered(source.block_index),
-      },
-      transaction_index: source.transaction_index,
-    }
   }
 }

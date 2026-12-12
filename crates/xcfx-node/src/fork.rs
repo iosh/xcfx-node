@@ -102,7 +102,6 @@ impl ForkBase {
 ///
 /// `receipts[i]` belongs to `block_hashes[i]`, including blocks with no receipts.
 pub(crate) struct ForkEpochReceipts {
-  pub(crate) pivot_hash: H256,
   pub(crate) block_hashes: Vec<H256>,
   pub(crate) receipts: Vec<Vec<Receipt>>,
 }

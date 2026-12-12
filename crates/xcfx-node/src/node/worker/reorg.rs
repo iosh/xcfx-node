@@ -30,11 +30,20 @@ pub(crate) enum ChainControlError {
   #[error("{error}")]
   Operation {
     #[source]
-    error: ReorgError,
+    error: Box<ReorgError>,
     network: Network,
   },
   #[error(transparent)]
   Request(#[from] RequestError),
+}
+
+impl ChainControlError {
+  fn operation(error: ReorgError, network: Network) -> Self {
+    Self::Operation {
+      error: Box::new(error),
+      network,
+    }
+  }
 }
 
 impl TransactionInput {
@@ -47,9 +56,9 @@ impl TransactionInput {
       Self::Native(input) => {
         let (request, supplied_network) = input.into_parts();
         check_rpc_address_network(supplied_network, network)?;
-        Ok(BlockTransactionInput::Request(request))
+        Ok(BlockTransactionInput::Request(Box::new(request)))
       }
-      Self::Ethereum(request) => Ok(BlockTransactionInput::Request(request)),
+      Self::Ethereum(request) => Ok(BlockTransactionInput::Request(Box::new(request))),
     }
   }
 }
@@ -103,7 +112,7 @@ impl NodeCall<'_, '_> {
         },
         space,
       )
-      .map_err(|error| ChainControlError::Operation { error, network })?;
+      .map_err(|error| ChainControlError::operation(error, network))?;
     match registration {
       BlockRegistration::Existing(hash) => Ok(hash),
       BlockRegistration::Added(block) => {
@@ -124,7 +133,7 @@ impl NodeCall<'_, '_> {
       .node
       .runtime_mut()
       .switch_pivot(pivot)
-      .map_err(|error| ChainControlError::Operation { error, network })?;
+      .map_err(|error| ChainControlError::operation(error, network))?;
     Ok(self.publish_chain_change(change))
   }
 
@@ -135,7 +144,7 @@ impl NodeCall<'_, '_> {
       .node
       .runtime_mut()
       .rollback(depth)
-      .map_err(|error| ChainControlError::Operation { error, network })?;
+      .map_err(|error| ChainControlError::operation(error, network))?;
     Ok(self.publish_chain_change(change))
   }
 
@@ -155,7 +164,7 @@ impl NodeCall<'_, '_> {
       })
       .collect::<Result<_, _>>()
       .map_err(ChainControlError::Network)?;
-    let operation_error = |error| ChainControlError::Operation { error, network };
+    let operation_error = |error| ChainControlError::operation(error, network);
     let change = {
       let Some(mut execution) = self
         .worker
@@ -194,7 +203,7 @@ impl NodeCall<'_, '_> {
       .node
       .runtime_mut()
       .mine_with_referees(referees)
-      .map_err(|error| ChainControlError::Operation { error, network })?;
+      .map_err(|error| ChainControlError::operation(error, network))?;
     let hash = outcome.change.history().new_head().epoch_id();
     self.worker.committed(MiningCause::Manual(self.id), outcome);
     Ok(hash)

@@ -10,7 +10,7 @@ use primitives::transaction::TransactionError;
 
 use super::*;
 use super::{mining::next_block_position, transactions::TransactionPreparation};
-use crate::chain::{EpochHistoryView, EpochRecord, GraphError, MinedBlockView, OrderedEpoch};
+use crate::chain::{EpochRecord, GraphError, MinedBlockView, OrderedEpoch};
 use crate::production_environment::{BlockTimestamp, ProductionTimeError};
 use crate::transaction_ingress::TransactionValidationContext;
 use crate::transaction_pool::TransactionPoolInsertOutcome;
@@ -26,8 +26,8 @@ pub(crate) enum ChainChangeReason {
 }
 
 pub(crate) enum PoolDropReason {
-  Invalid(TransactionError),
-  ExecutionRejected(String),
+  Invalid,
+  ExecutionRejected,
   StaleNonce,
   ReplacedBy(H256),
 }
@@ -112,10 +112,6 @@ pub(crate) struct ChainChange {
   reason: ChainChangeReason,
   history: EpochHistoryChange,
   visible_history: EpochHistoryChange,
-  old_header_committed: EpochHistoryView,
-  new_header_committed: EpochHistoryView,
-  old_epoch_positions: EpochPositions,
-  new_epoch_positions: EpochPositions,
   reinserted: Vec<H256>,
   dropped: Vec<PoolDrop>,
   accepted_blocks: Vec<MinedBlockView>,
@@ -126,8 +122,6 @@ pub(crate) struct ChainChange {
 pub(super) struct BeforeAppend {
   head: Arc<EpochRecord>,
   latest_state: Arc<EpochRecord>,
-  header_committed: EpochHistoryView,
-  epoch_positions: EpochPositions,
 }
 
 impl BeforeAppend {
@@ -140,10 +134,6 @@ impl BeforeAppend {
         self.latest_state,
         new.history.visible_epochs(),
       ),
-      old_header_committed: self.header_committed,
-      new_header_committed: new.history.latest_header_committed_epoch(),
-      old_epoch_positions: self.epoch_positions,
-      new_epoch_positions: new.epoch_positions,
       reinserted: Vec::new(),
       dropped: Vec::new(),
       accepted_blocks: if block_is_new {
@@ -165,8 +155,6 @@ impl ChainChange {
     BeforeAppend {
       head: Arc::clone(old.history.head_record()),
       latest_state: Arc::clone(old.history.latest_state_epoch()),
-      header_committed: old.history.latest_header_committed_epoch(),
-      epoch_positions: old.epoch_positions,
     }
   }
 
@@ -178,10 +166,6 @@ impl ChainChange {
         old.history.visible_epochs(),
         new.history.visible_epochs(),
       ),
-      old_header_committed: old.history.latest_header_committed_epoch(),
-      new_header_committed: new.history.latest_header_committed_epoch(),
-      old_epoch_positions: old.epoch_positions,
-      new_epoch_positions: new.epoch_positions,
       reinserted: Vec::new(),
       dropped: Vec::new(),
       accepted_blocks: Vec::new(),
@@ -198,22 +182,6 @@ impl ChainChange {
 
   pub(crate) fn visible_history(&self) -> &EpochHistoryChange {
     &self.visible_history
-  }
-
-  pub(crate) fn old_header_committed(&self) -> &EpochHistoryView {
-    &self.old_header_committed
-  }
-
-  pub(crate) fn new_header_committed(&self) -> &EpochHistoryView {
-    &self.new_header_committed
-  }
-
-  pub(crate) fn old_epoch_positions(&self) -> EpochPositions {
-    self.old_epoch_positions
-  }
-
-  pub(crate) fn new_epoch_positions(&self) -> EpochPositions {
-    self.new_epoch_positions
   }
 
   pub(crate) fn reinserted(&self) -> &[H256] {
@@ -234,7 +202,7 @@ impl ChainChange {
 /// System transactions cannot enter through this input.
 pub(crate) enum BlockTransactionInput {
   Raw(Vec<u8>),
-  Request(TransactionRequest),
+  Request(Box<TransactionRequest>),
 }
 
 pub(crate) struct BranchBlockRequest {
@@ -256,7 +224,7 @@ struct PreparedBranch {
   history: ChainHistory,
   shared: usize,
   past: HashSet<H256>,
-  rejected: BTreeMap<H256, String>,
+  rejected: BTreeSet<H256>,
   environment: ProductionEnvironment,
   accepted: Vec<H256>,
 }
@@ -291,7 +259,7 @@ impl PreparedBranch {
       past: history_past(&history),
       history,
       shared,
-      rejected: BTreeMap::new(),
+      rejected: BTreeSet::new(),
       environment: runtime.runtime_state.production_environment,
       accepted: Vec::new(),
     };
@@ -351,7 +319,7 @@ impl PreparedBranch {
       runtime.chain_spec.machine().params().anticone_penalty_ratio,
     )
     .map_err(RuntimeBlockProductionError::from)?;
-    let (executed, account_nonces) = execute_ordered_epoch(
+    let (executed, _account_nonces) = execute_ordered_epoch(
       runtime.chain_spec.machine(),
       &parent.record().execution_parent(),
       parent.state(),
@@ -363,22 +331,13 @@ impl PreparedBranch {
       pending_reward,
     )
     .map_err(RuntimeBlockProductionError::from)?;
-    let mut transactions_to_repack = Vec::new();
     for result in executed.transactions() {
       match result.disposition() {
         TransactionExecutionDisposition::SkippedDrop => {
-          self.rejected.insert(
-            result.transaction().hash(),
-            result
-              .execution_error_message()
-              .unwrap_or_default()
-              .to_owned(),
-          );
+          self.rejected.insert(result.transaction().hash());
         }
-        TransactionExecutionDisposition::SkippedRepack => {
-          transactions_to_repack.push(result.transaction().clone());
-        }
-        TransactionExecutionDisposition::Executed => {}
+        TransactionExecutionDisposition::SkippedRepack
+        | TransactionExecutionDisposition::Executed => {}
       }
     }
     let next = Arc::new(EpochExecutionView::from_executed_epoch(
@@ -397,9 +356,7 @@ impl PreparedBranch {
     );
     self.history.append_executed_epoch(next);
     Ok(TransactionPoolUpdates {
-      transactions_to_repack,
       transactions_dropped_during_preparation: Vec::new(),
-      account_nonces,
     })
   }
 
@@ -621,7 +578,7 @@ impl NodeRuntime {
           transaction
         }
         BlockTransactionInput::Request(request) => {
-          preparation.node_transaction(request, |address, mut nonce| {
+          preparation.node_transaction(*request, |address, mut nonce| {
             // Recorded nonces have passed the protocol's bounded nonce validation.
             while nonces.contains_key(&(address, nonce)) {
               nonce += U256::one();
@@ -720,10 +677,6 @@ impl NodeRuntime {
     } else {
       Ok(BlockRegistration::Existing(hash))
     }
-  }
-
-  pub(crate) fn retained_block_count(&self) -> usize {
-    self.runtime_state.graph.len()
   }
 
   /// Explicit pivot selection is a developer control, not network fork choice.
@@ -914,7 +867,7 @@ impl NodeRuntime {
     &self,
     history: &ChainHistory,
     removed: &[Arc<EpochRecord>],
-    rejected: &BTreeMap<H256, String>,
+    rejected: &BTreeSet<H256>,
     effective: &Arc<StateVersion>,
   ) -> StateResult<(TransactionPool, Vec<H256>, Vec<PoolDrop>)> {
     let head = history.head_record();
@@ -939,17 +892,20 @@ impl NodeRuntime {
       let hash = transaction.hash();
       if history.contains_mined_transaction(&hash) {
         pool.remove_by_hash(hash);
-      } else if let Some(error) = rejected.get(&hash) {
+      } else if rejected.contains(&hash) {
         pool.remove_by_hash(hash);
         dropped.push(PoolDrop {
           hash,
-          reason: PoolDropReason::ExecutionRejected(error.clone()),
+          reason: PoolDropReason::ExecutionRejected,
         });
-      } else if let Err(error) = validation.validate_runtime_for_pool_admission(&transaction) {
+      } else if validation
+        .validate_runtime_for_pool_admission(&transaction)
+        .is_err()
+      {
         pool.remove_by_hash(hash);
         dropped.push(PoolDrop {
           hash,
-          reason: PoolDropReason::Invalid(error),
+          reason: PoolDropReason::Invalid,
         });
       } else if *transaction.nonce() < state.nonce(&transaction.sender_with_space())? {
         pool.remove_by_hash(hash);
@@ -979,17 +935,20 @@ impl NodeRuntime {
           {
             continue;
           }
-          if let Some(error) = rejected.get(&hash) {
+          if rejected.contains(&hash) {
             dropped.push(PoolDrop {
               hash,
-              reason: PoolDropReason::ExecutionRejected(error.clone()),
+              reason: PoolDropReason::ExecutionRejected,
             });
             continue;
           }
-          if let Err(error) = validation.validate_runtime_for_pool_admission(transaction) {
+          if validation
+            .validate_runtime_for_pool_admission(transaction)
+            .is_err()
+          {
             dropped.push(PoolDrop {
               hash,
-              reason: PoolDropReason::Invalid(error),
+              reason: PoolDropReason::Invalid,
             });
             continue;
           }
@@ -1013,9 +972,9 @@ impl NodeRuntime {
               });
               reinserted.insert(hash);
             }
-            Err(error) => dropped.push(PoolDrop {
+            Err(_) => dropped.push(PoolDrop {
               hash,
-              reason: PoolDropReason::Invalid(error),
+              reason: PoolDropReason::Invalid,
             }),
           }
         }

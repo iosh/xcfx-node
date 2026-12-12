@@ -4,9 +4,7 @@ mod espace;
 mod graph;
 mod history;
 
-pub(crate) use espace::{
-  EspaceBlockView, EspaceReceiptRef, EspaceTransactionRef, EspaceTransactionView,
-};
+pub(crate) use espace::{EspaceBlockView, EspaceTransactionRef, EspaceTransactionView};
 pub(crate) use graph::{BlockGraph, GraphError, OrderedEpoch};
 pub(crate) use history::{ChainHistory, ChainHistoryCheckpoint, latest_state_height};
 
@@ -15,7 +13,9 @@ use std::{collections::BTreeMap, sync::Arc};
 use cfx_executor::machine::Machine;
 use cfx_statedb::global_params::TOTAL_GLOBAL_PARAMS;
 use cfx_types::{AddressWithSpace, H256, Space, U256};
-use primitives::{Block, BlockNumber, BlockReceipts, Receipt, block::BlockHeight};
+#[cfg(test)]
+use primitives::Block;
+use primitives::{BlockNumber, BlockReceipts, Receipt, block::BlockHeight};
 
 use espace::EspaceProjection;
 
@@ -591,13 +591,6 @@ pub(crate) enum EpochHistoryView {
 }
 
 impl EpochHistoryView {
-  pub(crate) fn epoch_height(&self) -> BlockHeight {
-    match self {
-      Self::Local(view) => view.epoch_height(),
-      Self::Fork { epoch_height, .. } => *epoch_height,
-    }
-  }
-
   pub(crate) fn commitment(&self) -> Result<ExecutionCommitment, ForkReadError> {
     match self {
       Self::Local(view) => Ok(view.local_artifacts().commitment().clone()),
@@ -633,10 +626,6 @@ impl MinedBlockView {
 
   pub(crate) fn runtime_block(&self) -> &RuntimeBlock {
     self.epoch_block().runtime_block()
-  }
-
-  pub(crate) fn standard_block(&self) -> Option<&Block> {
-    self.runtime_block().standard_block()
   }
 
   pub(crate) fn hash(&self) -> H256 {
@@ -680,27 +669,6 @@ impl MinedBlockView {
     &self.epoch_block().core_transaction_indices
   }
 
-  /// Native block-body order, including transactions skipped during execution.
-  pub(crate) fn core_transactions(
-    &self,
-  ) -> impl ExactSizeIterator<Item = MinedTransactionView> + '_ {
-    self
-      .core_transaction_indices()
-      .iter()
-      .map(move |&transaction_index| MinedTransactionView {
-        block: self.clone(),
-        transaction_index,
-      })
-  }
-
-  pub(crate) fn core_transaction_at(&self, core_index: usize) -> Option<MinedTransactionView> {
-    let transaction_index = *self.core_transaction_indices().get(core_index)?;
-    Some(MinedTransactionView {
-      block: self.clone(),
-      transaction_index,
-    })
-  }
-
   pub(crate) fn epoch_height(&self) -> BlockHeight {
     self.epoch.epoch_height()
   }
@@ -741,11 +709,6 @@ impl MinedTransactionView {
       .expect("an indexed transaction must exist in its mined block")
   }
 
-  /// Position in the original block body, which contains both Spaces.
-  pub(crate) fn block_transaction_index(&self) -> usize {
-    self.transaction_index
-  }
-
   /// Native-only block position; an eSpace transaction has no Core index.
   pub(crate) fn core_transaction_index(&self) -> Option<usize> {
     self
@@ -763,18 +726,6 @@ impl MinedTransactionView {
 
   pub(crate) fn hash(&self) -> H256 {
     self.transaction().hash()
-  }
-
-  pub(crate) fn sender(&self) -> AddressWithSpace {
-    self.transaction().sender_with_space()
-  }
-
-  pub(crate) fn standard_raw(&self) -> Option<Vec<u8>> {
-    self.transaction().standard_raw()
-  }
-
-  pub(crate) fn impersonated_encoding(&self) -> Option<Vec<u8>> {
-    self.transaction().impersonated_encoding()
   }
 }
 

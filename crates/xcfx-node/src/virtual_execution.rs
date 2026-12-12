@@ -63,11 +63,17 @@ pub(crate) enum VirtualExecutionError {
   #[error(transparent)]
   Balance(#[from] BalanceChangeError),
   #[error(transparent)]
-  Execution(#[from] SimulationFailure),
+  Execution(Box<SimulationFailure>),
   #[error("the parent epoch height cannot advance for simulation")]
   EpochHeightExhausted,
   #[error("required storage limit cannot be represented: {required}")]
   StorageLimitOutOfRange { required: U512 },
+}
+
+impl From<SimulationFailure> for VirtualExecutionError {
+  fn from(error: SimulationFailure) -> Self {
+    Self::Execution(Box::new(error))
+  }
 }
 
 pub(crate) struct TransactionEstimate {

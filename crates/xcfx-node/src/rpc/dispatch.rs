@@ -164,7 +164,6 @@ impl MessageDispatch {
   pub(super) fn complete(
     &mut self,
     results: Vec<Result<ResponseConversion, RequestError>>,
-    mut on_panic: impl FnMut(usize),
   ) -> Vec<(usize, PendingResponse)> {
     let mut results = results.into_iter();
     let mut pending = Vec::new();
@@ -206,7 +205,6 @@ impl MessageDispatch {
         }
         Err(_) => {
           call.complete(Err(RpcError::internal()), self.space, self.logger.as_ref());
-          on_panic(index);
         }
       }
     }

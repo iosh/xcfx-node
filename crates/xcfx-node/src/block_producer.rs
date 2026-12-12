@@ -157,18 +157,6 @@ impl RuntimeBlock {
 
     Self::from_parts(block, transactions)
   }
-
-  /// Wraps a trusted test block whose transactions already have recovered senders.
-  #[cfg(test)]
-  pub(crate) fn from_recovered_block(block: Block) -> Self {
-    let transactions = block
-      .transactions
-      .iter()
-      .map(|transaction| RuntimeTransaction::from_recovered_signature(transaction.as_ref().clone()))
-      .collect();
-
-    Self::from_parts(block, transactions)
-  }
 }
 
 /// Constructs one local block without executing or committing it.

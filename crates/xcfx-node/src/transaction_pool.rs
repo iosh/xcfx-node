@@ -178,10 +178,6 @@ impl TransactionPool {
       .and_then(|key| self.by_key.get(key))
   }
 
-  pub(crate) fn get_by_key(&self, key: &TransactionKey) -> Option<&PoolTransaction> {
-    self.by_key.get(key)
-  }
-
   /// Borrows transactions in `(sender, space, nonce)` order.
   pub(crate) fn transactions(
     &self,

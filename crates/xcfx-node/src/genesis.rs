@@ -111,21 +111,13 @@ pub(crate) enum GenesisError {
   DeploymentDidNotFinish {
     index: usize,
     contract: &'static str,
-    outcome: ExecutionOutcome,
+    outcome: Box<ExecutionOutcome>,
   },
   #[error("Genesis PoS registration transaction {index} did not finish")]
   PosRegistrationDidNotFinish {
     index: usize,
-    outcome: ExecutionOutcome,
+    outcome: Box<ExecutionOutcome>,
   },
-}
-
-pub(crate) fn execute_genesis(
-  machine: Arc<Machine>,
-  allocations: BTreeMap<AddressWithSpace, U256>,
-  header: GenesisHeaderInput,
-) -> Result<ExecutedGenesis, GenesisError> {
-  execute_genesis_inner(machine, allocations, header, None)
 }
 
 pub(crate) fn execute_genesis_with_pos(
@@ -135,29 +127,6 @@ pub(crate) fn execute_genesis_with_pos(
   definition: &GenesisPosDefinition,
   pos_state_config: &PosStateConfig,
 ) -> Result<ExecutedGenesisWithPos, GenesisError> {
-  let execution = execute_genesis_inner(machine, allocations, header, Some(definition))?;
-
-  let committed_pos_state = bootstrap_genesis_pos_state(
-    definition,
-    pos_state_config,
-    PivotBlockDecision {
-      height: 0,
-      block_hash: execution.block.hash(),
-    },
-  );
-
-  Ok(ExecutedGenesisWithPos {
-    execution,
-    committed_pos_state,
-  })
-}
-
-fn execute_genesis_inner(
-  machine: Arc<Machine>,
-  allocations: BTreeMap<AddressWithSpace, U256>,
-  header: GenesisHeaderInput,
-  pos_definition: Option<&GenesisPosDefinition>,
-) -> Result<ExecutedGenesis, GenesisError> {
   let parent = Arc::new(StateVersion::genesis_parent());
   let mut candidate = StateCandidate::new(parent);
   let mut state = candidate.open_state()?;
@@ -220,9 +189,7 @@ fn execute_genesis_inner(
     state.commit_cache(false);
   }
 
-  if let Some(definition) = pos_definition {
-    execute_genesis_pos(&mut state, machine.as_ref(), definition)?;
-  }
+  execute_genesis_pos(&mut state, machine.as_ref(), definition)?;
 
   state.genesis_special_remove_account(&genesis_account.address)?;
 
@@ -265,7 +232,7 @@ fn execute_genesis_inner(
       .with_difficulty(header.difficulty)
       .with_transactions_root(transactions_root)
       .with_custom(header.custom)
-      .with_pos_reference(pos_definition.map(|_| GENESIS_POS_REFERENCE))
+      .with_pos_reference(Some(GENESIS_POS_REFERENCE))
       .with_base_price(header.base_price)
       .build_with_cip112(cip112_transition_height),
     transactions,
@@ -285,11 +252,25 @@ fn execute_genesis_inner(
   // This cache is populated only after the committed block hash is fixed.
   block.block_header.pow_hash = Some(Default::default());
 
-  Ok(ExecutedGenesis {
+  let execution = ExecutedGenesis {
     block,
     committed_state,
     commitment,
     block_receipts,
+  };
+
+  let committed_pos_state = bootstrap_genesis_pos_state(
+    definition,
+    pos_state_config,
+    PivotBlockDecision {
+      height: 0,
+      block_hash: execution.block.hash(),
+    },
+  );
+
+  Ok(ExecutedGenesisWithPos {
+    execution,
+    committed_pos_state,
   })
 }
 
@@ -416,7 +397,7 @@ fn execute_genesis_deployment(
     outcome => Err(GenesisError::DeploymentDidNotFinish {
       index,
       contract,
-      outcome,
+      outcome: Box::new(outcome),
     }),
   }
 }
@@ -451,7 +432,10 @@ fn execute_genesis_pos(
     let executed = match outcome {
       ExecutionOutcome::Finished(executed) => executed,
       outcome => {
-        return Err(GenesisError::PosRegistrationDidNotFinish { index, outcome });
+        return Err(GenesisError::PosRegistrationDidNotFinish {
+          index,
+          outcome: Box::new(outcome),
+        });
       }
     };
 
@@ -479,14 +463,11 @@ fn execute_genesis_pos(
 mod tests {
   use std::{collections::BTreeMap, sync::Arc};
 
-  use cfx_executor::{
-    internal_contract::{block_hash_slot, epoch_hash_slot},
-    machine::Machine,
-  };
+  use cfx_executor::internal_contract::{block_hash_slot, epoch_hash_slot};
   use xcfx_state::State;
 
   use cfx_parameters::{
-    consensus::{GENESIS_GAS_LIMIT, NEXT_HARDFORK_HEADER_CUSTOM_FIRST_ELEMENT, ONE_CFX_IN_DRIP},
+    consensus::{NEXT_HARDFORK_HEADER_CUSTOM_FIRST_ELEMENT, ONE_CFX_IN_DRIP},
     consensus_internal::INITIAL_1559_CORE_BASE_PRICE,
     genesis::{
       DEV_GENESIS_KEY_PAIR, DEV_GENESIS_KEY_PAIR_2, GENESIS_ACCOUNT_ADDRESS,
@@ -498,7 +479,7 @@ mod tests {
   use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, H256, U256};
   use hex_literal::hex;
 
-  use super::{GenesisHeaderInput, execute_genesis, execute_genesis_with_pos};
+  use super::{GenesisHeaderInput, execute_genesis_with_pos};
   use crate::state::state_version::StateVersion;
 
   use diem_crypto::ValidCryptoMaterialStringExt;
@@ -508,16 +489,15 @@ mod tests {
     validator_config::{ConsensusPublicKey, ConsensusVRFPublicKey},
   };
   use primitives::{
-    Action, Block, BlockHeaderBuilder, Cip112TransitionHeight, Receipt, Transaction,
-    TransactionStatus, transaction::native_transaction::NativeTransaction,
+    Action, Receipt, Transaction, TransactionStatus,
+    transaction::native_transaction::NativeTransaction,
   };
+  use rlp::Encodable;
 
   use crate::{
-    block_producer::RuntimeBlock,
     chain_spec::{ChainIds, ChainSpec},
-    mpt::indexed_mpt_root,
     pos::{GenesisPosDefinition, GenesisPosNode, PosEnvInput},
-    production_environment::ProductionDefaults,
+    production_environment::{BlockTimestamp, ProductionDefaults},
     runtime::{NodeRuntime, RuntimeConfig},
     transaction_pool::TransactionPoolPolicy,
   };
@@ -627,55 +607,25 @@ mod tests {
     ])
   }
 
-  fn first_core_transfer_block(machine: &Machine, genesis_block: &Block) -> Block {
-    let transaction = Arc::new(
-      Transaction::from(NativeTransaction {
-        nonce: U256::zero(),
-        gas_price: U256::from(INITIAL_1559_CORE_BASE_PRICE),
-        gas: U256::from(21_000),
-        action: Action::Call(DEV_GENESIS_KEY_PAIR_2.address()),
-        value: U256::from(ONE_CFX_IN_DRIP),
-        storage_limit: 0,
-        epoch_height: 1,
-        chain_id: CONFLUX_COMPATIBILITY_CHAIN_ID,
-        data: Vec::new(),
-      })
-      .sign(DEV_GENESIS_KEY_PAIR.secret()),
-    );
-
-    let transactions = vec![transaction];
-    let transaction_hashes = transactions
-      .iter()
-      .map(|transaction| transaction.hash())
-      .collect::<Vec<_>>();
-    let transactions_root = indexed_mpt_root(transaction_hashes.iter().map(|hash| hash.as_bytes()));
-
-    let parent_header = &genesis_block.block_header;
-    let custom = machine
-      .params()
-      .custom_prefix(1)
-      .expect("the configured protocol rules must define first-block custom data");
-    let cip112 = Cip112TransitionHeight::new(machine.params().transition_heights.cip112);
-
-    Block::new(
-      BlockHeaderBuilder::new()
-        .with_parent_hash(genesis_block.hash())
-        .with_height(1)
-        .with_timestamp(1)
-        .with_author(DEV_GENESIS_KEY_PAIR.address())
-        .with_transactions_root(transactions_root)
-        .with_deferred_state_root(*parent_header.deferred_state_root())
-        .with_deferred_receipts_root(*parent_header.deferred_receipts_root())
-        .with_deferred_logs_bloom_hash(*parent_header.deferred_logs_bloom_hash())
-        .with_difficulty(U256::one())
-        .with_gas_limit(U256::from(GENESIS_GAS_LIMIT))
-        .with_custom(custom)
-        .with_pos_reference(parent_header.pos_reference().to_owned())
-        .with_base_price(Some(machine.params().min_base_price()))
-        .build_with_cip112(cip112),
-      transactions,
-    )
+  fn first_core_transfer_raw() -> Vec<u8> {
+    Transaction::from(NativeTransaction {
+      nonce: U256::zero(),
+      gas_price: U256::from(INITIAL_1559_CORE_BASE_PRICE),
+      gas: U256::from(21_000),
+      action: Action::Call(DEV_GENESIS_KEY_PAIR_2.address()),
+      value: U256::from(ONE_CFX_IN_DRIP),
+      storage_limit: 0,
+      epoch_height: 1,
+      chain_id: CONFLUX_COMPATIBILITY_CHAIN_ID,
+      data: Vec::new(),
+    })
+    .sign(DEV_GENESIS_KEY_PAIR.secret())
+    .transaction
+    .transaction
+    .rlp_bytes()
+    .to_vec()
   }
+
   fn open_committed_state(version: &Arc<StateVersion>) -> State<'static> {
     State::from_database(version.open_database())
       .expect("a committed Genesis state must be readable")
@@ -684,13 +634,17 @@ mod tests {
   #[test]
   fn conflux_genesis_initializes_state_and_contracts() {
     let (chain_spec, header) = conflux_compatibility_protocol();
+    let definition = single_validator_genesis_definition();
 
-    let genesis = execute_genesis(
+    let genesis = execute_genesis_with_pos(
       Arc::clone(chain_spec.machine()),
       conflux_compatibility_allocations(),
       header,
+      &definition,
+      chain_spec.pos_state_config(),
     )
-    .expect("the fixed Conflux compatibility Genesis must execute");
+    .expect("the fixed Conflux compatibility Genesis must execute")
+    .execution;
 
     let state_root = genesis
       .committed_state
@@ -907,9 +861,11 @@ mod tests {
       .artifacts()
       .expect("Local Genesis must retain its execution artifacts");
     let genesis_hash = parent_artifacts.pivot_block().hash();
-    let block = first_core_transfer_block(chain_spec.machine(), parent_artifacts.pivot_block());
-    let commit_outcome = runtime
-      .execute_and_commit_single_block_epoch(RuntimeBlock::from_recovered_block(block))
+    runtime
+      .submit_core_raw_transaction(&first_core_transfer_raw())
+      .expect("the fixed Core transfer must enter the transaction pool");
+    runtime
+      .produce_and_commit_block(BlockTimestamp::Default)
       .expect("the fixed Core transfer block must execute");
     let executed_view = runtime.execution_head();
     let artifacts = executed_view
@@ -932,12 +888,6 @@ mod tests {
       }],
     );
     assert!(receipts.tx_execution_error_messages[0].is_empty());
-    assert!(
-      commit_outcome
-        .transaction_pool_updates
-        .transactions_to_repack
-        .is_empty(),
-    );
 
     let executed_block = artifacts.pivot_block();
     assert_eq!(*executed_block.block_header.parent_hash(), genesis_hash);

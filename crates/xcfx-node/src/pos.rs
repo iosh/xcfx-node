@@ -68,7 +68,9 @@ pub(crate) struct PosTransitionOutcome {
 
 pub(crate) struct CommittedPosState {
   metadata: CommittedBlock,
+  #[cfg(test)]
   state: PosState,
+  #[cfg(test)]
   next_epoch_state: Option<EpochState>,
 }
 
@@ -115,6 +117,7 @@ pub(crate) fn bootstrap_genesis_pos_state(
 
   assert!(outcome.unlock_events.is_empty());
 
+  #[cfg_attr(not(test), allow(unused_variables))]
   let next_epoch_state = outcome
     .next_epoch_state
     .expect("Genesis PoS bootstrap must create epoch 1");
@@ -135,7 +138,9 @@ pub(crate) fn bootstrap_genesis_pos_state(
 
   CommittedPosState {
     metadata,
+    #[cfg(test)]
     state,
+    #[cfg(test)]
     next_epoch_state: Some(next_epoch_state),
   }
 }

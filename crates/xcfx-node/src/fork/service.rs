@@ -6,7 +6,6 @@ use std::{
   sync::Arc,
 };
 
-use cfx_rpc_cfx_types::Block;
 use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, H256, U256};
 use primitives::block::BlockHeight;
 use tokio::{
@@ -275,48 +274,6 @@ impl ForkService {
           });
         }
       }
-      ReadRequest::Pivot { epoch, reply } => {
-        let Some(rpc) = &self.rpc else {
-          let _ = reply.send(Err(ForkReadError::OfflineUnavailable));
-          return;
-        };
-        let should_start_rpc = register_waiter(
-          &mut self.pending.pivots,
-          &mut self.pending.waiter_count,
-          epoch,
-          reply,
-        );
-        if should_start_rpc {
-          let rpc = Arc::clone(rpc);
-          self.reads.spawn(async move {
-            let result = rpc.pivot(epoch).await;
-            CompletedRead::Pivot { epoch, result }
-          });
-        }
-      }
-      ReadRequest::Block { epoch, hash, reply } => {
-        let Some(rpc) = &self.rpc else {
-          let _ = reply.send(Err(ForkReadError::OfflineUnavailable));
-          return;
-        };
-        let should_start_rpc = register_waiter(
-          &mut self.pending.blocks,
-          &mut self.pending.waiter_count,
-          (epoch, hash),
-          reply,
-        );
-        if should_start_rpc {
-          let rpc = Arc::clone(rpc);
-          self.reads.spawn(async move {
-            let result = rpc.block(epoch, hash).await;
-            CompletedRead::Block {
-              epoch,
-              hash,
-              result,
-            }
-          });
-        }
-      }
       ReadRequest::BlockHashes { epoch, reply } => {
         let Some(rpc) = &self.rpc else {
           let _ = reply.send(Err(ForkReadError::OfflineUnavailable));
@@ -446,26 +403,6 @@ impl ForkService {
           result,
         );
       }
-      CompletedRead::Pivot { epoch, result } => {
-        reply_to_waiters(
-          &mut self.pending.pivots,
-          &mut self.pending.waiter_count,
-          &epoch,
-          result,
-        );
-      }
-      CompletedRead::Block {
-        epoch,
-        hash,
-        result,
-      } => {
-        reply_to_waiters(
-          &mut self.pending.blocks,
-          &mut self.pending.waiter_count,
-          &(epoch, hash),
-          result,
-        );
-      }
       CompletedRead::BlockHashes { epoch, result } => {
         reply_to_waiters(
           &mut self.pending.block_hashes,
@@ -518,15 +455,6 @@ enum CompletedRead {
     address: Address,
     result: Result<bool, ForkReadError>,
   },
-  Pivot {
-    epoch: BlockHeight,
-    result: Result<Arc<Block>, ForkReadError>,
-  },
-  Block {
-    epoch: BlockHeight,
-    hash: H256,
-    result: Result<Arc<Block>, ForkReadError>,
-  },
   BlockHashes {
     epoch: BlockHeight,
     result: Result<Arc<[H256]>, ForkReadError>,
@@ -549,8 +477,6 @@ struct PendingReads {
   balances: HashMap<AddressWithSpace, Vec<Reply<U256>>>,
   state_values: HashMap<StateKey, Vec<Reply<Option<StateValue>>>>,
   storage_points_initializations: HashMap<Address, Vec<Reply<bool>>>,
-  pivots: HashMap<BlockHeight, Vec<Reply<Arc<Block>>>>,
-  blocks: HashMap<(BlockHeight, H256), Vec<Reply<Arc<Block>>>>,
   block_hashes: HashMap<BlockHeight, Vec<Reply<Arc<[H256]>>>>,
   receipts: HashMap<(BlockHeight, bool), Vec<Reply<Arc<ForkEpochReceipts>>>>,
   commitments: HashMap<BlockHeight, Vec<Reply<ExecutionCommitment>>>,

@@ -35,16 +35,6 @@ impl Default for ProductionDefaults {
 }
 
 impl ProductionDefaults {
-  pub(crate) const fn with_author(mut self, author: Address) -> Self {
-    self.author = author;
-    self
-  }
-
-  pub(crate) const fn with_block_gas_target(mut self, block_gas_target: u64) -> Self {
-    self.block_gas_target = block_gas_target;
-    self
-  }
-
   pub(crate) fn build_environment(&self, reset_base_timestamp: u64) -> ProductionEnvironment {
     ProductionEnvironment {
       time_offset: time::offset_at_timestamp(reset_base_timestamp),
@@ -153,24 +143,6 @@ impl ProductionEnvironment {
   pub(crate) fn set_author(&mut self, author: Address) -> Address {
     self.author = author;
     author
-  }
-
-  pub(crate) fn set_block_gas_target(&mut self, block_gas_target: u64) -> u64 {
-    self.block_gas_target = block_gas_target;
-    block_gas_target
-  }
-
-  pub(crate) fn set_difficulty(
-    &mut self,
-    difficulty: U256,
-  ) -> Result<U256, InvalidBlockDifficulty> {
-    if difficulty.is_zero() {
-      return Err(InvalidBlockDifficulty);
-    }
-
-    self.difficulty = difficulty;
-
-    Ok(self.difficulty)
   }
 
   pub(crate) fn prepare_next_block(

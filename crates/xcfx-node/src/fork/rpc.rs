@@ -256,22 +256,6 @@ impl ForkRpc {
     Ok(values)
   }
 
-  pub(super) async fn pivot(&self, epoch: u64) -> Result<Arc<Block>, ForkReadError> {
-    self.validate_history(epoch).await?;
-    let pivot = self.load_historical_pivot(epoch).await?;
-    self.validate_base().await?;
-    Ok(Arc::new(pivot))
-  }
-
-  pub(super) async fn block(&self, epoch: u64, hash: H256) -> Result<Arc<Block>, ForkReadError> {
-    self.validate_history(epoch).await?;
-    let pivot = self.load_historical_pivot(epoch).await?;
-    let block = self.load_block_at_pivot(epoch, pivot.hash, hash).await?;
-    self.check_block_number(&block)?;
-    self.validate_base().await?;
-    Ok(Arc::new(block))
-  }
-
   pub(super) async fn block_hashes(&self, epoch: u64) -> Result<Arc<[H256]>, ForkReadError> {
     self.validate_history(epoch).await?;
     let pivot = self.load_historical_pivot(epoch).await?;
@@ -410,7 +394,6 @@ impl ForkRpc {
       return Err(ForkReadError::Inconsistent("epoch receipt identity"));
     }
     Ok(ForkEpochReceipts {
-      pivot_hash,
       block_hashes,
       receipts,
     })
