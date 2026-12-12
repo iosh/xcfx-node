@@ -176,7 +176,7 @@ await node.close();
 State overrides are buffered until the next mined block commits them:
 
 - In **`auto` mining** mode (the default), calling any override RPC automatically mines enough blocks for the updated state to be immediately queryable at Core Space `latest_state` and eSpace `latest`.
-- In **`manual`** or **`interval`** mode, overrides take effect immediately for transaction pool validation (nonce and balance checks), and appear at `latest_state` / `latest` after mining commits them and completes Conflux's 5-epoch deferred execution window.
+- In **`manual`** or **`interval`** mode, overrides apply immediately to transaction pool checks (nonce and balance). They appear at `latest_state` / `latest` after mining commits them and finishes Conflux's 5-epoch deferred execution window.
 - The number of buffered overrides waiting for the next block is capped by `maxStateControls` (default `4096`). See [`NodeConfig.maxStateControls`](/docs/reference/node#maxstatecontrols).
 
 ## Setting the block coinbase

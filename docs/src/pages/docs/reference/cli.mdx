@@ -41,7 +41,7 @@ $ xcfx-node --core-port 0 --espace-port 0 --config-out node-info.json
 
 ### Chain and state
 
-When forking or loading a state file, omitted `--chain-id`, `--espace-chain-id`, and `--network-id` flags inherit the remote network's or state file's values instead of the local genesis defaults below (passing a conflicting ID when loading a state file fails startup).
+When forking or loading a state file, omitted `--chain-id`, `--espace-chain-id`, and `--network-id` flags inherit values from the remote network or state file instead of using the local defaults below. If you pass a conflicting ID when loading a state file, startup fails.
 
 | Flag | Default | Description |
 | --- | --- | --- |
@@ -244,7 +244,7 @@ eSpace WS:   ws://127.0.0.1:8545
 
 :::
 
-When running in fork mode, `--config-out` also includes a `fork` object with the pinned remote baseline and source network identity (before local ID overrides): `chainId`, `espaceChainId`, `networkId`, `genesisHash`, `epochHeight`, `pivotHash`, `coreBlockNumber`, plus `coreOrigin` and `espaceOrigin` when connected to remote endpoints (`coreOrigin` and `espaceOrigin` are omitted when restoring a forked state file offline, and otherwise strip credentials, paths, query strings, and URL fragments so API keys in fork URLs are not written to disk).
+In fork mode, `--config-out` also includes a `fork` object with the pinned remote baseline and source network IDs (before local overrides): `chainId`, `espaceChainId`, `networkId`, `genesisHash`, `epochHeight`, `pivotHash`, and `coreBlockNumber`. When connected to remote endpoints, it also includes `coreOrigin` and `espaceOrigin`, stripping credentials, paths, query strings, and fragments so API keys are never written to disk. Those two origin fields are omitted when restoring a forked state file offline.
 
 When an existing state file is loaded at startup, initial account funding is skipped, so the startup banner omits the per-Space balance suffix and `--config-out` omits `accounts[].balance`.
 
@@ -254,7 +254,7 @@ User-supplied secrets are never echoed to `stdout` or written to `--config-out`.
 
 ## Signals and exit codes
 
-- **First `SIGINT` (`Ctrl+C`) or `SIGTERM`**: Stops accepting new requests, saves the final state file if `--state` or `--dump-state` is configured, closes listeners and runtime resources cleanly, and exits with `0` (or `1` if the final state save fails).
+- **First `SIGINT` (`Ctrl+C`) or `SIGTERM`**: Stops accepting new requests, saves the final state file if `--state` or `--dump-state` is set, and closes all listeners cleanly. Exits with `0`, or `1` if the final state save fails.
 - **Second `SIGINT` or `SIGTERM` during shutdown**: Immediately terminates the process with `128 + signal` (`130` for `SIGINT`, `143` for `SIGTERM`).
 - **Both listeners disabled (`--no-core --no-espace`)**: Finishes startup, writes `--config-out` if set, prints the banner unless `--silent` is set, and exits immediately with `0`.
 

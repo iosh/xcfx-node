@@ -194,7 +194,7 @@ When producing a block, the node selects its timestamp in this order:
 ### Reading updated timestamps
 
 :::tip[Check `latest_mined` vs `latest` / `latest_state`]
-After mining **1** block in `manual` mode, `cfx_getBlockByEpochNumber(["latest_mined", false])` shows the new timestamp immediately. Because eSpace `latest` and Core Space `latest_state` lag `latest_mined` by 4 epochs, mine **5** blocks before checking `eth_getBlockByNumber(["latest", false])` or running a read-only call at `"latest"` (a transaction sent in `auto` mode mines through those epochs automatically).
+After mining **1** block in `manual` mode, `cfx_getBlockByEpochNumber(["latest_mined", false])` shows the new timestamp right away. Because eSpace `latest` and Core Space `latest_state` lag `latest_mined` by 4 epochs, mine **5** blocks before checking `eth_getBlockByNumber(["latest", false])` or calling a read-only method at `"latest"`. In `auto` mode, sending a transaction mines through those epochs automatically.
 :::
 
 ### Snapshots and reset

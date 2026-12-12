@@ -176,7 +176,7 @@ Conflux organizes blocks into a directed acyclic graph (Tree-Graph) rather than 
 
 ### Switching pivots and merging side branches
 
-The example below creates a side branch off epoch `1`, switches the active pivot to it with `xcfx_setPivot`, and then creates a second side block and pulls it into the next epoch as a referee with `xcfx_mineWithReferees`.
+The example below creates a side branch off epoch `1` and switches the active pivot to it with `xcfx_setPivot`. It then creates a second side block and merges it into the next epoch as a referee with `xcfx_mineWithReferees`.
 
 ```ts
 import { createNode } from "@xcfx/node";
@@ -284,5 +284,5 @@ Whenever `xcfx_rollback`, `xcfx_reorg`, or `xcfx_setPivot` changes the active pi
 
 - **Transaction pool**: Ordinary transactions that were executed in removed epochs are reinserted into the pool if they are not already mined on the new chain and remain valid against the new state. Transactions that are now mined, have a stale nonce, fail validation, or are rejected on the new branch are dropped.
 - **Snapshots**: Saved snapshots from `xcfx_snapshot` remain valid only if their head block still belongs to the new active chain. Snapshots pointing to a replaced branch are automatically invalidated.
-- **Pending state overrides**: Unmined state overrides (such as `xcfx_setBalance` or `xcfx_setCode` set in `manual` mode) are consumed and cleared when the chain advances without removing blocks, and are preserved and reapplied on top of the new head when blocks are rolled back or replaced.
+- **Pending state overrides**: Unmined state overrides (such as `xcfx_setBalance` or `xcfx_setCode` set in `manual` mode) are applied and cleared when the chain advances without removing blocks. If blocks are rolled back or replaced, pending overrides are kept and reapplied on top of the new head.
 - **Subscriptions and filters**: Active log subscriptions and polling filters automatically report reverted epochs or removed logs. See [Subscriptions & Filters](/docs/guides/subscriptions-and-filters#reorg-behavior-for-logs) for Space-specific formats.

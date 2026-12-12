@@ -260,13 +260,13 @@ Reset the node back to its startup baseline (local genesis, original fork pin, o
 await node.espace.request({ method: "xcfx_reset" });
 ```
 
-`xcfx_reset` clears the transaction pool, all snapshots, impersonation settings, state overrides, time offsets, and coinbase overrides, and assigns a new `instanceId`. When the node started from a loaded state file, `xcfx_reset` restores that file's epochs, state, confirmation and finality positions, transaction pool, pending state overrides, timestamp controls, and coinbase instead of resetting to an empty baseline. The active mining mode is preserved, and future snapshot IDs continue increasing without reusing cleared IDs.
+`xcfx_reset` clears the transaction pool, all snapshots, impersonation settings, state overrides, time offsets, and coinbase overrides, and assigns a new `instanceId`. If the node started from a state file, `xcfx_reset` restores that file's epochs, state, confirmation/finality positions, pool, pending overrides, timestamp controls, and coinbase instead of an empty baseline. The active mining mode stays unchanged, and future snapshot IDs keep increasing without reusing old IDs.
 
 ---
 
 ## Account & State Overrides
 
-In auto-mining mode, state override methods (`xcfx_setBalance`, `xcfx_addBalance`, `xcfx_setNonce`, `xcfx_setCode`, `xcfx_setStorageAt`) automatically advance the chain so the new state is immediately visible at `latest_state` / `latest`. In `manual` or `interval` mode, overrides take effect immediately for transaction pool validation (such as balance and nonce checks) and appear at `latest_state` / `latest` after mining commits them and completes Conflux's 5-epoch deferred execution window.
+In auto-mining mode, state override methods (`xcfx_setBalance`, `xcfx_addBalance`, `xcfx_setNonce`, `xcfx_setCode`, `xcfx_setStorageAt`) automatically advance the chain so the new state is visible at `latest_state` / `latest` right away. In `manual` or `interval` mode, overrides apply immediately to transaction pool checks (balance and nonce). They appear at `latest_state` / `latest` after mining commits them and finishes Conflux's 5-epoch deferred execution window.
 
 See [State & Snapshots](/docs/guides/state-and-snapshots#overriding-account-state) for details and limits (`maxStateControls`).
 
@@ -536,7 +536,7 @@ await node.espace.request({
 });
 ```
 
-Replacement is atomic: if any transaction fails validation, conflicts on nonce, cannot be packed (for example, an eSpace transaction placed on a non-multiple-of-5 epoch), or is skipped during execution, the call fails with `-32602` and the active chain stays unchanged. Fails with `-32602` if the fork point falls below the reorg boundary.
+Replacement is atomic. If any transaction fails validation, has a nonce conflict, cannot be packed (for example, an eSpace transaction on a non-multiple-of-5 epoch), or is skipped during execution, the call fails with `-32602` and the active chain stays unchanged. The call also fails with `-32602` if the fork point falls below the reorg boundary.
 
 ### `xcfx_createBlock`
 

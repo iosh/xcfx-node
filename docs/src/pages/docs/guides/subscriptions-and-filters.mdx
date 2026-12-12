@@ -158,7 +158,7 @@ HTTP connections do not support push subscriptions. Calling `cfx_subscribe` or `
 | `"logs"` | eSpace log filter object (`address`, `topics`) | Matching eSpace log entries as epochs reach `latest`, with `removed: true` notices on reorgs. |
 | `"newPendingTransactions"` | `boolean` (default `false`) | Transaction hash when omitted or `false`; full pending transaction object when `true`. |
 
-Because `eth_subscribe("newHeads")` and both Spaces' `"logs"` subscriptions track executed state (`latest_state` / `latest`), mining fewer than 5 epochs in `manual` mode from genesis will not emit `newHeads` or `logs` notifications until deferred execution catches up. See [deferred execution](/docs/guides/mining-and-time#how-conflux-deferred-execution-affects-mining).
+`eth_subscribe("newHeads")` and both Spaces' `"logs"` subscriptions track executed state (`latest_state` / `latest`). In `manual` mode from genesis, mining fewer than 5 epochs will not emit `newHeads` or `logs` events until deferred execution catches up. See [deferred execution](/docs/guides/mining-and-time#how-conflux-deferred-execution-affects-mining).
 
 ### Delivery ordering and slow-consumer limits
 
