@@ -21,6 +21,9 @@ impl AccessListObserver {
   pub(in crate::virtual_execution) fn new(seed: &AccessList, excluded: BTreeSet<Address>) -> Self {
     let mut touched = BTreeMap::<Address, BTreeSet<H256>>::new();
     for item in seed {
+      if excluded.contains(&item.address) {
+        continue;
+      }
       touched
         .entry(item.address)
         .or_default()
@@ -121,6 +124,7 @@ impl SetAuthTracer for AccessListObserver {
     };
     // A recovered authority has been warmed even if its code or nonce fails validation.
     self.excluded.insert(authority);
+    self.touched.remove(&authority);
     if action.outcome == SetAuthOutcome::Success {
       self.delegation_updates.insert(
         authority,

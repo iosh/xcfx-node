@@ -134,12 +134,14 @@ impl NodeRuntime {
     let height = self
       .core_epoch_number(selector)
       .ok_or(EpochNumberTooLarge)?;
-    let paying_height = height.checked_add(crate::rewards::REWARD_EPOCH_DELAY);
+    let paying_height = height
+      .checked_add(crate::rewards::REWARD_EPOCH_DELAY)
+      .ok_or(EpochNumberTooLarge)?;
     if let Some(client) = self.reset_state.origin_record().fork_client()
       && height != 0
       && height <= client.base().epoch_height
     {
-      if paying_height.is_none_or(|paying| paying > client.base().epoch_height) {
+      if paying_height > client.base().epoch_height {
         return Err(CoreRewardSelectionError::HistoricalSettlementUnsupported);
       }
       return Ok(CoreRewardSource::Fork {
@@ -147,11 +149,9 @@ impl NodeRuntime {
         epoch_height: height,
       });
     }
-    let Some(paying_height) =
-      paying_height.filter(|&paying| paying <= self.runtime_state.history.optimistic_height())
-    else {
+    if paying_height > self.runtime_state.history.optimistic_height() {
       return Err(CoreRewardSelectionError::NotCalculated);
-    };
+    }
     if height == 0 {
       return Ok(CoreRewardSource::Empty);
     }

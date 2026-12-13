@@ -31,7 +31,12 @@ impl SimulationContext<'_> {
       Space::Native => self.machine.builtins(),
       Space::Ethereum => self.machine.builtins_evm(),
     };
-    excluded.extend(builtins.keys().copied());
+    excluded.extend(
+      builtins
+        .iter()
+        .filter(|(_, builtin)| builtin.is_active(self.env.number, self.env.epoch_height))
+        .map(|(address, _)| *address),
+    );
     AccessListObserver::new(transaction.access_list().unwrap_or(&Vec::new()), excluded)
   }
 }
