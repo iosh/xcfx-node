@@ -1,6 +1,6 @@
 {
   "name": "@xcfx/node",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Run a local Conflux node natively in Node.js — in-process or via CLI.",
   "homepage": "https://xcfx-node.zyx.ee",
   "type": "module",
