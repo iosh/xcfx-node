@@ -267,12 +267,18 @@ impl<A: Into<AccountAddress>, T: Into<TransactionInput>> DevRequest<A, T> {
         },
         |reverted| Ok(json!(reverted)),
       ),
-      Self::Reset(_options) => Operation::on_node(
-        |node| {
-          node.reset();
-        },
-        |()| Ok(Value::Null),
-      ),
+      Self::Reset(options) => match options.and_then(|options| options.forking) {
+        None => Operation::on_node(
+          |node| {
+            node.reset();
+          },
+          |()| Ok(Value::Null),
+        ),
+        Some(forking) => Operation::on_node(
+          move |node| node.reset_to_fork(forking.0),
+          |result| result.map(|_| Value::Null).map_err(error::reset),
+        ),
+      },
       Self::IncreaseTime(increment) => Operation::on_node(
         move |node| node.increase_time(increment.0),
         |result| {

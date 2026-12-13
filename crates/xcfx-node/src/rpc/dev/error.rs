@@ -4,7 +4,7 @@ use cfx_types::Space;
 use serde_json::json;
 
 use crate::{
-  node::{AccountControlError, ChainControlError, MiningError, MiningOutcome},
+  node::{AccountControlError, ChainControlError, MiningError, MiningOutcome, ResetError},
   rpc::{error::processing_error, protocol::RpcError},
   runtime::{
     BlockPreparationError, ReorgError, RuntimeBlockProductionError, RuntimeTransactionError,
@@ -64,6 +64,25 @@ pub(super) fn invalid(error: impl fmt::Display) -> RpcError {
     code: -32602,
     message: error.to_string(),
     data: None,
+  }
+}
+
+pub(super) fn reset(error: ResetError) -> RpcError {
+  match error {
+    ResetError::MissingForkEndpoints => invalid(error),
+    ResetError::HttpClient(_) | ResetError::ForkLoad(_) => RpcError {
+      code: -32016,
+      message: error.to_string(),
+      data: None,
+    },
+    ResetError::ForkInitialState(error) => crate::rpc::error::fork_error(error),
+    ResetError::ForkFunding(_)
+    | ResetError::ForkTimestamp(_)
+    | ResetError::UnsupportedConfiguration(_) => RpcError {
+      code: -32000,
+      message: error.to_string(),
+      data: None,
+    },
   }
 }
 

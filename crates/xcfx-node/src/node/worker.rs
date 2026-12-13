@@ -58,7 +58,7 @@ use crate::{
 
 use super::{
   Node, NodeError, NodeEvent, NodeInfo, NodeMetadata, NodeStartError, Observation,
-  ObservationRequest,
+  ObservationRequest, ResetError, ResetForkRequest,
   filter::Filters,
   lifecycle::{Lifecycle, NodeStatus},
   mining::{
@@ -679,6 +679,14 @@ impl NodeCall<'_, '_> {
   pub(crate) fn reset(self) -> Arc<ChainChange> {
     let change = self.worker.node.reset();
     self.worker.history_changed(self.id, change, Vec::new())
+  }
+
+  pub(crate) fn reset_to_fork(
+    self,
+    request: ResetForkRequest,
+  ) -> Result<Arc<ChainChange>, ResetError> {
+    let change = self.worker.node.reset_to_fork(request)?;
+    Ok(self.worker.history_changed(self.id, change, Vec::new()))
   }
 
   pub(crate) fn increase_time(self, increment: u64) -> Result<i64, ProductionTimeError> {

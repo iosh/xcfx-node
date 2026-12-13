@@ -49,17 +49,28 @@ pub(crate) struct EpochHistoryChange {
 }
 
 impl EpochHistoryChange {
-  fn between(old: &[Arc<EpochRecord>], new: &[Arc<EpochRecord>]) -> Self {
+  fn between(
+    reason: ChainChangeReason,
+    old: &[Arc<EpochRecord>],
+    new: &[Arc<EpochRecord>],
+  ) -> Self {
     let shared = old
       .iter()
       .zip(new)
       .take_while(|(left, right)| Arc::ptr_eq(left, right))
       .count();
 
-    assert!(
-      shared > 0,
-      "epoch history changes must retain their shared initial view",
-    );
+    if shared == 0 {
+      assert!(
+        matches!(reason, ChainChangeReason::Reset),
+        "non-reset epoch history changes must retain their shared initial view",
+      );
+      return Self {
+        common_ancestor: Arc::clone(&new[0]),
+        removed: old.to_vec(),
+        added: new[1..].to_vec(),
+      };
+    }
 
     Self {
       common_ancestor: Arc::clone(&old[shared - 1]),
@@ -161,8 +172,9 @@ impl ChainChange {
   pub(super) fn between(reason: ChainChangeReason, old: &RuntimeState, new: &RuntimeState) -> Self {
     Self {
       reason,
-      history: EpochHistoryChange::between(old.history.epochs(), new.history.epochs()),
+      history: EpochHistoryChange::between(reason, old.history.epochs(), new.history.epochs()),
       visible_history: EpochHistoryChange::between(
+        reason,
         old.history.visible_epochs(),
         new.history.visible_epochs(),
       ),

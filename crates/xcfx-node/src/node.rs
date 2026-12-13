@@ -27,13 +27,16 @@ pub(crate) use worker::{
 use std::{
   collections::BTreeMap,
   fmt,
+  num::NonZeroU64,
   panic::{AssertUnwindSafe, catch_unwind},
   path::PathBuf,
   sync::Arc,
 };
 
 use cfx_parameters::genesis::GENESIS_ACCOUNT_ADDRESS;
+use cfx_statedb::global_params::TOTAL_GLOBAL_PARAMS;
 use cfx_types::{AddressSpaceUtil, AddressWithSpace, H256, Space, U256};
+use reqwest::Url;
 use thiserror::Error;
 use tokio::{
   runtime::Handle,
@@ -45,15 +48,15 @@ use crate::{
   chain_spec::{ChainIds, ChainSpec},
   config::{ConfigError, ForkOptions, NodeConfig},
   fork::{
-    ForkBase, ForkCacheConfig, ForkEpoch, ForkLoadError, ForkReadError, ForkReadTask, ForkRpc,
-    HiddenWhitelistReadCallback,
+    ForkBase, ForkCacheConfig, ForkClient, ForkEpoch, ForkLoadError, ForkReadError, ForkReadTask,
+    ForkRpc, HiddenWhitelistReadCallback,
   },
   genesis::{GenesisError, GenesisHeaderInput},
   pos::GenesisPosDefinition,
   production_environment::{
     ProductionDefaults, ProductionTimeError, block_gas_limit_bounds, current_unix_timestamp,
   },
-  rpc_client::ConfluxRpcClient,
+  rpc_client::{ConfluxRpcClient, HttpRpcConfig},
   runtime::{ChainChange, NodeRuntime, RuntimeConfig},
   signing::AccountConfigError,
   state::balance::BalanceChangeError,
@@ -167,6 +170,135 @@ impl fmt::Debug for NodeError {
   }
 }
 
+/// Parameters for resetting a running node to a new remote fork baseline.
+pub(crate) struct ResetForkRequest {
+  pub(crate) endpoints: Option<(Url, Url)>,
+  pub(crate) epoch: ForkEpoch,
+}
+
+/// Failure while resetting a running node to a new fork baseline.
+/// On error, the node's previous Runtime and read service remain active.
+#[derive(Debug, Error)]
+pub(crate) enum ResetError {
+  #[error("fork endpoints are required when resetting a non-forked node")]
+  MissingForkEndpoints,
+  #[error("fork HTTP client construction failed")]
+  HttpClient(#[source] reqwest::Error),
+  #[error("fork loading: {0}")]
+  ForkLoad(#[from] ForkLoadError),
+  #[error("fork initial global parameters: {0}")]
+  ForkInitialState(#[from] ForkReadError),
+  #[error("fork initial balances (accounts.balance): {0}")]
+  ForkFunding(#[from] BalanceChangeError),
+  #[error("fork block timestamp: {0}")]
+  ForkTimestamp(#[from] ProductionTimeError),
+  #[error("unsupported fork execution configuration: {0}")]
+  UnsupportedConfiguration(&'static str),
+}
+
+struct ForkResetConfig {
+  endpoints: Option<(Url, Url)>,
+  http: HttpRpcConfig,
+  cache: ForkCacheConfig,
+  era_epoch_count: Option<NonZeroU64>,
+  chain_id: Option<u32>,
+  espace_chain_id: Option<u32>,
+  network_id: Option<u64>,
+  initial_balance: U256,
+  events: Option<mpsc::WeakUnboundedSender<NodeEvent>>,
+}
+
+impl From<ForkPrepareError> for NodeStartError {
+  fn from(error: ForkPrepareError) -> Self {
+    match error {
+      ForkPrepareError::HttpClient(error) => Self::HttpClient(error),
+      ForkPrepareError::ForkLoad(error) => Self::ForkLoad(error),
+      ForkPrepareError::ForkInitialState(error) => Self::ForkInitialState(error),
+      ForkPrepareError::ForkTimestamp(error) => Self::ForkTimestamp(error),
+      ForkPrepareError::UnsupportedConfiguration(reason) => Self::UnsupportedConfiguration(reason),
+    }
+  }
+}
+
+impl From<ForkPrepareError> for ResetError {
+  fn from(error: ForkPrepareError) -> Self {
+    match error {
+      ForkPrepareError::HttpClient(error) => Self::HttpClient(error),
+      ForkPrepareError::ForkLoad(error) => Self::ForkLoad(error),
+      ForkPrepareError::ForkInitialState(error) => Self::ForkInitialState(error),
+      ForkPrepareError::ForkTimestamp(error) => Self::ForkTimestamp(error),
+      ForkPrepareError::UnsupportedConfiguration(reason) => Self::UnsupportedConfiguration(reason),
+    }
+  }
+}
+
+enum ForkPrepareError {
+  HttpClient(reqwest::Error),
+  ForkLoad(ForkLoadError),
+  ForkInitialState(ForkReadError),
+  ForkTimestamp(ProductionTimeError),
+  UnsupportedConfiguration(&'static str),
+}
+
+struct PreparedFork {
+  chain_spec: ChainSpec,
+  client: ForkClient,
+  read_task: ForkReadTask,
+  globals: [U256; TOTAL_GLOBAL_PARAMS],
+}
+
+impl ForkResetConfig {
+  fn hidden_whitelist_callback(&self) -> Option<HiddenWhitelistReadCallback> {
+    self
+      .events
+      .clone()
+      .map(|events| -> HiddenWhitelistReadCallback {
+        Box::new(move |read| {
+          if let Some(events) = events.upgrade() {
+            let _ = events.send(NodeEvent::HiddenWhitelistRead(read));
+          }
+        })
+      })
+  }
+
+  fn prepare_fork(
+    &self,
+    io: &Handle,
+    core_url: Url,
+    espace_url: Url,
+    epoch: ForkEpoch,
+    production_defaults: &ProductionDefaults,
+  ) -> Result<PreparedFork, ForkPrepareError> {
+    let client = ConfluxRpcClient::http(core_url, espace_url, &self.http)
+      .map_err(ForkPrepareError::HttpClient)?;
+    let rpc = io
+      .block_on(ForkRpc::connect(client, epoch, self.era_epoch_count))
+      .map_err(ForkPrepareError::ForkLoad)?;
+
+    let source = rpc.base().network.chain_ids;
+    let chain_ids = ChainIds {
+      chain_id: self.chain_id.unwrap_or(source.chain_id),
+      espace_chain_id: self.espace_chain_id.unwrap_or(source.espace_chain_id),
+      network_id: self.network_id.unwrap_or(source.network_id),
+    };
+    let chain_spec = ChainSpec::for_fork(chain_ids, source);
+    validate_fork_execution_config(&chain_spec, production_defaults, rpc.base())?;
+
+    let globals = io
+      .block_on(rpc.global_parameters())
+      .map_err(ForkPrepareError::ForkInitialState)?;
+    let (client, read_task) =
+      ForkReadTask::spawn(rpc, io, self.cache, self.hidden_whitelist_callback());
+
+    Ok(PreparedFork {
+      chain_spec,
+      client,
+      read_task,
+      globals,
+    })
+  }
+}
+
 /// Owns one Runtime and, in fork mode, its remote read service.
 ///
 /// Runtime calls require a thread that allows blocking. The instance's IO driver
@@ -176,6 +308,7 @@ struct Node {
   runtime: NodeRuntime,
   read_task: Option<ForkReadTask>,
   instance_id: H256,
+  fork_reset: ForkResetConfig,
 }
 
 impl Node {
@@ -232,14 +365,29 @@ impl Node {
       finalized_depth: config.finalized_depth,
     };
 
-    let on_hidden_whitelist_read = config.logging.then(|| -> HiddenWhitelistReadCallback {
-      let events = events.downgrade();
-      Box::new(move |read| {
-        if let Some(events) = events.upgrade() {
-          let _ = events.send(NodeEvent::HiddenWhitelistRead(read));
-        }
-      })
-    });
+    let fork_reset = ForkResetConfig {
+      endpoints: config
+        .fork
+        .as_ref()
+        .map(|fork| (fork.core_url.clone(), fork.espace_url.clone())),
+      http: config
+        .fork
+        .as_ref()
+        .map(|fork| fork.http)
+        .unwrap_or_default(),
+      cache: config
+        .fork
+        .as_ref()
+        .map(|fork| fork.cache)
+        .unwrap_or_default(),
+      era_epoch_count: config.fork.as_ref().and_then(|fork| fork.era_epoch_count),
+      chain_id: config.chain_id,
+      espace_chain_id: config.espace_chain_id,
+      network_id: config.network_id,
+      initial_balance: balance,
+      events: config.logging.then(|| events.downgrade()),
+    };
+    let on_hidden_whitelist_read = fork_reset.hidden_whitelist_callback();
     if let Some((file, ids)) = loaded.zip(loaded_ids) {
       return Self::from_state_file(
         io,
@@ -248,6 +396,7 @@ impl Node {
         make_runtime_config,
         config.fork,
         on_hidden_whitelist_read,
+        fork_reset,
       );
     }
 
@@ -265,26 +414,39 @@ impl Node {
           make_runtime_config(ChainSpec::new(chain_ids)),
           allocations,
           GenesisPosDefinition::default(),
+          fork_reset,
         )
       }
       Some(fork) => {
-        let client = ConfluxRpcClient::http(fork.core_url, fork.espace_url, &fork.http)
-          .map_err(NodeStartError::HttpClient)?;
-        let rpc = io.block_on(ForkRpc::connect(client, fork.epoch, fork.era_epoch_count))?;
-        let source = rpc.base().network.chain_ids;
-        let chain_ids = ChainIds {
-          chain_id: config.chain_id.unwrap_or(source.chain_id),
-          espace_chain_id: config.espace_chain_id.unwrap_or(source.espace_chain_id),
-          network_id: config.network_id.unwrap_or(source.network_id),
-        };
-        Self::from_fork(
-          io,
-          rpc,
-          make_runtime_config(ChainSpec::for_fork(chain_ids, source)),
-          fork.cache,
+        let mut prepared = fork_reset.prepare_fork(
+          &io,
+          fork.core_url,
+          fork.espace_url,
+          fork.epoch,
+          &ProductionDefaults::default(),
+        )?;
+        let runtime = match NodeRuntime::from_fork(
+          make_runtime_config(prepared.chain_spec),
+          prepared.client,
+          prepared.globals,
           allocations,
-          on_hidden_whitelist_read,
-        )
+        ) {
+          Ok(runtime) => runtime,
+          Err(source) => {
+            let cleanup_error = io.block_on(prepared.read_task.close()).err();
+            return Err(NodeStartError::ForkFunding {
+              source,
+              cleanup_error,
+            });
+          }
+        };
+        Ok(Self {
+          io,
+          runtime,
+          read_task: Some(prepared.read_task),
+          instance_id: H256::random(),
+          fork_reset,
+        })
       }
     }
   }
@@ -296,6 +458,7 @@ impl Node {
     make_runtime_config: impl FnOnce(ChainSpec) -> RuntimeConfig,
     fork: Option<ForkOptions>,
     on_hidden_whitelist_read: Option<HiddenWhitelistReadCallback>,
+    fork_reset: ForkResetConfig,
   ) -> Result<Self, NodeStartError> {
     let Some((base, seed)) = file.fork_base_and_cache()? else {
       let config = make_runtime_config(ChainSpec::new(ids));
@@ -305,6 +468,7 @@ impl Node {
         runtime,
         read_task: None,
         instance_id: H256::random(),
+        fork_reset,
       });
     };
     let config = make_runtime_config(ChainSpec::for_fork(ids, base.network.chain_ids));
@@ -365,6 +529,7 @@ impl Node {
       runtime,
       read_task: Some(read_task),
       instance_id: H256::random(),
+      fork_reset,
     })
   }
 
@@ -377,6 +542,7 @@ impl Node {
     config: RuntimeConfig,
     allocations: BTreeMap<AddressWithSpace, U256>,
     pos_definition: GenesisPosDefinition,
+    fork_reset: ForkResetConfig,
   ) -> Result<Self, NodeStartError> {
     let instance_id = H256::random();
     let params = config.chain_spec.machine().params();
@@ -396,42 +562,7 @@ impl Node {
       runtime,
       read_task: None,
       instance_id,
-    })
-  }
-
-  /// Extends a loaded base with the supplied local rules and startup balances.
-  ///
-  /// # Errors
-  /// Returns an error if remote data cannot be loaded or the local execution
-  /// settings cannot extend the selected base. No node is returned on failure.
-  fn from_fork(
-    io: Handle,
-    rpc: ForkRpc,
-    runtime_config: RuntimeConfig,
-    cache: ForkCacheConfig,
-    allocations: BTreeMap<AddressWithSpace, U256>,
-    on_hidden_whitelist_read: Option<HiddenWhitelistReadCallback>,
-  ) -> Result<Self, NodeStartError> {
-    validate_execution_config(&runtime_config, rpc.base())?;
-    let instance_id = H256::random();
-    let globals = io.block_on(rpc.global_parameters())?;
-    let (client, mut read_task) = ForkReadTask::spawn(rpc, &io, cache, on_hidden_whitelist_read);
-    let runtime = match NodeRuntime::from_fork(runtime_config, client, globals, allocations) {
-      Ok(runtime) => runtime,
-      Err(source) => {
-        let cleanup_error = io.block_on(read_task.close()).err();
-        return Err(NodeStartError::ForkFunding {
-          source,
-          cleanup_error,
-        });
-      }
-    };
-
-    Ok(Self {
-      io,
-      runtime,
-      read_task: Some(read_task),
-      instance_id,
+      fork_reset,
     })
   }
 
@@ -464,6 +595,47 @@ impl Node {
     let change = self.runtime.reset();
     self.instance_id = instance_id;
     change
+  }
+
+  fn reset_to_fork(&mut self, request: ResetForkRequest) -> Result<ChainChange, ResetError> {
+    let (core_url, espace_url) = match request.endpoints {
+      Some(endpoints) => endpoints,
+      None => self
+        .fork_reset
+        .endpoints
+        .clone()
+        .ok_or(ResetError::MissingForkEndpoints)?,
+    };
+
+    let mut prepared = self.fork_reset.prepare_fork(
+      &self.io,
+      core_url.clone(),
+      espace_url.clone(),
+      request.epoch,
+      self.runtime.production_defaults(),
+    )?;
+
+    let instance_id = H256::random();
+    let change = match self.runtime.reset_to_fork(
+      Arc::new(prepared.chain_spec),
+      prepared.client,
+      prepared.globals,
+      self.fork_reset.initial_balance,
+    ) {
+      Ok(change) => change,
+      Err(source) => {
+        let _ = self.io.block_on(prepared.read_task.close());
+        return Err(ResetError::ForkFunding(source));
+      }
+    };
+
+    self.instance_id = instance_id;
+    self.fork_reset.endpoints = Some((core_url, espace_url));
+    if let Some(mut old_read_task) = self.read_task.replace(prepared.read_task) {
+      let _ = self.io.block_on(old_read_task.close());
+    }
+
+    Ok(change)
   }
 
   fn check_read_service(&self) -> Result<(), NodeError> {
@@ -502,35 +674,44 @@ impl Node {
   }
 }
 
-fn validate_execution_config(
-  config: &RuntimeConfig,
+fn validate_fork_execution_config(
+  chain_spec: &ChainSpec,
+  production_defaults: &ProductionDefaults,
   base: &ForkBase,
-) -> Result<(), NodeStartError> {
-  let params = config.chain_spec.machine().params();
+) -> Result<(), ForkPrepareError> {
+  let params = chain_spec.machine().params();
   let next_height = base.epoch_height + 1;
   // Fork execution only supports post-CIP-1559 baselines, where both spaces carry parent fees.
   if base.base_price.is_none() || base.epoch_height < params.transition_heights.cip1559 {
-    return Err(NodeStartError::UnsupportedConfiguration(
+    return Err(ForkPrepareError::UnsupportedConfiguration(
       "fork execution requires a post-CIP-1559 baseline with parent base prices in both spaces",
     ));
   }
 
   if base.header_gas_limit < params.min_gas_limit {
-    return Err(NodeStartError::UnsupportedConfiguration(
+    return Err(ForkPrepareError::UnsupportedConfiguration(
       "remote parent gas limit is below the local minimum",
     ));
   }
 
   block_gas_limit_bounds(base.header_gas_limit, next_height, params).ok_or(
-    NodeStartError::UnsupportedConfiguration(
+    ForkPrepareError::UnsupportedConfiguration(
       "remote parent gas limit exceeds the local adjustment range",
     ),
   )?;
 
-  config
-    .production_defaults
+  production_defaults
     .build_environment(base.timestamp)
-    .prepare_next_block(base.timestamp, base.header_gas_limit, next_height, params)?;
+    .prepare_next_block(base.timestamp, base.header_gas_limit, next_height, params)
+    .map_err(ForkPrepareError::ForkTimestamp)?;
 
   Ok(())
+}
+
+fn validate_execution_config(
+  config: &RuntimeConfig,
+  base: &ForkBase,
+) -> Result<(), NodeStartError> {
+  validate_fork_execution_config(&config.chain_spec, &config.production_defaults, base)
+    .map_err(Into::into)
 }

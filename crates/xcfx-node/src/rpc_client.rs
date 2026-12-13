@@ -38,7 +38,7 @@ impl PivotSelector {
 }
 
 /// HTTP timeout and retry policy shared by the Core and eSpace endpoints.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct HttpRpcConfig {
   /// Timeout for one HTTP attempt, including its complete response body.
   /// Retry delays and subsequent attempts are outside this timeout.

@@ -1,13 +1,17 @@
 use cfx_rpc_cfx_types::Bytes;
 use cfx_types::{H256, U256};
+use reqwest::Url;
 use serde::{
   Deserialize, Deserializer,
   de::{self, DeserializeOwned},
 };
-use serde_json::{Value, value::RawValue};
+use serde_json::value::RawValue;
 
 use super::super::{core::CoreTransactionRequest, espace::EspaceTransactionRequest};
-use crate::node::TransactionInput;
+use crate::{
+  fork::ForkEpoch,
+  node::{ResetForkRequest, TransactionInput},
+};
 
 /// Decode directly from the retained JSON text so nested wide quantities do not
 /// pass through Serde's untagged intermediate representation.
@@ -69,20 +73,54 @@ pub(in crate::rpc) struct CreateBlockParams<T> {
   pub(super) timestamp: Option<NumericU64>,
 }
 
-/// Reset retains the startup base, so configuration objects must be empty.
 #[derive(Deserialize)]
-#[serde(try_from = "serde_json::Map<String, Value>")]
-pub(in crate::rpc) struct ResetOptions;
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(in crate::rpc) struct ResetOptions {
+  pub(super) forking: Option<ResetForkOptions>,
+}
 
-impl TryFrom<serde_json::Map<String, Value>> for ResetOptions {
+#[derive(Deserialize)]
+#[serde(try_from = "RawResetForkOptions")]
+pub(in crate::rpc) struct ResetForkOptions(pub(super) ResetForkRequest);
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawResetForkOptions {
+  core_url: Option<String>,
+  espace_url: Option<String>,
+  epoch_number: Option<NumericU64>,
+  block_number: Option<NumericU64>,
+}
+
+impl TryFrom<RawResetForkOptions> for ResetForkOptions {
   type Error = &'static str;
 
-  fn try_from(options: serde_json::Map<String, Value>) -> Result<Self, Self::Error> {
-    if options.is_empty() {
-      Ok(Self)
-    } else {
-      Err("reset options are not supported")
-    }
+  fn try_from(raw: RawResetForkOptions) -> Result<Self, Self::Error> {
+    let endpoints = match (raw.core_url, raw.espace_url) {
+      (Some(core_url), Some(espace_url)) => Some((
+        parse_http_url(&core_url).ok_or("coreUrl must be a valid HTTP or HTTPS URL")?,
+        parse_http_url(&espace_url).ok_or("espaceUrl must be a valid HTTP or HTTPS URL")?,
+      )),
+      (None, None) => None,
+      _ => return Err("both coreUrl and espaceUrl must be provided together"),
+    };
+
+    let epoch = match (raw.epoch_number, raw.block_number) {
+      (Some(_), Some(_)) => return Err("epochNumber and blockNumber cannot both be specified"),
+      (Some(epoch), None) | (None, Some(epoch)) => ForkEpoch::Number(epoch.0),
+      (None, None) => ForkEpoch::LatestState,
+    };
+
+    Ok(Self(ResetForkRequest { endpoints, epoch }))
+  }
+}
+
+fn parse_http_url(value: &str) -> Option<Url> {
+  let url = Url::parse(value).ok()?;
+  if matches!(url.scheme(), "http" | "https") && url.host_str().is_some() {
+    Some(url)
+  } else {
+    None
   }
 }
 

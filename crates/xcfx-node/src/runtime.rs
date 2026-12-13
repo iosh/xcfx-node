@@ -41,7 +41,7 @@ use crate::{
   },
 };
 use cfx_statedb::{Result as StateResult, global_params::TOTAL_GLOBAL_PARAMS};
-use cfx_types::{Address, AddressWithSpace, H256, U256};
+use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, H256, Space, U256};
 use epoch_positions::{ConfirmationDepths, derive_epoch_positions};
 pub(crate) use epoch_positions::{EpochPosition, EpochPositionSource, EpochPositions};
 pub(crate) use fees::FeeQueryError;
@@ -543,6 +543,10 @@ impl NodeRuntime {
     Some(change)
   }
 
+  pub(crate) fn production_defaults(&self) -> &ProductionDefaults {
+    &self.production_defaults
+  }
+
   pub(crate) fn reset(&mut self) -> ChainChange {
     let next_runtime_state = self.reset_state.build_runtime_state(
       self.transaction_pool_policy,
@@ -562,6 +566,48 @@ impl NodeRuntime {
 
     // Keep checkpoint IDs monotonic so cleared IDs are never reused.
     change
+  }
+
+  /// Replaces the baseline with a newly loaded fork view. On funding failure,
+  /// the existing Runtime state remains untouched.
+  pub(crate) fn reset_to_fork(
+    &mut self,
+    chain_spec: Arc<ChainSpec>,
+    client: ForkClient,
+    globals: [U256; TOTAL_GLOBAL_PARAMS],
+    initial_balance: U256,
+  ) -> Result<ChainChange, BalanceChangeError> {
+    let allocations = [Space::Native, Space::Ethereum]
+      .into_iter()
+      .flat_map(|space| {
+        self
+          .signing_keys
+          .addresses(space)
+          .map(move |address| (address.with_space(space), initial_balance))
+      })
+      .collect();
+
+    let initial_view = Arc::new(EpochExecutionView::from_fork(client, globals, allocations)?);
+    let next_reset_state = ResetState::Initial(initial_view);
+    let next_runtime_state = next_reset_state.build_runtime_state(
+      self.transaction_pool_policy,
+      &self.production_defaults,
+      self.confirmation_depths,
+    );
+
+    let change = ChainChange::between(
+      ChainChangeReason::Reset,
+      &self.runtime_state,
+      &next_runtime_state,
+    );
+
+    self.chain_spec = chain_spec;
+    self.reset_state = next_reset_state;
+    self.runtime_state = next_runtime_state;
+    self.checkpoints.clear();
+    self.impersonation.clear();
+
+    Ok(change)
   }
 
   /// Applies a validated control batch to the effective state and removes pool
