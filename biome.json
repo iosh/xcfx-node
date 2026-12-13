@@ -10,6 +10,9 @@
       "!**/tsconfig.json",
       "!**/tsconfig.*.json",
       "!**/conflux-rust",
+      "!**/dist",
+      "!**/docs",
+      "!**/.wrangler",
       "!**/target"
     ]
   },

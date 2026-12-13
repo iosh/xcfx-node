@@ -79,6 +79,7 @@ await listener.close();
 - **Dual Space** — Core Space (`cfx_*`) and eSpace (`eth_*`) share one chain and advance together.
 - **In-process & Server** — Embed in tests without opening ports, or serve HTTP/WS via `node.listen()` and the CLI.
 - **Network Forking** — Fork Conflux mainnet or testnet on demand via CLI flags or `NodeConfig`.
+- **State Persistence** — Save and restore local or forked node state (including offline fork restore and `.gz` compression) via `--state` / `--load-state` / `--dump-state` or `node.dumpState()`.
 - **Dev Controls** — Auto/interval/manual mining, time travel, impersonation, snapshots, state overrides, reorgs, and subscriptions.
 - **Native Runtime** — Powered by Conflux Rust via prebuilt N-API binaries, with fast startup and no external daemon or Docker required.
 

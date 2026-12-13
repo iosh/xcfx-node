@@ -40,5 +40,6 @@ Run `npx @xcfx/node` to start the node from the command line. Core Space
 - Pass a JSON file to `--config` when you use the CLI. Put node settings under
   `node` and listener settings under `listen`.
   [CLI reference](https://xcfx-node.zyx.ee/docs/reference/cli)
-- The node stores local chain state in memory. Closing the node clears that
-  state.
+- By default, the node stores local chain state in memory and clears it on
+  close. Use the state file options or `node.dumpState()` to persist and restore
+  state across restarts.
