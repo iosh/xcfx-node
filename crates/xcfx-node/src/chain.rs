@@ -263,6 +263,9 @@ enum EpochSource {
 pub(crate) struct EpochExecutionView {
   record: Arc<EpochRecord>,
   state: CommittedStateVersion,
+  /// Pre-execution state retained only when local state controls modified the parent
+  /// before executing this epoch, allowing exact on-demand transaction replay.
+  pre_execution_state: Option<Arc<StateVersion>>,
   pos_context: PosContext,
 }
 
@@ -295,6 +298,7 @@ impl EpochExecutionView {
     Self {
       record,
       state,
+      pre_execution_state: None,
       pos_context,
     }
   }
@@ -322,6 +326,7 @@ impl EpochExecutionView {
         }),
       }),
       state: committed_state,
+      pre_execution_state: None,
       pos_context: PosContext::Full(Arc::new(committed_pos_state)),
     }
   }
@@ -357,6 +362,7 @@ impl EpochExecutionView {
         source: EpochSource::ForkBase(client),
       }),
       state,
+      pre_execution_state: None,
       pos_context,
     })
   }
@@ -366,6 +372,7 @@ impl EpochExecutionView {
     executed: ExecutedEpoch,
     skipped_blocks: Vec<RuntimeBlock>,
     has_state_controls: bool,
+    pre_execution_state: Option<Arc<StateVersion>>,
   ) -> Self {
     let epoch_height = executed.pivot_block().header().height();
     let ExecutedEpochParts {
@@ -403,6 +410,7 @@ impl EpochExecutionView {
         }),
       }),
       state,
+      pre_execution_state,
       pos_context,
     }
   }
@@ -413,6 +421,10 @@ impl EpochExecutionView {
 
   pub(crate) fn state(&self) -> &CommittedStateVersion {
     &self.state
+  }
+
+  pub(crate) fn pre_execution_state(&self) -> Option<&Arc<StateVersion>> {
+    self.pre_execution_state.as_ref()
   }
 
   pub(crate) fn pos_context(&self) -> &PosContext {

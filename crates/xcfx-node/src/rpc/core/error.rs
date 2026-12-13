@@ -231,3 +231,12 @@ fn virtual_error(error: VirtualExecutionError, network: Network, estimating: boo
     error => processing_error(&error.to_string()),
   }
 }
+
+pub(super) fn trace_error(error: crate::runtime::RuntimeTraceError) -> RpcError {
+  match error {
+    crate::runtime::RuntimeTraceError::State(error) => {
+      crate::rpc::error::state_error(crate::runtime::StateQueryError::State(error))
+    }
+    other => processing_error(&other.to_string()),
+  }
+}

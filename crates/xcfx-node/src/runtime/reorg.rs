@@ -352,11 +352,13 @@ impl PreparedBranch {
         | TransactionExecutionDisposition::Executed => {}
       }
     }
+    let pre_execution_state = applies_controls.then(|| Arc::clone(self.execution_state(runtime)));
     let next = Arc::new(EpochExecutionView::from_executed_epoch(
       runtime.chain_spec.machine(),
       executed,
       skipped,
       applies_controls,
+      pre_execution_state,
     ));
     self.past.extend(
       next

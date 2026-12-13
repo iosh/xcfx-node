@@ -212,6 +212,21 @@ pub(super) enum CoreRequest {
     deserialize_with = "protocol::deserialize_single"
   )]
   UninstallFilter(H128),
+  #[serde(
+    rename = "trace_transaction",
+    deserialize_with = "protocol::deserialize_single"
+  )]
+  TraceTransaction(H256),
+  #[serde(
+    rename = "trace_block",
+    deserialize_with = "protocol::deserialize_single"
+  )]
+  TraceBlock(H256),
+  #[serde(
+    rename = "trace_epoch",
+    deserialize_with = "protocol::deserialize_single"
+  )]
+  TraceEpoch(EpochNumber),
   #[serde(rename = "cfx_subscribe")]
   Subscribe(CoreSubscription),
   #[serde(
@@ -676,6 +691,33 @@ impl CoreRequest {
         move |node| node.uninstall_filter(Space::Native, id),
         |removed| Ok(json!(removed)),
       ),
+      Self::TraceTransaction(hash) => Operation::on_node(
+        move |node| node.core_trace_transaction(hash),
+        |result| {
+          result
+            .map(|traces| json!(traces))
+            .map_err(error::trace_error)
+        },
+      ),
+      Self::TraceBlock(hash) => Operation::on_node(
+        move |node| node.core_trace_block(hash),
+        |result| {
+          result
+            .map(|traces| json!(traces))
+            .map_err(error::trace_error)
+        },
+      ),
+      Self::TraceEpoch(epoch) => {
+        let selector = params::epoch_selector(epoch);
+        Operation::on_node(
+          move |node| node.core_trace_epoch(selector),
+          |result| {
+            result
+              .map(|traces| json!(traces))
+              .map_err(error::trace_error)
+          },
+        )
+      }
       Self::Subscribe(request) => request.into_operation(),
       Self::Unsubscribe(id) => subscription::unsubscribe(id),
 

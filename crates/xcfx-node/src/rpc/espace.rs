@@ -27,7 +27,7 @@ use super::{
 };
 pub(super) use error::transaction_error;
 pub(super) use params::EspaceTransactionRequest;
-use params::{BlockOverrides, StateOverrides};
+use params::{BlockOverrides, DebugTraceCallOptions, DebugTracingOptions, StateOverrides};
 
 #[derive(Deserialize)]
 pub(super) enum EspaceRequest {
@@ -140,6 +140,36 @@ pub(super) enum EspaceRequest {
     EspaceTransactionRequest,
     #[serde(default)] Option<BlockId>,
     #[serde(default)] Option<StateOverrides>,
+  ),
+  #[serde(rename = "debug_traceTransaction")]
+  DebugTraceTransaction(H256, #[serde(default)] Option<DebugTracingOptions>),
+  #[serde(rename = "debug_traceCall")]
+  DebugTraceCall(
+    EspaceTransactionRequest,
+    #[serde(default)] Option<BlockId>,
+    #[serde(default)] Option<DebugTraceCallOptions>,
+  ),
+  #[serde(rename = "debug_traceBlockByNumber")]
+  DebugTraceBlockByNumber(BlockId, #[serde(default)] Option<DebugTracingOptions>),
+  #[serde(rename = "debug_traceBlockByHash")]
+  DebugTraceBlockByHash(H256, #[serde(default)] Option<DebugTracingOptions>),
+  #[serde(
+    rename = "trace_transaction",
+    deserialize_with = "protocol::deserialize_single"
+  )]
+  TraceTransaction(H256),
+  #[serde(
+    rename = "trace_block",
+    deserialize_with = "protocol::deserialize_single"
+  )]
+  TraceBlock(BlockId),
+  #[serde(rename = "trace_call")]
+  TraceCall(
+    EspaceTransactionRequest,
+    Vec<String>,
+    #[serde(default)] Option<BlockId>,
+    #[serde(default)] Option<StateOverrides>,
+    #[serde(default)] Option<BlockOverrides>,
   ),
   #[serde(rename = "eth_getBalance")]
   Balance(Address, #[serde(default)] Option<BlockId>),
@@ -405,6 +435,108 @@ impl EspaceRequest {
         return Operation::on_node(
           move |node| node.espace_create_access_list(request, selector, overrides),
           convert::access_list,
+        );
+      }
+      Self::DebugTraceTransaction(hash, options) => {
+        let Some(options) = options else {
+          return Operation::Immediate(Err(error::invalid_params(params::MISSING_TRACER_ERROR)));
+        };
+        let tracer = options.into_tracer();
+        return Operation::on_node(
+          move |node| node.espace_debug_trace_transaction(hash, tracer),
+          |result| result.map(|trace| json!(trace)).map_err(error::trace_error),
+        );
+      }
+      Self::DebugTraceCall(request, block, options) => {
+        let Some(options) = options else {
+          return Operation::Immediate(Err(error::invalid_params(params::MISSING_TRACER_ERROR)));
+        };
+        let request = request.into();
+        let selector = state_selector(block.unwrap_or_default(), true);
+        let overrides = options.overrides;
+        let tracer = options.tracer;
+        return Operation::on_node(
+          move |node| node.espace_debug_trace_call(request, selector, overrides, tracer),
+          |result| {
+            result
+              .map(|trace| json!(trace))
+              .map_err(error::simulation_error)
+          },
+        );
+      }
+      Self::DebugTraceBlockByNumber(block, options) => {
+        let Some(options) = options else {
+          return Operation::Immediate(Err(error::invalid_params(params::MISSING_TRACER_ERROR)));
+        };
+        let selector = EspaceBlockSelector::Epoch(epoch_selector(block));
+        let tracer = options.into_tracer();
+        return Operation::on_node(
+          move |node| node.espace_debug_trace_block(selector, tracer),
+          |result| {
+            result
+              .map(|traces| json!(traces))
+              .map_err(error::trace_error)
+          },
+        );
+      }
+      Self::DebugTraceBlockByHash(hash, options) => {
+        let Some(options) = options else {
+          return Operation::Immediate(Err(error::invalid_params(params::MISSING_TRACER_ERROR)));
+        };
+        let selector = EspaceBlockSelector::Hash(hash);
+        let tracer = options.into_tracer();
+        return Operation::on_node(
+          move |node| node.espace_debug_trace_block(selector, tracer),
+          |result| {
+            result
+              .map(|traces| json!(traces))
+              .map_err(error::trace_error)
+          },
+        );
+      }
+      Self::TraceTransaction(hash) => {
+        return Operation::on_node(
+          move |node| node.espace_trace_transaction(hash),
+          |result| {
+            result
+              .map(|traces| json!(traces))
+              .map_err(error::trace_error)
+          },
+        );
+      }
+      Self::TraceBlock(block) => {
+        let selector = match block {
+          BlockId::Hash { hash, .. } => EspaceBlockSelector::Hash(hash),
+          other => EspaceBlockSelector::Epoch(epoch_selector(other)),
+        };
+        return Operation::on_node(
+          move |node| node.espace_trace_block(selector),
+          |result| {
+            result
+              .map(|traces| json!(traces))
+              .map_err(error::trace_error)
+          },
+        );
+      }
+      Self::TraceCall(request, trace_types, block, state, block_overrides) => {
+        if trace_types.is_empty() || trace_types.iter().any(|kind| kind != "trace") {
+          return Operation::Immediate(Err(error::invalid_params(
+            "only traceType \"trace\" is supported in trace_call",
+          )));
+        }
+        let request = request.into();
+        let selector = state_selector(block.unwrap_or_default(), true);
+        let overrides = VirtualExecutionOverrides {
+          state: state.unwrap_or_default().into(),
+          environment: block_overrides.map(Into::into).unwrap_or_default(),
+        };
+        return Operation::on_node(
+          move |node| node.espace_trace_call(request, selector, overrides),
+          |result| {
+            result
+              .map(|traces| json!(traces))
+              .map_err(error::simulation_error)
+          },
         );
       }
       Self::Balance(address, block) => {

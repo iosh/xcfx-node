@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::{
   rpc::protocol::RpcError,
-  runtime::{RuntimeSimulationError, RuntimeTransactionError},
+  runtime::{RuntimeSimulationError, RuntimeTraceError, RuntimeTransactionError, StateQueryError},
   state::balance::BalanceChangeError,
   virtual_execution::{SimulationFailure, VirtualExecutionError},
 };
@@ -136,5 +136,21 @@ pub(super) fn execution_error(error: SimulationFailure) -> RpcError {
       message: error.to_string(),
       data: None,
     },
+  }
+}
+
+pub(super) fn trace_error(error: RuntimeTraceError) -> RpcError {
+  match error {
+    RuntimeTraceError::TransactionNotFound
+    | RuntimeTraceError::BlockNotFound
+    | RuntimeTraceError::RemoteForkHistoryUnsupported
+    | RuntimeTraceError::PhantomTransactionUnsupported
+    | RuntimeTraceError::HistoricalStateUnavailable(_)
+    | RuntimeTraceError::GenesisOrUnrepayableEpoch(_) => RpcError {
+      code: -32000,
+      message: error.to_string(),
+      data: None,
+    },
+    RuntimeTraceError::State(error) => state_error(StateQueryError::State(error)),
   }
 }

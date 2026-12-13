@@ -1,6 +1,10 @@
 use thiserror::Error;
 
 use crate::{
+  tracing::{
+    geth::{GethTraceOutput, GethTracer},
+    parity::{EspaceTraceCallResults, espace_trace_call},
+  },
   transaction_request::TransactionRequest,
   virtual_execution::{
     AccessListResult, Simulation, SimulationRequest, TransactionEstimate, VirtualExecutionError,
@@ -88,5 +92,31 @@ impl NodeRuntime {
         .simulation(request, selector, overrides)?
         .create_access_list()?,
     )
+  }
+
+  pub(crate) fn espace_debug_trace_call(
+    &self,
+    request: TransactionRequest,
+    selector: StateSelector,
+    overrides: VirtualExecutionOverrides,
+    tracer: GethTracer,
+  ) -> Result<GethTraceOutput, RuntimeSimulationError> {
+    Ok(
+      self
+        .simulation(request, selector, overrides)?
+        .trace_geth(tracer)?,
+    )
+  }
+
+  pub(crate) fn espace_trace_call(
+    &self,
+    request: TransactionRequest,
+    selector: StateSelector,
+    overrides: VirtualExecutionOverrides,
+  ) -> Result<EspaceTraceCallResults, RuntimeSimulationError> {
+    let (trace, _) = self
+      .simulation(request, selector, overrides)?
+      .trace_execution()?;
+    Ok(espace_trace_call(&trace))
   }
 }

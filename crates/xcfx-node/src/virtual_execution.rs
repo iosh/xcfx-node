@@ -29,7 +29,13 @@ use primitives::{
 };
 use thiserror::Error;
 
-use crate::state::balance::BalanceChangeError;
+use crate::{
+  state::balance::BalanceChangeError,
+  tracing::{
+    ExecutionTrace, TraceCollector,
+    geth::{GethTraceOutput, GethTracer},
+  },
+};
 
 use prepare::SimulationOptions;
 
@@ -157,6 +163,61 @@ impl Simulation<'_> {
         Err(failure.into())
       }
     }
+  }
+
+  pub(crate) fn trace_execution(mut self) -> Result<(ExecutionTrace, U256), VirtualExecutionError> {
+    // Finalize any state overrides and clear warmth before transaction execution.
+    let saved = self.context.state.save();
+    let mut env = self.context.env.clone();
+    env.transaction_hash = self.transaction.hash();
+
+    let outcome = ExecutiveContext::new(
+      &mut self.context.state,
+      &env,
+      self.context.machine,
+      &self.context.spec,
+    )
+    .transact(
+      &self.transaction,
+      TransactOptions {
+        observer: TraceCollector::new(),
+        settings: TransactSettings {
+          charge_collateral: ChargeCollateral::EstimateSender,
+          charge_gas: self.context.options.charge_gas(),
+          check_base_price: self.context.options.has_price(),
+          check_epoch_bound: false,
+          forbid_eoa_with_code: false,
+        },
+      },
+    )?;
+
+    self.context.state.update_state_post_tx_execution(false);
+    self.context.state.restore(saved);
+
+    match outcome {
+      ExecutionOutcome::NotExecutedDrop(error) => Err(SimulationFailure::Drop(error).into()),
+      ExecutionOutcome::NotExecutedToReconsiderPacking(error) => {
+        Err(SimulationFailure::Repack(error).into())
+      }
+      ExecutionOutcome::Finished(mut executed)
+      | ExecutionOutcome::ExecutionErrorBumpNonce(_, mut executed) => {
+        let tx_gas_used = executed.gas_used;
+        let trace = ExecutionTrace::take_from_executed(&mut executed);
+        Ok((trace, tx_gas_used))
+      }
+    }
+  }
+
+  pub(crate) fn trace_geth(
+    self,
+    tracer: GethTracer,
+  ) -> Result<GethTraceOutput, VirtualExecutionError> {
+    if matches!(tracer, GethTracer::Noop) {
+      return Ok(GethTraceOutput::Noop);
+    }
+
+    let (trace, tx_gas_used) = self.trace_execution()?;
+    Ok(GethTraceOutput::from_execution(&trace, tx_gas_used, tracer))
   }
 }
 

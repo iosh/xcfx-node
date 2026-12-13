@@ -22,6 +22,7 @@ mod signing;
 mod state;
 mod state_file;
 mod state_overlay;
+mod tracing;
 mod transaction_ingress;
 mod transaction_pool;
 mod transaction_request;

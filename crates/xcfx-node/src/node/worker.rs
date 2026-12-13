@@ -43,6 +43,7 @@ use crate::{
   logs::{FilterChanges, LogFilterInput, LogQueryError, PendingTransactionFilter, network},
   production_environment::{BlockTimestamp, ProductionTimeError},
   rpc_client::EthereumBlock,
+  runtime::RuntimeTraceError,
   runtime::{
     AccountPoolTransactions, ChainChange, CheckpointId, CoreEpochQueryError, EpochSelector,
     EspaceBlockSelector, EspaceBlockSource, EspaceReceiptSource, EspaceTransactionSource,
@@ -52,6 +53,10 @@ use crate::{
   },
   runtime_transaction::RuntimeTransaction,
   signing::MessageSigningError,
+  tracing::{
+    geth::{BlockTraceResult, GethTraceOutput, GethTracer},
+    parity::{CoreLocalizedTrace, EspaceLocalizedTrace, EspaceTraceCallResults},
+  },
   transaction_request::TransactionRequest,
   virtual_execution::{AccessListResult, TransactionEstimate, VirtualExecutionOverrides},
 };
@@ -1038,6 +1043,92 @@ impl NodeCall<'_, '_> {
       .node
       .runtime()
       .espace_create_access_list(request, selector, overrides)
+  }
+
+  pub(crate) fn espace_debug_trace_call(
+    self,
+    request: TransactionRequest,
+    selector: StateSelector,
+    overrides: VirtualExecutionOverrides,
+    tracer: GethTracer,
+  ) -> Result<GethTraceOutput, RuntimeSimulationError> {
+    self
+      .worker
+      .node
+      .runtime()
+      .espace_debug_trace_call(request, selector, overrides, tracer)
+  }
+
+  pub(crate) fn espace_debug_trace_transaction(
+    self,
+    tx_hash: H256,
+    tracer: GethTracer,
+  ) -> Result<GethTraceOutput, RuntimeTraceError> {
+    self
+      .worker
+      .node
+      .runtime()
+      .espace_debug_trace_transaction(tx_hash, tracer)
+  }
+
+  pub(crate) fn espace_debug_trace_block(
+    self,
+    selector: EspaceBlockSelector,
+    tracer: GethTracer,
+  ) -> Result<Vec<BlockTraceResult>, RuntimeTraceError> {
+    self
+      .worker
+      .node
+      .runtime()
+      .espace_debug_trace_block(selector, tracer)
+  }
+
+  pub(crate) fn espace_trace_transaction(
+    self,
+    tx_hash: H256,
+  ) -> Result<Option<Vec<EspaceLocalizedTrace>>, RuntimeTraceError> {
+    self.worker.node.runtime().espace_trace_transaction(tx_hash)
+  }
+
+  pub(crate) fn espace_trace_block(
+    self,
+    selector: EspaceBlockSelector,
+  ) -> Result<Option<Vec<EspaceLocalizedTrace>>, RuntimeTraceError> {
+    self.worker.node.runtime().espace_trace_block(selector)
+  }
+
+  pub(crate) fn espace_trace_call(
+    self,
+    request: TransactionRequest,
+    selector: StateSelector,
+    overrides: VirtualExecutionOverrides,
+  ) -> Result<EspaceTraceCallResults, RuntimeSimulationError> {
+    self
+      .worker
+      .node
+      .runtime()
+      .espace_trace_call(request, selector, overrides)
+  }
+
+  pub(crate) fn core_trace_transaction(
+    self,
+    tx_hash: H256,
+  ) -> Result<Option<Vec<CoreLocalizedTrace>>, RuntimeTraceError> {
+    self.worker.node.runtime().core_trace_transaction(tx_hash)
+  }
+
+  pub(crate) fn core_trace_block(
+    self,
+    block_hash: H256,
+  ) -> Result<Option<Vec<CoreLocalizedTrace>>, RuntimeTraceError> {
+    self.worker.node.runtime().core_trace_block(block_hash)
+  }
+
+  pub(crate) fn core_trace_epoch(
+    self,
+    selector: EpochSelector,
+  ) -> Result<Option<Vec<CoreLocalizedTrace>>, RuntimeTraceError> {
+    self.worker.node.runtime().core_trace_epoch(selector)
   }
 
   pub(crate) fn mine(self, request: MineRequest) -> MiningOutcome {

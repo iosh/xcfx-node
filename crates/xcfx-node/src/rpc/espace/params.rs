@@ -6,15 +6,16 @@ use cfx_rpc_eth_types::{RpcStateOverride, TransactionRequest as RpcTransactionRe
 use cfx_types::{Address, H256, U64, U256};
 use primitives::Action;
 use serde::{
-  Deserialize,
+  Deserialize, Deserializer,
   de::{Error as _, value::Error},
 };
 
 use crate::{
+  tracing::geth::{CallTracerConfig, GethTracer},
   transaction_request::{RequestSpace, TransactionRequest},
   virtual_execution::{
-    VirtualAccountOverride, VirtualEnvironmentOverrides, VirtualStateOverrides,
-    VirtualStorageOverride,
+    VirtualAccountOverride, VirtualEnvironmentOverrides, VirtualExecutionOverrides,
+    VirtualStateOverrides, VirtualStorageOverride,
   },
 };
 
@@ -174,5 +175,103 @@ impl TryFrom<RpcBlockOverrides> for BlockOverrides {
 impl From<BlockOverrides> for VirtualEnvironmentOverrides {
   fn from(overrides: BlockOverrides) -> Self {
     overrides.0
+  }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawCallTracerConfig {
+  #[serde(default)]
+  only_top_call: bool,
+  #[serde(default)]
+  with_log: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawDebugTracingOptions {
+  #[serde(default)]
+  tracer: Option<String>,
+  #[serde(default)]
+  tracer_config: Option<serde_json::Value>,
+}
+
+/// Validated `GethDebugTracingOptions` for `debug_traceTransaction` and `debug_traceBlock*`.
+pub(in crate::rpc) struct DebugTracingOptions(GethTracer);
+
+impl DebugTracingOptions {
+  pub(super) fn into_tracer(self) -> GethTracer {
+    self.0
+  }
+}
+
+impl<'de> Deserialize<'de> for DebugTracingOptions {
+  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    let raw = RawDebugTracingOptions::deserialize(deserializer)?;
+    parse_geth_tracer(raw.tracer.as_deref(), raw.tracer_config)
+      .map(Self)
+      .map_err(D::Error::custom)
+  }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawDebugTraceCallOptions {
+  #[serde(default)]
+  tracer: Option<String>,
+  #[serde(default)]
+  tracer_config: Option<serde_json::Value>,
+  #[serde(default)]
+  state_overrides: Option<StateOverrides>,
+  #[serde(default)]
+  block_overrides: Option<BlockOverrides>,
+}
+
+/// Validated `GethDebugTracingCallOptions` for `debug_traceCall`.
+pub(in crate::rpc) struct DebugTraceCallOptions {
+  pub(super) tracer: GethTracer,
+  pub(super) overrides: VirtualExecutionOverrides,
+}
+
+impl<'de> Deserialize<'de> for DebugTraceCallOptions {
+  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    let raw = RawDebugTraceCallOptions::deserialize(deserializer)?;
+    let tracer =
+      parse_geth_tracer(raw.tracer.as_deref(), raw.tracer_config).map_err(D::Error::custom)?;
+    let overrides = VirtualExecutionOverrides {
+      state: raw.state_overrides.unwrap_or_default().into(),
+      environment: raw.block_overrides.map(Into::into).unwrap_or_default(),
+    };
+    Ok(Self { tracer, overrides })
+  }
+}
+
+pub(super) const MISSING_TRACER_ERROR: &str = "default structLogs tracer is not supported; specify tracer: \"callTracer\", \"4byteTracer\", or \"noopTracer\"";
+
+fn parse_geth_tracer(
+  tracer: Option<&str>,
+  tracer_config: Option<serde_json::Value>,
+) -> Result<GethTracer, String> {
+  let Some(name) = tracer else {
+    return Err(MISSING_TRACER_ERROR.to_string());
+  };
+
+  match name {
+    "callTracer" => {
+      let config = match tracer_config {
+        Some(value) => serde_json::from_value::<RawCallTracerConfig>(value)
+          .map_err(|error| format!("invalid callTracer config: {error}"))?,
+        None => RawCallTracerConfig::default(),
+      };
+      Ok(GethTracer::Call(CallTracerConfig {
+        only_top_call: config.only_top_call,
+        with_log: config.with_log,
+      }))
+    }
+    "4byteTracer" => Ok(GethTracer::FourByte),
+    "noopTracer" => Ok(GethTracer::Noop),
+    other => Err(format!(
+      "unsupported tracer \"{other}\"; supported tracers: \"callTracer\", \"4byteTracer\", \"noopTracer\""
+    )),
   }
 }

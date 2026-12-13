@@ -7,9 +7,10 @@ use primitives::{Block, BlockHeaderBuilder, BlockNumber, BlockReceipts};
 
 use cfx_executor::{
   epoch_execution::{before_block_execution, before_epoch_execution},
-  executive::{ExecutionOutcome, ExecutiveContext, TransactOptions},
+  executive::{ExecutionOutcome, ExecutiveContext, TransactOptions, TransactSettings},
   internal_contract::{block_hash_slot, epoch_hash_slot},
   machine::Machine,
+  observer::ExecutiveObserver,
 };
 use xcfx_state::State;
 
@@ -22,11 +23,13 @@ use thiserror::Error;
 
 use crate::{
   block_producer::{BlockParent, RuntimeBlock},
+  chain::EpochBlock,
   mpt::indexed_mpt_root,
   pos::PosContext,
   rewards::{PendingRewardSettlement, RewardSettlementError, SettledEpochReward},
   runtime_transaction::RuntimeTransaction,
   state::state_version::{CommittedStateVersion, StateCandidate, StateVersion},
+  tracing::{ExecutionTrace, TraceCollector},
 };
 
 /// Known Header summaries for one execution position.
@@ -210,6 +213,25 @@ pub(crate) fn genesis_hash_storage_entries(
   .flatten()
 }
 
+fn execute_runtime_transaction_with_observer<O: ExecutiveObserver>(
+  state: &mut State<'_>,
+  env: &Env,
+  machine: &Machine,
+  spec: &Spec,
+  transaction: &RuntimeTransaction,
+  observer: O,
+) -> StateResult<ExecutionOutcome> {
+  transaction.with_fork_transaction(|executor_transaction| {
+    ExecutiveContext::new(state, env, machine, spec).transact(
+      executor_transaction,
+      TransactOptions {
+        observer,
+        settings: TransactSettings::all_checks(),
+      },
+    )
+  })
+}
+
 fn execute_runtime_transaction(
   state: &mut State<'_>,
   env: &Env,
@@ -217,10 +239,7 @@ fn execute_runtime_transaction(
   spec: &Spec,
   transaction: &RuntimeTransaction,
 ) -> StateResult<ExecutionOutcome> {
-  transaction.with_fork_transaction(|executor_transaction| {
-    ExecutiveContext::new(state, env, machine, spec)
-      .transact(executor_transaction, TransactOptions::default())
-  })
+  execute_runtime_transaction_with_observer(state, env, machine, spec, transaction, ())
 }
 
 /// Executes the graph's ordered blocks in one private state candidate.
@@ -398,4 +417,205 @@ fn protocol_block(block: &RuntimeBlock) -> Cow<'_, Block> {
     Some(block) => Cow::Borrowed(block),
     None => Cow::Owned(Block::new(block.header().clone(), Vec::new())),
   }
+}
+
+/// Target transaction(s) to observe while replaying an executed epoch.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ReplayTarget {
+  /// Replay up to and including one transaction at `(block_index, transaction_index)`.
+  SingleTransaction {
+    block_index: usize,
+    transaction_index: usize,
+  },
+  /// Replay the full epoch and collect traces for every executed transaction in `space`.
+  AllInSpace(cfx_types::Space),
+  /// Replay up to and including one block and collect traces for every executed Native tx in it.
+  CoreBlock { block_index: usize },
+}
+
+/// Inputs required to replay a committed local epoch without mutating chain state.
+pub(crate) struct EpochReplayContext<'a> {
+  pub(crate) machine: &'a Machine,
+  pub(crate) parent_block: &'a BlockParent,
+  pub(crate) parent_state: &'a CommittedStateVersion,
+  pub(crate) execution_state: &'a Arc<StateVersion>,
+  pub(crate) parent_pos_context: &'a PosContext,
+  pub(crate) start_block_number: BlockNumber,
+  pub(crate) ordered_blocks: &'a [EpochBlock],
+}
+
+/// Neutral trace produced for one replayed transaction.
+pub(crate) struct ReplayedTrace {
+  pub(crate) block_hash: H256,
+  pub(crate) transaction_hash: H256,
+  /// Native-only index inside its Core block (`None` for eSpace transactions).
+  pub(crate) core_transaction_index: Option<usize>,
+  /// Total transaction gas used (including intrinsic gas) for Geth `callTracer`.
+  pub(crate) tx_gas_used: U256,
+  pub(crate) trace: ExecutionTrace,
+}
+
+/// Replays a committed local epoch against an isolated state candidate to collect
+/// neutral `ExecutionTrace`s without mutating chain state or writing MPT commits.
+pub(crate) fn replay_epoch_traces(
+  ctx: EpochReplayContext<'_>,
+  target: ReplayTarget,
+) -> StateResult<Vec<ReplayedTrace>> {
+  let pivot = ctx
+    .ordered_blocks
+    .last()
+    .expect("an executed epoch contains its pivot")
+    .runtime_block();
+
+  let pos_env = ctx
+    .parent_pos_context
+    .env_input(&ctx.parent_block.pos_reference)
+    .expect("the parent PoS context must resolve its reference");
+  let epoch_height = pivot.header().height();
+  let epoch_timestamp = pivot.header().timestamp();
+
+  let mut candidate = StateCandidate::for_next_epoch(
+    Arc::clone(ctx.execution_state),
+    ctx.parent_state.epoch_id,
+    ctx.parent_block.height,
+  );
+  let mut state = candidate.open_state()?;
+
+  for (slot, hash) in
+    genesis_hash_storage_entries(ctx.machine, ctx.parent_block, &ctx.parent_state.version)
+  {
+    state.set_system_storage(slot.into(), hash)?;
+  }
+
+  before_epoch_execution(&mut state, ctx.machine, protocol_block(pivot).as_ref())?;
+
+  let base_gas_price = pivot.header().base_price().unwrap_or_default();
+  let burnt_gas_price = base_gas_price.map_all(|price| state.burnt_gas_price(price));
+  let mut last_hash = ctx.parent_block.hash;
+  let mut results = Vec::new();
+
+  for (block_index, epoch_block) in ctx.ordered_blocks.iter().enumerate() {
+    let runtime_block = epoch_block.runtime_block();
+    let block_number = ctx
+      .start_block_number
+      .checked_add(block_index as u64)
+      .expect("a prepared epoch must fit the Core block number range");
+
+    before_block_execution(
+      &mut state,
+      ctx.machine,
+      block_number,
+      protocol_block(runtime_block).as_ref(),
+    )?;
+
+    let header = runtime_block.header();
+    let mut env = Env {
+      chain_id: ctx.machine.params().chain_id_map(epoch_height),
+      number: block_number,
+      author: *header.author(),
+      timestamp: epoch_timestamp,
+      difficulty: *header.difficulty(),
+      gas_limit: *header.gas_limit(),
+      last_hash,
+      accumulated_gas_used: U256::zero(),
+      epoch_height,
+      pos_view: Some(pos_env.pos_view),
+      finalized_epoch: Some(pos_env.finalized_epoch),
+      transaction_epoch_bound: TRANSACTION_DEFAULT_EPOCH_BOUND,
+      base_gas_price,
+      burnt_gas_price,
+      transaction_hash: H256::zero(),
+    };
+    let spec = ctx.machine.spec(block_number, epoch_height);
+    let mut next_core_tx_index = 0usize;
+
+    for (tx_index, transaction) in runtime_block.transactions().iter().enumerate() {
+      env.transaction_hash = transaction.hash();
+
+      let core_tx_index = (transaction.space() == cfx_types::Space::Native).then(|| {
+        let index = next_core_tx_index;
+        next_core_tx_index += 1;
+        index
+      });
+
+      let should_trace = match target {
+        ReplayTarget::SingleTransaction {
+          block_index: target_block,
+          transaction_index: target_tx,
+        } => block_index == target_block && tx_index == target_tx,
+        ReplayTarget::AllInSpace(space) => transaction.space() == space,
+        ReplayTarget::CoreBlock {
+          block_index: target_block,
+        } => block_index == target_block && transaction.space() == cfx_types::Space::Native,
+      };
+
+      let outcome = if should_trace {
+        execute_runtime_transaction_with_observer(
+          &mut state,
+          &env,
+          ctx.machine,
+          &spec,
+          transaction,
+          TraceCollector::new(),
+        )?
+      } else {
+        execute_runtime_transaction(&mut state, &env, ctx.machine, &spec, transaction)?
+      };
+
+      state.update_state_post_tx_execution(!spec.cip645.fix_eip1153);
+      if let Some(burnt_fee) = outcome
+        .try_as_executed()
+        .and_then(|executed| executed.burnt_fee)
+      {
+        state.burn_by_cip1559(burnt_fee);
+      }
+
+      if should_trace {
+        let maybe_traced = match outcome {
+          ExecutionOutcome::Finished(mut executed)
+          | ExecutionOutcome::ExecutionErrorBumpNonce(_, mut executed) => {
+            let tx_gas_used = executed.gas_used;
+            let trace = ExecutionTrace::take_from_executed(&mut executed);
+            let outcome_for_receipt = ExecutionOutcome::Finished(executed);
+            let _ = outcome_for_receipt.make_receipt(&mut env.accumulated_gas_used, &spec);
+            Some((tx_gas_used, trace))
+          }
+          ExecutionOutcome::NotExecutedDrop(_)
+          | ExecutionOutcome::NotExecutedToReconsiderPacking(_) => {
+            let _ = outcome.make_receipt(&mut env.accumulated_gas_used, &spec);
+            None
+          }
+        };
+
+        if let Some((tx_gas_used, trace)) = maybe_traced {
+          results.push(ReplayedTrace {
+            block_hash: runtime_block.hash(),
+            transaction_hash: transaction.hash(),
+            core_transaction_index: core_tx_index,
+            tx_gas_used,
+            trace,
+          });
+        }
+
+        if matches!(target, ReplayTarget::SingleTransaction { .. }) {
+          return Ok(results);
+        }
+      } else {
+        let _ = outcome.make_receipt(&mut env.accumulated_gas_used, &spec);
+      }
+    }
+
+    if matches!(
+      target,
+      ReplayTarget::CoreBlock {
+        block_index: target_block
+      } if block_index == target_block
+    ) {
+      return Ok(results);
+    }
+
+    last_hash = runtime_block.hash();
+  }
+
+  Ok(results)
 }

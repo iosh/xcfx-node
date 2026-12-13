@@ -9,6 +9,7 @@ mod query;
 mod reorg;
 mod signing;
 mod simulation;
+mod trace;
 mod transactions;
 
 use mining::PreparedBlock;
@@ -76,6 +77,7 @@ use std::{
   },
 };
 use thiserror::Error;
+pub(crate) use trace::RuntimeTraceError;
 pub(crate) use transactions::RuntimeTransactionError;
 use xcfx_state::State;
 
@@ -849,11 +851,14 @@ impl NodeRuntime {
       );
 
     let graph_block = executed.pivot_block().clone();
+    let has_state_controls = !self.runtime_state.state_overlay.is_empty();
+    let pre_execution_state = has_state_controls.then(|| Arc::clone(&execution_state));
     let next_head = Arc::new(EpochExecutionView::from_executed_epoch(
       self.chain_spec.machine(),
       executed,
       Vec::new(),
-      !self.runtime_state.state_overlay.is_empty(),
+      has_state_controls,
+      pre_execution_state,
     ));
     let before_append = ChainChange::before_append(&self.runtime_state);
 
