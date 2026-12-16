@@ -9,12 +9,12 @@ use serde_json::Value;
 use crate::{
   rpc::protocol::RpcError,
   runtime::{RuntimeSimulationError, RuntimeTraceError, RuntimeTransactionError, StateQueryError},
-  state::balance::BalanceChangeError,
+  state::{StateError, balance::BalanceChangeError},
   virtual_execution::{SimulationFailure, VirtualExecutionError},
 };
 
 pub(super) use crate::rpc::error::{fork_error, state_error};
-use crate::rpc::error::{processing_error, state_selection_error};
+use crate::rpc::error::{state_access_error, state_selection_error};
 
 pub(super) fn invalid_params(error: impl std::fmt::Display) -> RpcError {
   RpcError {
@@ -45,7 +45,9 @@ pub(in crate::rpc) fn transaction_error(error: RuntimeTransactionError) -> RpcEr
     RuntimeTransactionError::Fork(error) => fork_error(error),
     RuntimeTransactionError::Simulation(error) => virtual_execution_error(error),
     RuntimeTransactionError::Transaction(error) => invalid_transaction(error),
-    RuntimeTransactionError::State(_) => processing_error("Transaction state access failed"),
+    RuntimeTransactionError::State(error) => {
+      state_access_error(error, "Transaction state access failed")
+    }
     error @ (RuntimeTransactionError::SigningKeyNotFound { .. }
     | RuntimeTransactionError::NoAccounts { .. }
     | RuntimeTransactionError::RawSpaceMismatch { .. }) => RpcError {
@@ -68,9 +70,11 @@ fn virtual_execution_error(error: VirtualExecutionError) -> RpcError {
     error @ (VirtualExecutionError::InvalidNativeOverrideAddress(_)
     | VirtualExecutionError::InvalidFees { .. }) => invalid_params(error),
     VirtualExecutionError::Transaction(error) => invalid_transaction(error),
-    VirtualExecutionError::State(_)
-    | VirtualExecutionError::Balance(BalanceChangeError::State(_)) => {
-      processing_error("Simulation state access failed")
+    VirtualExecutionError::State(error) => {
+      state_access_error(StateError::from(error), "Simulation state access failed")
+    }
+    VirtualExecutionError::Balance(BalanceChangeError::State(error)) => {
+      state_access_error(error, "Simulation state access failed")
     }
     VirtualExecutionError::Execution(error) => execution_error(*error),
     error @ (VirtualExecutionError::Balance(_)

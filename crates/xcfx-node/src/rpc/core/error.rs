@@ -12,7 +12,7 @@ use crate::{
     CoreStateQueryError, NativeNonceError,
   },
   rpc::{
-    error::{fork_error, processing_error, state_error, state_selection_error},
+    error::{fork_error, processing_error, state_access_error, state_error, state_selection_error},
     protocol::RpcError,
   },
   runtime::{
@@ -20,7 +20,7 @@ use crate::{
     RuntimeSimulationError, RuntimeTransactionError, StateQueryError,
   },
   signing::MessageSigningError,
-  state::balance::BalanceChangeError,
+  state::{StateError, balance::BalanceChangeError},
   virtual_execution::{SimulationFailure, VirtualExecutionError},
 };
 
@@ -114,8 +114,10 @@ pub(super) fn transaction(error: CoreOperationError<RuntimeTransactionError>) ->
 
 pub(super) fn raw_transaction(error: RuntimeTransactionError) -> RpcError {
   match error {
-    RuntimeTransactionError::Fork(error) => crate::rpc::error::fork_error(error),
-    RuntimeTransactionError::State(_) => processing_error("Transaction state access failed"),
+    RuntimeTransactionError::Fork(error) => fork_error(error),
+    RuntimeTransactionError::State(error) => {
+      state_access_error(error, "Transaction state access failed")
+    }
     error => invalid(error),
   }
 }
@@ -125,9 +127,11 @@ pub(in crate::rpc) fn transaction_error(
   network: Network,
 ) -> RpcError {
   match error {
-    RuntimeTransactionError::Fork(error) => crate::rpc::error::fork_error(error),
+    RuntimeTransactionError::Fork(error) => fork_error(error),
     RuntimeTransactionError::Simulation(error) => virtual_error(error, network, true),
-    RuntimeTransactionError::State(_) => processing_error("Transaction state access failed"),
+    RuntimeTransactionError::State(error) => {
+      state_access_error(error, "Transaction state access failed")
+    }
     error => invalid(error),
   }
 }
@@ -161,9 +165,11 @@ fn execution_error(message: String, data: String) -> RpcError {
 
 fn virtual_error(error: VirtualExecutionError, network: Network, estimating: bool) -> RpcError {
   match error {
-    VirtualExecutionError::State(_)
-    | VirtualExecutionError::Balance(BalanceChangeError::State(_)) => {
-      processing_error("Simulation state access failed")
+    VirtualExecutionError::State(error) => {
+      state_access_error(StateError::from(error), "Simulation state access failed")
+    }
+    VirtualExecutionError::Balance(BalanceChangeError::State(error)) => {
+      state_access_error(error, "Simulation state access failed")
     }
     VirtualExecutionError::Execution(failure) => match *failure {
       SimulationFailure::Execution {

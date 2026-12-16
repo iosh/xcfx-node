@@ -1,6 +1,5 @@
 use cfx_addr::Network;
 use cfx_rpc_cfx_types::{RpcAddress, address::UnexpectedRpcAddressNetwork};
-use cfx_statedb::Result as StateResult;
 use cfx_types::{AddressSpaceUtil, H256, U256};
 
 use crate::{
@@ -10,6 +9,7 @@ use crate::{
     PoolTransactionInfo,
   },
   runtime_transaction::RuntimeTransaction,
+  state::{StateError, StateResult},
 };
 
 use super::{CoreStateQueryError, NodeCall};
@@ -52,7 +52,7 @@ impl NodeCall<'_, '_> {
   pub(crate) fn core_pool_account_info(
     self,
     address: RpcAddress,
-  ) -> Result<PoolAccountInfo, CoreStateQueryError<cfx_statedb::Error>> {
+  ) -> Result<PoolAccountInfo, CoreStateQueryError<StateError>> {
     let address = self
       .native_address(address)
       .map_err(CoreStateQueryError::Network)?;
@@ -78,7 +78,7 @@ impl NodeCall<'_, '_> {
     address: RpcAddress,
     start_nonce: Option<U256>,
     limit: usize,
-  ) -> Result<(AccountPoolTransactions, Network), CoreStateQueryError<cfx_statedb::Error>> {
+  ) -> Result<(AccountPoolTransactions, Network), CoreStateQueryError<StateError>> {
     let address = self
       .native_address(address)
       .map_err(CoreStateQueryError::Network)?;
@@ -93,7 +93,7 @@ impl NodeCall<'_, '_> {
   pub(crate) fn core_pool_content(
     self,
     address: Option<RpcAddress>,
-  ) -> Result<(PoolContent, Network), CoreStateQueryError<cfx_statedb::Error>> {
+  ) -> Result<(PoolContent, Network), CoreStateQueryError<StateError>> {
     let scope = match address {
       None => PoolQueryScope::All,
       Some(address) => {

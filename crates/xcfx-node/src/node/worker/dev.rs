@@ -6,8 +6,11 @@ use cfx_rpc_cfx_types::{RpcAddress, address::UnexpectedRpcAddressNetwork};
 use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, H256, U256};
 use thiserror::Error;
 
-use crate::state_overlay::{
-  StateControl, StateControlBatch, StateControlPreparationError, StateControlValidationError,
+use crate::{
+  state::StateResult,
+  state_overlay::{
+    StateControl, StateControlBatch, StateControlPreparationError, StateControlValidationError,
+  },
 };
 
 use super::NodeCall;
@@ -57,7 +60,7 @@ impl NodeCall<'_, '_> {
     }
   }
 
-  pub(crate) fn drop_transaction(self, hash: H256) -> cfx_statedb::Result<Option<H256>> {
+  pub(crate) fn drop_transaction(self, hash: H256) -> StateResult<Option<H256>> {
     self.worker.node.runtime_mut().drop_transaction(hash)
   }
 

@@ -15,7 +15,6 @@ use cfx_executor::{
 use xcfx_state::State;
 
 use cfx_parameters::consensus::TRANSACTION_DEFAULT_EPOCH_BOUND;
-use cfx_statedb::Result as StateResult;
 use cfx_types::{H256, U256};
 use cfx_vm_types::{Env, Spec};
 use rlp::Encodable;
@@ -28,7 +27,10 @@ use crate::{
   pos::PosContext,
   rewards::{PendingRewardSettlement, RewardSettlementError, SettledEpochReward},
   runtime_transaction::RuntimeTransaction,
-  state::state_version::{CommittedStateVersion, StateCandidate, StateVersion},
+  state::{
+    StateError, StateResult,
+    state_version::{CommittedStateVersion, StateCandidate, StateVersion},
+  },
   tracing::{ExecutionTrace, TraceCollector},
 };
 
@@ -67,9 +69,15 @@ impl DeferredStateValidity {
 #[derive(Debug, Error)]
 pub(crate) enum EpochExecutionError {
   #[error(transparent)]
-  State(#[from] cfx_statedb::Error),
+  State(#[from] StateError),
   #[error(transparent)]
   Reward(#[from] RewardSettlementError),
+}
+
+impl From<cfx_statedb::Error> for EpochExecutionError {
+  fn from(error: cfx_statedb::Error) -> Self {
+    Self::State(error.into())
+  }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -222,13 +230,15 @@ fn execute_runtime_transaction_with_observer<O: ExecutiveObserver>(
   observer: O,
 ) -> StateResult<ExecutionOutcome> {
   transaction.with_fork_transaction(|executor_transaction| {
-    ExecutiveContext::new(state, env, machine, spec).transact(
-      executor_transaction,
-      TransactOptions {
-        observer,
-        settings: TransactSettings::all_checks(),
-      },
-    )
+    ExecutiveContext::new(state, env, machine, spec)
+      .transact(
+        executor_transaction,
+        TransactOptions {
+          observer,
+          settings: TransactSettings::all_checks(),
+        },
+      )
+      .map_err(Into::into)
   })
 }
 

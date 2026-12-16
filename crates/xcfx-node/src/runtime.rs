@@ -32,6 +32,7 @@ use crate::{
   runtime_transaction::RuntimeTransaction,
   signing::{ImpersonationState, SigningKeys},
   state::{
+    StateError, StateResult,
     balance::BalanceChangeError,
     state_version::{CommittedStateVersion, StateVersion},
   },
@@ -41,7 +42,7 @@ use crate::{
     AccountKey, TransactionPool, TransactionPoolCheckpoint, TransactionPoolPolicy,
   },
 };
-use cfx_statedb::{Result as StateResult, global_params::TOTAL_GLOBAL_PARAMS};
+use cfx_statedb::global_params::TOTAL_GLOBAL_PARAMS;
 use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, H256, Space, U256};
 use epoch_positions::{ConfirmationDepths, derive_epoch_positions};
 pub(crate) use epoch_positions::{EpochPosition, EpochPositionSource, EpochPositions};
@@ -119,7 +120,7 @@ pub(crate) struct RuntimeCommitOutcome {
 }
 
 fn open_state_version(version: &Arc<StateVersion>) -> StateResult<State<'static>> {
-  State::from_database(version.open_database())
+  State::from_database(version.open_database()).map_err(Into::into)
 }
 
 /// The state currently used by Runtime consumers.

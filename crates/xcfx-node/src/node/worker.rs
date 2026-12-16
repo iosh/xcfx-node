@@ -53,6 +53,7 @@ use crate::{
   },
   runtime_transaction::RuntimeTransaction,
   signing::MessageSigningError,
+  state::{StateError, StateResult},
   tracing::{
     geth::{BlockTraceResult, GethTraceOutput, GethTracer},
     parity::{CoreLocalizedTrace, EspaceLocalizedTrace, EspaceTraceCallResults},
@@ -521,7 +522,7 @@ pub(crate) enum NativeNonceError {
   #[error("{0}")]
   Network(UnexpectedRpcAddressNetwork),
   #[error(transparent)]
-  State(#[from] cfx_statedb::Error),
+  State(#[from] StateError),
 }
 
 /// Access to one operation after its cancellation and health checks have passed.
@@ -801,7 +802,7 @@ impl NodeCall<'_, '_> {
       .espace_nonce_at(address, selector)
   }
 
-  pub(crate) fn espace_pending_nonce(self, address: Address) -> cfx_statedb::Result<U256> {
+  pub(crate) fn espace_pending_nonce(self, address: Address) -> StateResult<U256> {
     self.worker.node.runtime().espace_pending_nonce(address)
   }
 
@@ -895,14 +896,11 @@ impl NodeCall<'_, '_> {
     }
   }
 
-  pub(crate) fn pool_transaction_counts(
-    self,
-    space: Space,
-  ) -> cfx_statedb::Result<PoolTransactionCounts> {
+  pub(crate) fn pool_transaction_counts(self, space: Space) -> StateResult<PoolTransactionCounts> {
     self.worker.node.runtime().pool_transaction_counts(space)
   }
 
-  pub(crate) fn pool_content(self, scope: PoolQueryScope) -> cfx_statedb::Result<PoolContent> {
+  pub(crate) fn pool_content(self, scope: PoolQueryScope) -> StateResult<PoolContent> {
     self.worker.node.runtime().pool_content(scope)
   }
 
@@ -912,7 +910,7 @@ impl NodeCall<'_, '_> {
     address: AddressWithSpace,
     start_nonce: Option<U256>,
     limit: usize,
-  ) -> cfx_statedb::Result<AccountPoolTransactions> {
+  ) -> StateResult<AccountPoolTransactions> {
     self
       .worker
       .node

@@ -7,6 +7,7 @@ use thiserror::Error;
 use crate::{
   chain::EspaceTransactionRef,
   execution::{EpochReplayContext, ReplayTarget, ReplayedTrace, replay_epoch_traces},
+  state::StateError,
   tracing::{
     geth::{BlockTraceResult, GethTraceOutput, GethTracer},
     parity::{
@@ -39,7 +40,7 @@ pub(crate) enum RuntimeTraceError {
   GenesisOrUnrepayableEpoch(BlockHeight),
 
   #[error("trace replay state access failed: {0}")]
-  State(#[from] cfx_statedb::Error),
+  State(#[from] StateError),
 }
 
 struct LocatedEspaceTransaction {

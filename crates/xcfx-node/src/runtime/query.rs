@@ -26,7 +26,7 @@ use crate::{
   chain_spec::ChainIds,
   fork::{ForkBase, ForkClient, ForkReadError},
   production_environment::ProductionEnvironment,
-  state::StateReadError,
+  state::StateError,
 };
 
 use super::{CheckpointId, EpochPositions, NodeRuntime};
@@ -177,17 +177,18 @@ pub(crate) enum StateQueryError {
   #[error(transparent)]
   Selection(#[from] StateSelectionError),
   #[error(transparent)]
-  State(#[from] cfx_statedb::Error),
-  #[error(transparent)]
-  Fork(#[from] ForkReadError),
+  State(#[from] StateError),
 }
 
-impl From<StateReadError> for StateQueryError {
-  fn from(error: StateReadError) -> Self {
-    match error {
-      StateReadError::State(error) => Self::State(error),
-      StateReadError::Fork(error) => Self::Fork(error),
-    }
+impl From<ForkReadError> for StateQueryError {
+  fn from(error: ForkReadError) -> Self {
+    Self::State(StateError::Fork(error))
+  }
+}
+
+impl From<cfx_statedb::Error> for StateQueryError {
+  fn from(error: cfx_statedb::Error) -> Self {
+    Self::State(error.into())
   }
 }
 

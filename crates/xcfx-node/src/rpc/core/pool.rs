@@ -7,7 +7,6 @@ use cfx_rpc_cfx_types::{
   AccountPendingInfo, AccountPendingTransactions, PendingReason, TransactionStatus,
   TxPoolPendingNonceRange, TxPoolStatus, TxWithPoolInfo, address::UnexpectedRpcAddressNetwork,
 };
-use cfx_statedb::Result as StateResult;
 use cfx_types::{H256, U64, U256};
 use primitives::Action;
 use serde_json::json;
@@ -20,6 +19,7 @@ use crate::{
     PoolTransactionStatus, QueuedReason,
   },
   runtime_transaction::RuntimeTransaction,
+  state::{StateError, StateResult},
 };
 
 use super::{convert::pending_transaction, error};
@@ -52,7 +52,7 @@ pub(super) fn nonce_range(
 }
 
 pub(super) fn account_info(
-  result: Result<PoolAccountInfo, CoreStateQueryError<cfx_statedb::Error>>,
+  result: Result<PoolAccountInfo, CoreStateQueryError<StateError>>,
 ) -> RpcResult {
   let (local_nonce, pending_count, first) = result.map_err(error::state)?.into_parts();
   let (pending_nonce, next_pending_tx) = first.unwrap_or((U256::zero(), H256::zero()));
@@ -85,7 +85,7 @@ pub(super) fn transaction_info(result: StateResult<Option<PoolTransactionInfo>>)
 }
 
 pub(super) fn account_transactions(
-  result: Result<(AccountPoolTransactions, Network), CoreStateQueryError<cfx_statedb::Error>>,
+  result: Result<(AccountPoolTransactions, Network), CoreStateQueryError<StateError>>,
 ) -> RpcResult {
   let (result, network) = result.map_err(error::state)?;
 
@@ -111,7 +111,7 @@ pub(super) fn account_transactions(
 }
 
 pub(super) fn content(
-  result: Result<(PoolContent, Network), CoreStateQueryError<cfx_statedb::Error>>,
+  result: Result<(PoolContent, Network), CoreStateQueryError<StateError>>,
   inspect: bool,
 ) -> RpcResult {
   let (content, network) = result.map_err(error::state)?;
@@ -131,7 +131,7 @@ pub(super) fn content(
 }
 
 pub(super) fn debug_account_transactions(
-  result: Result<(PoolContent, Network), CoreStateQueryError<cfx_statedb::Error>>,
+  result: Result<(PoolContent, Network), CoreStateQueryError<StateError>>,
 ) -> RpcResult {
   let (content, network) = result.map_err(error::state)?;
   let (ready, queued) = content.into_parts();

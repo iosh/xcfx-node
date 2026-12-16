@@ -7,6 +7,7 @@ use thiserror::Error;
 use xcfx_state::State;
 
 use crate::state::{
+  StateError,
   balance::{BalanceChangeError, burn_balance, display_address, mint_balance},
   state_version::{CommittedStateVersion, StateCandidate, StateVersion},
 };
@@ -142,7 +143,7 @@ pub(crate) enum StateControlValidationError {
 #[derive(Debug, Error)]
 pub(crate) enum StateControlPreparationError {
   #[error(transparent)]
-  StateBackend(#[from] cfx_statedb::Error),
+  State(#[from] StateError),
 
   #[error(transparent)]
   Balance(#[from] BalanceChangeError),
@@ -165,6 +166,12 @@ pub(crate) enum StateControlPreparationError {
     committed: U256,
     requested: U256,
   },
+}
+
+impl From<cfx_statedb::Error> for StateControlPreparationError {
+  fn from(error: cfx_statedb::Error) -> Self {
+    Self::State(error.into())
+  }
 }
 
 /// One atomic set of state controls.

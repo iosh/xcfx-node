@@ -4,6 +4,7 @@ use crate::{
   fork::ForkReadError,
   node::{NodeError, RequestError},
   runtime::{BlockPreparationError, FeeQueryError, StateQueryError, StateSelectionError},
+  state::StateError,
 };
 
 use super::protocol::RpcError;
@@ -26,11 +27,17 @@ impl From<&RequestError> for RpcError {
   }
 }
 
+pub(super) fn state_access_error(error: StateError, fallback: &str) -> RpcError {
+  match error {
+    StateError::Fork(error) => fork_error(error),
+    StateError::Backend(_) => processing_error(fallback),
+  }
+}
+
 pub(super) fn state_error(error: StateQueryError) -> RpcError {
   match error {
     StateQueryError::Selection(error) => state_selection_error(error),
-    StateQueryError::Fork(error) => fork_error(error),
-    StateQueryError::State(_) => processing_error("State query failed"),
+    StateQueryError::State(error) => state_access_error(error, "State query failed"),
   }
 }
 

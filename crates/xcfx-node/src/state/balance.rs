@@ -9,7 +9,10 @@ use cfx_types::{AddressWithSpace, Space, U256};
 use thiserror::Error;
 use xcfx_state::State;
 
-use super::state_version::{StateCandidate, StateVersion};
+use super::{
+  StateError,
+  state_version::{StateCandidate, StateVersion},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SupplyCounter {
@@ -45,7 +48,7 @@ pub(crate) fn display_address(address: AddressWithSpace) -> impl fmt::Display {
 #[derive(Error)]
 pub(crate) enum BalanceChangeError {
   #[error("balance state access failed")]
-  State(#[from] cfx_statedb::Error),
+  State(#[from] StateError),
 
   #[error(
     "insufficient balance for {}: requested={requested}, available={available}",
@@ -73,6 +76,12 @@ pub(crate) enum BalanceChangeError {
     current: U256,
     amount: U256,
   },
+}
+
+impl From<cfx_statedb::Error> for BalanceChangeError {
+  fn from(error: cfx_statedb::Error) -> Self {
+    Self::State(error.into())
+  }
 }
 
 impl fmt::Debug for BalanceChangeError {

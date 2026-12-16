@@ -424,7 +424,7 @@ pub(crate) enum ReorgError {
   #[error(transparent)]
   Graph(#[from] GraphError),
   #[error(transparent)]
-  State(#[from] cfx_statedb::Error),
+  State(#[from] StateError),
   #[error(transparent)]
   Control(#[from] StateControlPreparationError),
   #[error(transparent)]

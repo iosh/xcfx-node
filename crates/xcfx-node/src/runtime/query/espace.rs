@@ -166,7 +166,7 @@ impl NodeRuntime {
     }
   }
 
-  pub(crate) fn espace_pending_nonce(&self, address: Address) -> cfx_statedb::Result<U256> {
+  pub(crate) fn espace_pending_nonce(&self, address: Address) -> crate::state::StateResult<U256> {
     self.pending_nonce(address.with_evm_space())
   }
 

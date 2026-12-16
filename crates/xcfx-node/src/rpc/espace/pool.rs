@@ -6,7 +6,6 @@ use cfx_rpc_cfx_types::{PendingReason, TransactionStatus};
 use cfx_rpc_eth_types::{
   AccountPendingTransactions, TxpoolContent, TxpoolContentFrom, TxpoolStatus,
 };
-use cfx_statedb::Result as StateResult;
 use cfx_types::{Address, U64};
 use primitives::Action;
 use serde_json::json;
@@ -18,6 +17,7 @@ use crate::{
     QueuedReason,
   },
   runtime_transaction::RuntimeTransaction,
+  state::StateResult,
 };
 
 use super::{convert::pending_transaction, error::state_error};

@@ -3,21 +3,9 @@
 use std::sync::Arc;
 
 use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, BigEndianHash, H256, U256};
-use thiserror::Error;
 use xcfx_state::database::Database;
 
-use crate::fork::ForkReadError;
-
-use super::state_version::StateVersion;
-
-/// Field reads preserve remote failures without encoding them as storage IO errors.
-#[derive(Debug, Error)]
-pub(crate) enum StateReadError {
-  #[error(transparent)]
-  State(#[from] cfx_statedb::Error),
-  #[error(transparent)]
-  Fork(#[from] ForkReadError),
-}
+use super::{StateResult, state_version::StateVersion};
 
 impl StateVersion {
   /// Returns all three physical storage roots; an incomplete Fork has no such commitment.
@@ -32,7 +20,7 @@ impl StateVersion {
   ///
   /// # Errors
   /// Propagates state decoding and required fixed-base reads.
-  pub(crate) fn balance(&self, address: &AddressWithSpace) -> Result<U256, StateReadError> {
+  pub(crate) fn balance(&self, address: &AddressWithSpace) -> StateResult<U256> {
     match self {
       Self::Mpt(version) => Ok(version.open_database().get_account_balance(address)?),
       Self::Fork(version) => Ok(version.balance(address)?),
@@ -43,7 +31,7 @@ impl StateVersion {
   ///
   /// # Errors
   /// Propagates state decoding and required fixed-base reads.
-  pub(crate) fn native_nonce(&self, address: Address) -> Result<U256, StateReadError> {
+  pub(crate) fn native_nonce(&self, address: Address) -> StateResult<U256> {
     match self {
       Self::Mpt(version) => Ok(
         version
@@ -51,7 +39,7 @@ impl StateVersion {
           .get_account(&address.with_native_space())?
           .map_or(U256::zero(), |account| account.nonce),
       ),
-      Self::Fork(version) => version.native_nonce(address),
+      Self::Fork(version) => Ok(version.native_nonce(address)?),
     }
   }
 
@@ -59,7 +47,7 @@ impl StateVersion {
   ///
   /// # Errors
   /// Propagates state decoding, remote reads, and a remote code-hash mismatch.
-  pub(crate) fn native_code(&self, address: Address) -> Result<Arc<Vec<u8>>, StateReadError> {
+  pub(crate) fn native_code(&self, address: Address) -> StateResult<Arc<Vec<u8>>> {
     match self {
       Self::Mpt(version) => {
         let database = version.open_database();
@@ -74,7 +62,7 @@ impl StateVersion {
             .unwrap_or_default(),
         )
       }
-      Self::Fork(version) => version.native_code(address),
+      Self::Fork(version) => Ok(version.native_code(address)?),
     }
   }
 
@@ -86,7 +74,7 @@ impl StateVersion {
     &self,
     address: Address,
     position: H256,
-  ) -> Result<Option<H256>, StateReadError> {
+  ) -> StateResult<Option<H256>> {
     match self {
       Self::Mpt(version) => Ok(
         version
@@ -94,7 +82,7 @@ impl StateVersion {
           .get_storage_entry(&address.with_native_space(), position.as_bytes())?
           .map(|entry| H256::from_uint(&entry.value())),
       ),
-      Self::Fork(version) => version.native_storage(address, position),
+      Self::Fork(version) => Ok(version.native_storage(address, position)?),
     }
   }
 }

@@ -8,12 +8,12 @@ use cfx_executor::transaction_validation::PackingCheckResult;
 use xcfx_state::State;
 
 use cfx_parameters::staking::DRIPS_PER_STORAGE_COLLATERAL_UNIT;
-use cfx_statedb::Result as StateResult;
 use cfx_types::{AddressSpaceUtil, AddressWithSpace, H256, Space, U256, U512};
 use primitives::{Action, Transaction};
 
 use crate::{
   runtime_transaction::RuntimeTransaction,
+  state::StateResult,
   transaction_ingress::TransactionValidationContext,
   transaction_pool::{PoolTransaction, TransactionPool},
 };

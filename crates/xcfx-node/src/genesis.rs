@@ -45,6 +45,7 @@ use crate::{
     CommittedPosState, GENESIS_POS_REFERENCE, GenesisPosDefinition, bootstrap_genesis_pos_state,
   },
   state::{
+    StateError,
     balance::{BalanceChangeError, mint_balance},
     state_version::{CommittedStateVersion, StateCandidate, StateVersion},
   },
@@ -102,7 +103,7 @@ pub(crate) struct ExecutedGenesisWithPos {
 #[derive(Debug, Error)]
 pub(crate) enum GenesisError {
   #[error("Genesis state access failed")]
-  State(#[from] cfx_statedb::Error),
+  State(#[from] StateError),
 
   #[error("Genesis allocations: {0}")]
   Allocation(#[from] BalanceChangeError),
@@ -118,6 +119,12 @@ pub(crate) enum GenesisError {
     index: usize,
     outcome: Box<ExecutionOutcome>,
   },
+}
+
+impl From<cfx_statedb::Error> for GenesisError {
+  fn from(error: cfx_statedb::Error) -> Self {
+    Self::State(error.into())
+  }
 }
 
 pub(crate) fn execute_genesis_with_pos(

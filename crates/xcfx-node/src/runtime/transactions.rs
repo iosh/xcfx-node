@@ -10,7 +10,7 @@ use crate::{
   chain::ChainHistory,
   fork::ForkReadError,
   runtime_transaction::RuntimeTransaction,
-  state::state_version::StateVersion,
+  state::{StateError, state_version::StateVersion},
   transaction_ingress::{TransactionValidationContext, decode_and_validate_raw_transaction},
   transaction_request::{
     EthereumTransactionType, RequestSpace, TransactionRequest,
@@ -30,7 +30,7 @@ pub(crate) enum RuntimeTransactionError {
   #[error(transparent)]
   Transaction(#[from] TransactionError),
   #[error(transparent)]
-  State(#[from] cfx_statedb::Error),
+  State(#[from] StateError),
   #[error("no signing key is configured for address {address:?}")]
   SigningKeyNotFound { address: AddressWithSpace },
   #[error("no accounts are available for {space:?}")]
@@ -113,7 +113,9 @@ impl<'a> TransactionPreparation<'a> {
     let nonce = match request.nonce {
       Some(nonce) => nonce,
       None => {
-        let state_nonce = open_state_version(self.state)?.nonce(&sender)?;
+        let state_nonce = open_state_version(self.state)?
+          .nonce(&sender)
+          .map_err(StateError::from)?;
         next_nonce(sender, state_nonce)
       }
     };
@@ -334,7 +336,8 @@ impl NodeRuntime {
     }
     let state_nonce = self
       .open_effective_state_for_reading()?
-      .nonce(&transaction.sender_with_space())?;
+      .nonce(&transaction.sender_with_space())
+      .map_err(StateError::from)?;
     if *transaction.nonce() < state_nonce {
       return Err(TransactionError::Stale.into());
     }

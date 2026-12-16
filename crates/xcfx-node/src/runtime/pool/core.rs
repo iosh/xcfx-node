@@ -1,9 +1,8 @@
 //! Core pool diagnostics use the same effective state as transaction selection.
 
-use cfx_statedb::Result as StateResult;
 use cfx_types::{AddressWithSpace, H256, U256, U512};
 
-use crate::runtime_transaction::RuntimeTransaction;
+use crate::{runtime_transaction::RuntimeTransaction, state::StateResult};
 
 use super::{NodeRuntime, PoolQueryScope, PoolTransactionStatus};
 

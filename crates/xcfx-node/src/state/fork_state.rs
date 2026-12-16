@@ -5,7 +5,7 @@ use xcfx_state::account::Account;
 use std::{io, sync::Arc};
 
 use cfx_internal_common::debug::ComputeEpochDebugRecord;
-use cfx_statedb::Result as StateResult;
+use cfx_statedb::Result as DbResult;
 use cfx_statedb::global_params::*;
 use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, BigEndianHash, H256, Space, U256};
 use imbl::{HashSet, OrdMap};
@@ -15,8 +15,6 @@ use thiserror::Error;
 use xcfx_state::database::{CodeEntry, Database, StorageEntry, StorageVisitor};
 
 use crate::fork::{ForkClient, ForkReadError, StateValue};
-
-use super::StateReadError;
 
 #[cfg(test)]
 mod tests;
@@ -179,19 +177,17 @@ impl ForkStateVersion {
     }
   }
 
-  pub(super) fn native_nonce(&self, address: Address) -> Result<U256, StateReadError> {
+  pub(super) fn native_nonce(&self, address: Address) -> Result<U256, ForkReadError> {
     match self.changes.account(&address.with_native_space()) {
       LocalLookup::Value(account) => Ok(account.nonce),
       LocalLookup::Absent => Ok(U256::zero()),
-      LocalLookup::Inherit => Ok(
-        self
-          .client
-          .core_nonce_at(address, self.client.base().epoch_height)?,
-      ),
+      LocalLookup::Inherit => self
+        .client
+        .core_nonce_at(address, self.client.base().epoch_height),
     }
   }
 
-  pub(super) fn native_code(&self, address: Address) -> Result<Arc<Vec<u8>>, StateReadError> {
+  pub(super) fn native_code(&self, address: Address) -> Result<Arc<Vec<u8>>, ForkReadError> {
     let expected_hash = match self.changes.account(&address.with_native_space()) {
       LocalLookup::Absent => return Ok(Arc::default()),
       LocalLookup::Value(account) => {
@@ -219,9 +215,9 @@ impl ForkStateVersion {
       .client
       .core_code_at(address, self.client.base().epoch_height)?;
     if expected_hash.is_some_and(|expected| keccak(code.as_slice()) != expected) {
-      return Err(
-        ForkReadError::Inconsistent("Core code hash does not match the local account").into(),
-      );
+      return Err(ForkReadError::Inconsistent(
+        "Core code hash does not match the local account",
+      ));
     }
     Ok(code)
   }
@@ -230,16 +226,16 @@ impl ForkStateVersion {
     &self,
     address: Address,
     position: H256,
-  ) -> Result<Option<H256>, StateReadError> {
+  ) -> Result<Option<H256>, ForkReadError> {
     let key = StorageKey::new_storage_key(&address, position.as_bytes()).with_native_space();
     match self.changes.get(key) {
       LocalLookup::Value(value) => Ok(Some(H256::from_uint(&value.storage().value()))),
       LocalLookup::Absent => Ok(None),
-      LocalLookup::Inherit => Ok(self.client.core_storage_at(
-        address,
-        position,
-        self.client.base().epoch_height,
-      )?),
+      LocalLookup::Inherit => {
+        self
+          .client
+          .core_storage_at(address, position, self.client.base().epoch_height)
+      }
     }
   }
 }
@@ -269,7 +265,7 @@ impl ForkStateCandidate {
     self.changes.entries.insert(key.to_key_bytes(), value);
   }
 
-  fn value(&self, key: StorageKeyWithSpace<'_>) -> StateResult<Option<StateValue>> {
+  fn value(&self, key: StorageKeyWithSpace<'_>) -> DbResult<Option<StateValue>> {
     match self.changes.get(key) {
       LocalLookup::Value(value) => Ok(Some(value.clone())),
       LocalLookup::Absent => Ok(None),
@@ -299,17 +295,17 @@ impl ForkStateCandidate {
 }
 
 impl Database for ForkStateCandidate {
-  fn is_initialized(&self) -> StateResult<bool> {
+  fn is_initialized(&self) -> DbResult<bool> {
     // Construction requires all base globals, including any zero values.
     Ok(true)
   }
 
-  fn get_account(&self, address: &AddressWithSpace) -> StateResult<Option<Account>> {
+  fn get_account(&self, address: &AddressWithSpace) -> DbResult<Option<Account>> {
     let key = StorageKey::new_account_key(&address.address).with_space(address.space);
     Ok(self.value(key)?.map(|value| value.account().clone()))
   }
 
-  fn get_account_balance(&self, address: &AddressWithSpace) -> StateResult<U256> {
+  fn get_account_balance(&self, address: &AddressWithSpace) -> DbResult<U256> {
     match self.changes.account(address) {
       LocalLookup::Value(account) => Ok(account.balance),
       LocalLookup::Absent => Ok(U256::zero()),
@@ -317,7 +313,7 @@ impl Database for ForkStateCandidate {
     }
   }
 
-  fn get_code(&self, address: &AddressWithSpace, hash: &H256) -> StateResult<Option<CodeEntry>> {
+  fn get_code(&self, address: &AddressWithSpace, hash: &H256) -> DbResult<Option<CodeEntry>> {
     let key = StorageKey::new_code_key(&address.address, hash).with_space(address.space);
     Ok(self.value(key)?.map(|value| value.code().clone()))
   }
@@ -326,7 +322,7 @@ impl Database for ForkStateCandidate {
     &self,
     address: &AddressWithSpace,
     key: &[u8],
-  ) -> StateResult<Option<StorageEntry>> {
+  ) -> DbResult<Option<StorageEntry>> {
     let key = StorageKey::new_storage_key(&address.address, key).with_space(address.space);
     Ok(match self.value(key)? {
       // The read boundary reports this approximation. Local writes always
@@ -336,7 +332,7 @@ impl Database for ForkStateCandidate {
     })
   }
 
-  fn storage_points_initialized(&self, address: &Address) -> StateResult<bool> {
+  fn storage_points_initialized(&self, address: &Address) -> DbResult<bool> {
     // This resolves a fact of the fixed base. The caller keeps local amounts
     // and stores the resolved flag in its own account/checkpoint/version.
     self
@@ -345,19 +341,19 @@ impl Database for ForkStateCandidate {
       .map_err(state_error)
   }
 
-  fn get_deposit_list(&self, address: &AddressWithSpace) -> StateResult<Option<DepositList>> {
+  fn get_deposit_list(&self, address: &AddressWithSpace) -> DbResult<Option<DepositList>> {
     address.assert_native();
     let key = StorageKey::new_deposit_list_key(&address.address).with_native_space();
     Ok(self.value(key)?.map(|value| value.deposit_list().clone()))
   }
 
-  fn get_vote_list(&self, address: &AddressWithSpace) -> StateResult<Option<VoteStakeList>> {
+  fn get_vote_list(&self, address: &AddressWithSpace) -> DbResult<Option<VoteStakeList>> {
     address.assert_native();
     let key = StorageKey::new_vote_list_key(&address.address).with_native_space();
     Ok(self.value(key)?.map(|value| value.vote_list().clone()))
   }
 
-  fn get_global_param(&self, key: StorageKeyWithSpace<'_>) -> StateResult<Option<U256>> {
+  fn get_global_param(&self, key: StorageKeyWithSpace<'_>) -> DbResult<Option<U256>> {
     Ok(self.value(key)?.map(|value| value.storage().value()))
   }
 
@@ -366,7 +362,7 @@ impl Database for ForkStateCandidate {
     address: &AddressWithSpace,
     prefix: &[u8],
     visitor: &mut StorageVisitor<'_>,
-  ) -> StateResult<()> {
+  ) -> DbResult<()> {
     if !self.changes.cleared_storage.contains(address) {
       return Err(state_error(ForkStateError::IncompleteRange));
     }
@@ -396,7 +392,7 @@ impl Database for ForkStateCandidate {
     &mut self,
     account: &Account,
     _debug_record: Option<&mut ComputeEpochDebugRecord>,
-  ) -> StateResult<()> {
+  ) -> DbResult<()> {
     let address = account.address();
     let key = StorageKey::new_account_key(&address.address).with_space(address.space);
     let value = (!account.is_default()).then(|| StateValue::Account(Arc::new(account.clone())));
@@ -410,7 +406,7 @@ impl Database for ForkStateCandidate {
     hash: &H256,
     code: &CodeEntry,
     _debug_record: Option<&mut ComputeEpochDebugRecord>,
-  ) -> StateResult<()> {
+  ) -> DbResult<()> {
     let key = StorageKey::new_code_key(&address.address, hash).with_space(address.space);
     self.write_entry(
       key,
@@ -425,7 +421,7 @@ impl Database for ForkStateCandidate {
     key: &[u8],
     entry: &StorageEntry,
     _debug_record: Option<&mut ComputeEpochDebugRecord>,
-  ) -> StateResult<()> {
+  ) -> DbResult<()> {
     let key = StorageKey::new_storage_key(&address.address, key).with_space(address.space);
     self.write_entry(
       key,
@@ -439,7 +435,7 @@ impl Database for ForkStateCandidate {
     address: &AddressWithSpace,
     list: &DepositList,
     _debug_record: Option<&mut ComputeEpochDebugRecord>,
-  ) -> StateResult<()> {
+  ) -> DbResult<()> {
     address.assert_native();
     let key = StorageKey::new_deposit_list_key(&address.address).with_native_space();
     self.write_entry(
@@ -454,7 +450,7 @@ impl Database for ForkStateCandidate {
     address: &AddressWithSpace,
     list: &VoteStakeList,
     _debug_record: Option<&mut ComputeEpochDebugRecord>,
-  ) -> StateResult<()> {
+  ) -> DbResult<()> {
     address.assert_native();
     let key = StorageKey::new_vote_list_key(&address.address).with_native_space();
     self.write_entry(
@@ -469,7 +465,7 @@ impl Database for ForkStateCandidate {
     key: StorageKeyWithSpace<'_>,
     value: &U256,
     _debug_record: Option<&mut ComputeEpochDebugRecord>,
-  ) -> StateResult<()> {
+  ) -> DbResult<()> {
     self.write_entry(
       key,
       (!value.is_zero()).then_some(StateValue::Storage(StorageEntry::new(*value, None))),
@@ -482,7 +478,7 @@ impl Database for ForkStateCandidate {
     _address: &AddressWithSpace,
     _layout: StorageLayout,
     _debug_record: Option<&mut ComputeEpochDebugRecord>,
-  ) -> StateResult<()> {
+  ) -> DbResult<()> {
     Ok(())
   }
 
@@ -490,12 +486,12 @@ impl Database for ForkStateCandidate {
     &mut self,
     address: &AddressWithSpace,
     _debug_record: Option<&mut ComputeEpochDebugRecord>,
-  ) -> StateResult<()> {
+  ) -> DbResult<()> {
     self.clear_account(address);
     Ok(())
   }
 
-  fn flush(&mut self, _debug_record: Option<&mut ComputeEpochDebugRecord>) -> StateResult<()> {
+  fn flush(&mut self, _debug_record: Option<&mut ComputeEpochDebugRecord>) -> DbResult<()> {
     Ok(())
   }
 }

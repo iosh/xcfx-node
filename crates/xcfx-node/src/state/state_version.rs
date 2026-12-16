@@ -13,6 +13,7 @@ use xcfx_state::{State, database::Database};
 use crate::fork::ForkClient;
 
 use super::{
+  StateResult,
   fork_state::{ForkStateCandidate, ForkStateVersion},
   mpt_state::{MptStateCandidate, MptStateVersion},
 };
@@ -100,10 +101,11 @@ impl StateCandidate {
   }
 
   /// Borrows this private candidate for execution and subsequent writeback.
-  pub(crate) fn open_state(&mut self) -> cfx_statedb::Result<State<'_>> {
+  pub(crate) fn open_state(&mut self) -> StateResult<State<'_>> {
     match self {
       Self::Mpt(candidate) => State::from_database(Box::new(MptDatabase::new(candidate))),
       Self::Fork(candidate) => State::borrow_database(candidate),
     }
+    .map_err(Into::into)
   }
 }

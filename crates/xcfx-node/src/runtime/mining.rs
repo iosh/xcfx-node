@@ -17,7 +17,7 @@ use crate::{
   },
   rewards::RewardSettlementError,
   runtime_transaction::RuntimeTransaction,
-  state::state_version::StateVersion,
+  state::{StateError, state_version::StateVersion},
   transaction_ingress::TransactionValidationContext,
   transaction_pool::TransactionPool,
   transaction_selector::{
@@ -34,7 +34,7 @@ use super::{
 #[derive(Debug, Error)]
 pub(crate) enum BlockPreparationError {
   #[error(transparent)]
-  State(#[from] cfx_statedb::Error),
+  State(#[from] StateError),
 
   #[error(transparent)]
   Time(#[from] ProductionTimeError),
@@ -49,7 +49,7 @@ pub(crate) enum RuntimeBlockProductionError {
   Preparation(#[from] BlockPreparationError),
 
   #[error(transparent)]
-  State(#[from] cfx_statedb::Error),
+  State(#[from] StateError),
 
   #[error(transparent)]
   Fork(#[from] ForkReadError),

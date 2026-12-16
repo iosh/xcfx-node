@@ -5,7 +5,7 @@ use serde_json::json;
 
 use crate::{
   node::{AccountControlError, ChainControlError, MiningError, MiningOutcome, ResetError},
-  rpc::{error::processing_error, protocol::RpcError},
+  rpc::{error::state_access_error, protocol::RpcError},
   runtime::{
     BlockPreparationError, ReorgError, RuntimeBlockProductionError, RuntimeTransactionError,
   },
@@ -27,11 +27,11 @@ pub(super) fn chain_control(error: ChainControlError, space: Space) -> RpcError 
     ReorgError::Transaction(error) => transaction(RuntimeTransactionError::Transaction(error)),
     ReorgError::Preparation(error) => transaction(error),
     ReorgError::Control(error) => state_control_preparation(error),
-    ReorgError::State(_)
-    | ReorgError::Production(RuntimeBlockProductionError::State(_))
+    ReorgError::State(error)
+    | ReorgError::Production(RuntimeBlockProductionError::State(error))
     | ReorgError::Production(RuntimeBlockProductionError::Preparation(
-      BlockPreparationError::State(_),
-    )) => processing_error("Chain control state access failed"),
+      BlockPreparationError::State(error),
+    )) => state_access_error(error, "Chain control state access failed"),
     ReorgError::Production(RuntimeBlockProductionError::Fork(error)) => {
       crate::rpc::error::fork_error(error)
     }
@@ -96,9 +96,9 @@ pub(super) fn state_control(error: AccountControlError) -> RpcError {
 
 pub(super) fn state_control_preparation(error: StateControlPreparationError) -> RpcError {
   match error {
-    StateControlPreparationError::StateBackend(_)
-    | StateControlPreparationError::Balance(BalanceChangeError::State(_)) => {
-      processing_error("State control preparation failed")
+    StateControlPreparationError::State(error)
+    | StateControlPreparationError::Balance(BalanceChangeError::State(error)) => {
+      state_access_error(error, "State control preparation failed")
     }
     error @ StateControlPreparationError::Capacity { .. } => RpcError {
       code: -32000,

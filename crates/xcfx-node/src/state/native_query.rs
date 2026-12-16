@@ -25,7 +25,7 @@ use crate::{
 };
 
 use super::{
-  StateReadError, fork_state::ForkStateVersion, mpt_state::MptStateCandidate,
+  StateError, fork_state::ForkStateVersion, mpt_state::MptStateCandidate,
   state_version::StateVersion,
 };
 
@@ -60,7 +60,7 @@ impl NativeStateReader<'_> {
     }
   }
 
-  fn account_record(&self, address: Address) -> Result<Option<Account>, StateReadError> {
+  fn account_record(&self, address: Address) -> Result<Option<Account>, StateError> {
     match &self.backend {
       Backend::Mpt(database) => Ok(database.get_account(&address.with_native_space())?),
 
@@ -72,14 +72,14 @@ impl NativeStateReader<'_> {
     }
   }
 
-  fn balance(&self, address: Address) -> Result<U256, StateReadError> {
+  fn balance(&self, address: Address) -> Result<U256, StateError> {
     match &self.backend {
       Backend::Mpt(database) => Ok(database.get_account_balance(&address.with_native_space())?),
       Backend::Fork(version) => Ok(version.balance(&address.with_native_space())?),
     }
   }
 
-  fn global_parameter<K: GlobalParamKey>(&self) -> Result<U256, StateReadError> {
+  fn global_parameter<K: GlobalParamKey>(&self) -> Result<U256, StateError> {
     let value = match &self.backend {
       Backend::Mpt(database) => database.get_global_param(K::STORAGE_KEY)?,
       Backend::Fork(version) => version
@@ -90,7 +90,7 @@ impl NativeStateReader<'_> {
     Ok(value.unwrap_or_default())
   }
 
-  fn storage(&self, address: Address, key: &[u8]) -> Result<U256, StateReadError> {
+  fn storage(&self, address: Address, key: &[u8]) -> Result<U256, StateError> {
     match &self.backend {
       Backend::Mpt(database) => Ok(
         database
@@ -109,7 +109,7 @@ impl NativeStateReader<'_> {
     }
   }
 
-  pub(crate) fn admin(&self, address: Address) -> Result<Option<Address>, StateReadError> {
+  pub(crate) fn admin(&self, address: Address) -> Result<Option<Address>, StateError> {
     if let Some(client) = self.inherited_account_client(address) {
       return Ok(client.core_admin_at(address, client.base().epoch_height)?);
     }
@@ -117,7 +117,7 @@ impl NativeStateReader<'_> {
     Ok(self.account_record(address)?.map(|account| account.admin))
   }
 
-  pub(crate) fn sponsor_info(&self, address: Address) -> Result<SponsorInfo, StateReadError> {
+  pub(crate) fn sponsor_info(&self, address: Address) -> Result<SponsorInfo, StateError> {
     if let Some(client) = self.inherited_account_client(address) {
       return Ok(client.core_sponsor_info_at(address, client.base().epoch_height)?);
     }
@@ -139,7 +139,7 @@ impl NativeStateReader<'_> {
     })
   }
 
-  pub(crate) fn staking_balance(&self, address: Address) -> Result<U256, StateReadError> {
+  pub(crate) fn staking_balance(&self, address: Address) -> Result<U256, StateError> {
     if let Some(client) = self.inherited_account_client(address) {
       return Ok(client.core_staking_balance_at(address, client.base().epoch_height)?);
     }
@@ -151,7 +151,7 @@ impl NativeStateReader<'_> {
     )
   }
 
-  pub(crate) fn collateral_for_storage(&self, address: Address) -> Result<U256, StateReadError> {
+  pub(crate) fn collateral_for_storage(&self, address: Address) -> Result<U256, StateError> {
     if let Some(client) = self.inherited_account_client(address) {
       return Ok(client.core_collateral_for_storage_at(address, client.base().epoch_height)?);
     }
@@ -163,7 +163,7 @@ impl NativeStateReader<'_> {
     )
   }
 
-  pub(crate) fn account(&self, address: Address) -> Result<AccountInfo, StateReadError> {
+  pub(crate) fn account(&self, address: Address) -> Result<AccountInfo, StateError> {
     if let Some(client) = self.inherited_account_client(address) {
       return Ok(client.core_account_at(address, client.base().epoch_height)?);
     }
@@ -191,7 +191,7 @@ impl NativeStateReader<'_> {
     })
   }
 
-  pub(crate) fn deposit_list(&self, address: Address) -> Result<Vec<DepositInfo>, StateReadError> {
+  pub(crate) fn deposit_list(&self, address: Address) -> Result<Vec<DepositInfo>, StateError> {
     let deposits = match &self.backend {
       Backend::Mpt(database) => database.get_deposit_list(&address.with_native_space())?,
       Backend::Fork(version) => version
@@ -202,7 +202,7 @@ impl NativeStateReader<'_> {
     Ok(deposits.unwrap_or_default().0)
   }
 
-  pub(crate) fn vote_list(&self, address: Address) -> Result<Vec<VoteStakeInfo>, StateReadError> {
+  pub(crate) fn vote_list(&self, address: Address) -> Result<Vec<VoteStakeInfo>, StateError> {
     let votes = match &self.backend {
       Backend::Mpt(database) => database.get_vote_list(&address.with_native_space())?,
       Backend::Fork(version) => version
@@ -213,19 +213,19 @@ impl NativeStateReader<'_> {
     Ok(votes.unwrap_or_default().0)
   }
 
-  pub(crate) fn interest_rate(&self) -> Result<U256, StateReadError> {
+  pub(crate) fn interest_rate(&self) -> Result<U256, StateError> {
     self.global_parameter::<InterestRate>()
   }
 
-  pub(crate) fn accumulated_interest_rate(&self) -> Result<U256, StateReadError> {
+  pub(crate) fn accumulated_interest_rate(&self) -> Result<U256, StateError> {
     self.global_parameter::<AccumulateInterestRate>()
   }
 
-  pub(crate) fn fee_burnt(&self) -> Result<U256, StateReadError> {
+  pub(crate) fn fee_burnt(&self) -> Result<U256, StateError> {
     self.global_parameter::<TotalBurnt1559>()
   }
 
-  pub(crate) fn pos_economics(&self) -> Result<PosEconomics, StateReadError> {
+  pub(crate) fn pos_economics(&self) -> Result<PosEconomics, StateError> {
     let last_distribute_block = u64::try_from(self.global_parameter::<LastDistributeBlock>()?)
       .expect("the imported or locally maintained PoS distribution block must fit u64");
 
@@ -236,7 +236,7 @@ impl NativeStateReader<'_> {
     })
   }
 
-  pub(crate) fn supply_info(&self) -> Result<TokenSupplyInfo, StateReadError> {
+  pub(crate) fn supply_info(&self) -> Result<TokenSupplyInfo, StateError> {
     let total_issued = self.global_parameter::<TotalIssued>()?;
     let two_year_locked = self.balance(genesis_contract_address_two_year().address)?;
     let four_year_locked = self.balance(genesis_contract_address_four_year().address)?;
@@ -264,7 +264,7 @@ impl NativeStateReader<'_> {
     })
   }
 
-  pub(crate) fn collateral_info(&self) -> Result<StorageCollateralInfo, StateReadError> {
+  pub(crate) fn collateral_info(&self) -> Result<StorageCollateralInfo, StateError> {
     let drips_per_storage_unit = *DRIPS_PER_STORAGE_COLLATERAL_UNIT;
 
     Ok(StorageCollateralInfo {
@@ -275,7 +275,7 @@ impl NativeStateReader<'_> {
     })
   }
 
-  pub(crate) fn vote_params(&self) -> Result<VoteParams, StateReadError> {
+  pub(crate) fn vote_params(&self) -> Result<VoteParams, StateError> {
     Ok(VoteParams {
       pow_base_reward: self.global_parameter::<PowBaseReward>()?,
       interest_rate: self.global_parameter::<InterestRate>()? / U256::from(BLOCKS_PER_YEAR),
@@ -284,7 +284,7 @@ impl NativeStateReader<'_> {
     })
   }
 
-  fn is_whitelisted(&self, contract: Address, account: Address) -> Result<bool, StateReadError> {
+  fn is_whitelisted(&self, contract: Address, account: Address) -> Result<bool, StateError> {
     // A whitelist key concatenates the contract and user addresses; a zero
     // user grants access to every account.
     let mut key = [0; 40];
@@ -308,7 +308,7 @@ impl NativeStateReader<'_> {
   pub(crate) fn check_balance(
     &self,
     request: BalanceCheckRequest,
-  ) -> Result<BalanceCheckResult, StateReadError> {
+  ) -> Result<BalanceCheckResult, StateError> {
     let balance = self.balance(request.account)?;
     let sponsor = self
       .account_record(request.contract)?
