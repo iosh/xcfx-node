@@ -4,12 +4,43 @@ use cfx_executor::executive::{ChargeCollateral, ExecutionError};
 use cfx_parameters::staking::DRIPS_PER_STORAGE_COLLATERAL_UNIT;
 use cfx_types::{Address, U256, U512, address_util::AddressUtil};
 use cfx_vm_types::Error as VmError;
-use primitives::{Action, SignedTransaction, Transaction};
+use primitives::{AccessList, Action, SignedTransaction, Transaction};
 
 use super::{
-  EstimatedExecution, EstimatedOutcome, ObservedExecution, ObservedOutcome, SimulationContext,
+  AccessListObserver, ObservedExecution, ObservedOutcome, SimulationContext, SimulationFailure,
   TransactionEstimate, VirtualExecutionError,
 };
+
+pub(super) struct EvaluatedExecution {
+  pub(super) estimate: TransactionEstimate,
+  pub(super) output: Vec<u8>,
+  pub(super) protocol_gas_used: U256,
+  pub(super) access_list: Option<AccessList>,
+}
+
+pub(super) enum EvaluationOutcome {
+  NotExecuted(SimulationFailure),
+  Failed {
+    failure: SimulationFailure,
+    gas_used: U256,
+    access_list: Option<AccessList>,
+  },
+  Finished(EvaluatedExecution),
+}
+
+impl ObservedExecution {
+  fn into_failure(self, error: ExecutionError) -> EvaluationOutcome {
+    EvaluationOutcome::Failed {
+      failure: SimulationFailure::Execution {
+        error,
+        output: self.executed.output,
+        errors: self.errors,
+      },
+      gas_used: self.executed.gas_used,
+      access_list: self.access_list,
+    }
+  }
+}
 
 enum SponsorResource {
   Gas,
@@ -71,16 +102,32 @@ impl SimulationContext<'_> {
     Ok((sender_result, Some(required.low_u64())))
   }
 
-  pub(super) fn estimate(
+  pub(super) fn evaluate(
     &mut self,
     transaction: &SignedTransaction,
-    collect_access_list: bool,
-  ) -> Result<EstimatedOutcome, VirtualExecutionError> {
-    let access_list = collect_access_list.then(|| self.access_list_observer(transaction));
+  ) -> Result<EvaluationOutcome, VirtualExecutionError> {
+    self.evaluate_with_observer(transaction, None)
+  }
+
+  pub(super) fn evaluate_with_access_list(
+    &mut self,
+    transaction: &SignedTransaction,
+  ) -> Result<EvaluationOutcome, VirtualExecutionError> {
+    let observer = self.access_list_observer(transaction);
+    self.evaluate_with_observer(transaction, Some(observer))
+  }
+
+  fn evaluate_with_observer(
+    &mut self,
+    transaction: &SignedTransaction,
+    access_list: Option<AccessListObserver>,
+  ) -> Result<EvaluationOutcome, VirtualExecutionError> {
     let sender_result =
       match self.transact(transaction, ChargeCollateral::EstimateSender, access_list)? {
-        ObservedOutcome::NotExecuted(failure) => return Ok(EstimatedOutcome::NotExecuted(failure)),
-        ObservedOutcome::Failed(error, executed) => return Ok(executed.fail(error)),
+        ObservedOutcome::NotExecuted(failure) => {
+          return Ok(EvaluationOutcome::NotExecuted(failure));
+        }
+        ObservedOutcome::Failed(error, executed) => return Ok(executed.into_failure(error)),
         ObservedOutcome::Finished(executed) => executed,
       };
     let (mut selected, storage_override) =
@@ -123,7 +170,7 @@ impl SimulationContext<'_> {
           .min(gas_fee)
           .try_into()
           .expect("actual gas cost is bounded by the sender's U256 balance");
-        return Ok(selected.fail(ExecutionError::NotEnoughCash {
+        return Ok(selected.into_failure(ExecutionError::NotEnoughCash {
           required,
           got: balance.into(),
           actual_gas_cost,
@@ -135,9 +182,9 @@ impl SimulationContext<'_> {
       .storage_limit()
       .is_some_and(|limit| limit < required_storage)
     {
-      return Ok(selected.fail(ExecutionError::VmError(VmError::ExceedStorageLimit)));
+      return Ok(selected.into_failure(ExecutionError::VmError(VmError::ExceedStorageLimit)));
     }
-    Ok(EstimatedOutcome::Finished(EstimatedExecution {
+    Ok(EvaluationOutcome::Finished(EvaluatedExecution {
       estimate: TransactionEstimate {
         gas_limit,
         storage_limit: required_storage,

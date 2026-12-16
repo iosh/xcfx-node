@@ -10,7 +10,7 @@ use primitives::{
 use crate::runtime_transaction::fake_sign_for_execution;
 
 use super::{
-  AccessListObserver, AccessListResult, EstimatedOutcome, Simulation, SimulationContext,
+  AccessListObserver, AccessListResult, EvaluationOutcome, Simulation, SimulationContext,
   SimulationFailure, VirtualExecutionError,
 };
 
@@ -43,9 +43,9 @@ impl SimulationContext<'_> {
 
 impl Simulation<'_> {
   pub(crate) fn create_access_list(mut self) -> Result<AccessListResult, VirtualExecutionError> {
-    let access_list = match self.context.estimate(&self.transaction, true)? {
-      EstimatedOutcome::NotExecuted(failure) => return Err(failure.into()),
-      EstimatedOutcome::Failed {
+    let access_list = match self.context.evaluate_with_access_list(&self.transaction)? {
+      EvaluationOutcome::NotExecuted(failure) => return Err(failure.into()),
+      EvaluationOutcome::Failed {
         failure,
         gas_used,
         access_list,
@@ -57,7 +57,7 @@ impl Simulation<'_> {
           error: Some(failure),
         });
       }
-      EstimatedOutcome::Finished(result) => result
+      EvaluationOutcome::Finished(result) => result
         .access_list
         .expect("access-list collection produces a list on success"),
     };
@@ -76,15 +76,15 @@ impl Simulation<'_> {
       }
       Err(error) => return Err(error.into()),
     }
-    let (gas_used, error) = match self.context.estimate(&transaction, false)? {
-      EstimatedOutcome::Finished(result) => (result.protocol_gas_used, None),
-      EstimatedOutcome::Failed {
+    let (gas_used, error) = match self.context.evaluate(&transaction)? {
+      EvaluationOutcome::Finished(result) => (result.protocol_gas_used, None),
+      EvaluationOutcome::Failed {
         failure, gas_used, ..
       } => (gas_used, Some(failure)),
-      EstimatedOutcome::NotExecuted(SimulationFailure::Drop(
+      EvaluationOutcome::NotExecuted(SimulationFailure::Drop(
         error @ TxDropError::NotEnoughGasLimit { .. },
       )) => (U256::zero(), Some(SimulationFailure::Drop(error))),
-      EstimatedOutcome::NotExecuted(failure) => return Err(failure.into()),
+      EvaluationOutcome::NotExecuted(failure) => return Err(failure.into()),
     };
     Ok(AccessListResult {
       access_list,

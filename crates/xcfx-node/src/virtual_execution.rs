@@ -5,13 +5,15 @@ mod estimation;
 mod observer;
 mod overrides;
 mod prepare;
+#[cfg(test)]
+mod tests;
 mod validation;
 
 pub(crate) use overrides::{
   VirtualAccountOverride, VirtualEnvironmentOverrides, VirtualExecutionOverrides,
   VirtualStateOverrides, VirtualStorageOverride,
 };
-pub(crate) use prepare::SimulationRequest;
+pub(crate) use prepare::{SimulationEnv, SimulationRequest};
 
 use cfx_executor::{
   executive::{
@@ -19,6 +21,7 @@ use cfx_executor::{
     TransactOptions, TransactSettings, TxDropError,
   },
   machine::Machine,
+  observer::ExecutiveObserver,
 };
 use xcfx_state::State;
 
@@ -31,12 +34,10 @@ use thiserror::Error;
 
 use crate::{
   state::balance::BalanceChangeError,
-  tracing::{
-    ExecutionTrace, TraceCollector,
-    geth::{GethTraceOutput, GethTracer},
-  },
+  tracing::{ExecutionTrace, TraceCollector},
 };
 
+use estimation::EvaluationOutcome;
 use prepare::SimulationOptions;
 
 use observer::{AccessListObserver, ExecutionObserver, ObservedExecution};
@@ -93,41 +94,10 @@ pub(crate) struct AccessListResult {
   pub(crate) error: Option<SimulationFailure>,
 }
 
-impl ObservedExecution {
-  fn fail(self, error: ExecutionError) -> EstimatedOutcome {
-    EstimatedOutcome::Failed {
-      failure: SimulationFailure::Execution {
-        error,
-        output: self.executed.output,
-        errors: self.errors,
-      },
-      gas_used: self.executed.gas_used,
-      access_list: self.access_list,
-    }
-  }
-}
-
 enum ObservedOutcome {
   NotExecuted(SimulationFailure),
   Failed(ExecutionError, ObservedExecution),
   Finished(ObservedExecution),
-}
-
-struct EstimatedExecution {
-  estimate: TransactionEstimate,
-  output: Vec<u8>,
-  protocol_gas_used: U256,
-  access_list: Option<AccessList>,
-}
-
-enum EstimatedOutcome {
-  NotExecuted(SimulationFailure),
-  Failed {
-    failure: SimulationFailure,
-    gas_used: U256,
-    access_list: Option<AccessList>,
-  },
-  Finished(EstimatedExecution),
 }
 
 /// Owns one private state for the entire operation; no outcome publishes it.
@@ -148,51 +118,29 @@ struct SimulationContext<'a> {
 
 impl Simulation<'_> {
   pub(crate) fn call(mut self) -> Result<Vec<u8>, VirtualExecutionError> {
-    match self.context.estimate(&self.transaction, false)? {
-      EstimatedOutcome::Finished(result) => Ok(result.output),
-      EstimatedOutcome::NotExecuted(failure) | EstimatedOutcome::Failed { failure, .. } => {
+    match self.context.evaluate(&self.transaction)? {
+      EvaluationOutcome::Finished(result) => Ok(result.output),
+      EvaluationOutcome::NotExecuted(failure) | EvaluationOutcome::Failed { failure, .. } => {
         Err(failure.into())
       }
     }
   }
 
   pub(crate) fn estimate(mut self) -> Result<TransactionEstimate, VirtualExecutionError> {
-    match self.context.estimate(&self.transaction, false)? {
-      EstimatedOutcome::Finished(result) => Ok(result.estimate),
-      EstimatedOutcome::NotExecuted(failure) | EstimatedOutcome::Failed { failure, .. } => {
+    match self.context.evaluate(&self.transaction)? {
+      EvaluationOutcome::Finished(result) => Ok(result.estimate),
+      EvaluationOutcome::NotExecuted(failure) | EvaluationOutcome::Failed { failure, .. } => {
         Err(failure.into())
       }
     }
   }
 
   pub(crate) fn trace_execution(mut self) -> Result<(ExecutionTrace, U256), VirtualExecutionError> {
-    // Finalize any state overrides and clear warmth before transaction execution.
-    let saved = self.context.state.save();
-    let mut env = self.context.env.clone();
-    env.transaction_hash = self.transaction.hash();
-
-    let outcome = ExecutiveContext::new(
-      &mut self.context.state,
-      &env,
-      self.context.machine,
-      &self.context.spec,
-    )
-    .transact(
+    let outcome = self.context.execute_with_observer(
       &self.transaction,
-      TransactOptions {
-        observer: TraceCollector::new(),
-        settings: TransactSettings {
-          charge_collateral: ChargeCollateral::EstimateSender,
-          charge_gas: self.context.options.charge_gas(),
-          check_base_price: self.context.options.has_price(),
-          check_epoch_bound: false,
-          forbid_eoa_with_code: false,
-        },
-      },
+      ChargeCollateral::EstimateSender,
+      TraceCollector::new(),
     )?;
-
-    self.context.state.update_state_post_tx_execution(false);
-    self.context.state.restore(saved);
 
     match outcome {
       ExecutionOutcome::NotExecutedDrop(error) => Err(SimulationFailure::Drop(error).into()),
@@ -207,35 +155,23 @@ impl Simulation<'_> {
       }
     }
   }
-
-  pub(crate) fn trace_geth(
-    self,
-    tracer: GethTracer,
-  ) -> Result<GethTraceOutput, VirtualExecutionError> {
-    if matches!(tracer, GethTracer::Noop) {
-      return Ok(GethTraceOutput::Noop);
-    }
-
-    let (trace, tx_gas_used) = self.trace_execution()?;
-    Ok(GethTraceOutput::from_execution(&trace, tx_gas_used, tracer))
-  }
 }
 
 impl SimulationContext<'_> {
-  fn transact(
+  fn execute_with_observer<O: ExecutiveObserver>(
     &mut self,
     transaction: &SignedTransaction,
     collateral: ChargeCollateral,
-    access_list: Option<AccessListObserver>,
-  ) -> Result<ObservedOutcome, VirtualExecutionError> {
-    // Saving also clears warmth from reads performed after the previous restore.
+    observer: O,
+  ) -> cfx_statedb::Result<ExecutionOutcome> {
+    // Saving finalizes overrides and clears warmth from reads after the previous restore.
     let saved = self.state.save();
     let mut env = self.env.clone();
     env.transaction_hash = transaction.hash();
     let outcome = ExecutiveContext::new(&mut self.state, &env, self.machine, &self.spec).transact(
       transaction,
       TransactOptions {
-        observer: ExecutionObserver::new(transaction.space(), access_list),
+        observer,
         settings: TransactSettings {
           charge_collateral: collateral,
           charge_gas: self.options.charge_gas(),
@@ -249,6 +185,20 @@ impl SimulationContext<'_> {
     // the caller then drops the whole private State, including checkpoints.
     self.state.update_state_post_tx_execution(false);
     self.state.restore(saved);
+    Ok(outcome)
+  }
+
+  fn transact(
+    &mut self,
+    transaction: &SignedTransaction,
+    collateral: ChargeCollateral,
+    access_list: Option<AccessListObserver>,
+  ) -> Result<ObservedOutcome, VirtualExecutionError> {
+    let outcome = self.execute_with_observer(
+      transaction,
+      collateral,
+      ExecutionObserver::new(transaction.space(), access_list),
+    )?;
     Ok(match outcome {
       ExecutionOutcome::NotExecutedDrop(error) => {
         ObservedOutcome::NotExecuted(SimulationFailure::Drop(error))

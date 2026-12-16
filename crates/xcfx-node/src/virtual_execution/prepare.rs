@@ -1,23 +1,20 @@
 //! Operation-specific input preparation over a private, fixed state view.
 
-use std::sync::Arc;
-
 use cfx_executor::machine::Machine;
-use xcfx_state::State;
+use xcfx_state::{State, database::Database};
 
 use cfx_parameters::{
   consensus::{ONE_CFX_IN_DRIP, TRANSACTION_DEFAULT_EPOCH_BOUND},
   internal_contract_addresses::SYSTEM_STORAGE_ADDRESS,
 };
 use cfx_rpc_eth_types::AccountStateOverrideMode;
-use cfx_types::{AddressSpaceUtil, AddressWithSpace, H256, Space, U256};
+use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, H256, Space, SpaceMap, U256};
 use cfx_vm_types::Env;
+use primitives::{BlockNumber, block::BlockHeight};
 
 use crate::{
-  chain::EpochExecutionView,
-  execution::genesis_hash_storage_entries,
   runtime_transaction::fake_sign_for_execution,
-  state::{balance::mint_balance, state_version::StateVersion},
+  state::balance::mint_balance,
   transaction_request::{
     EthereumTransactionType, RequestSpace, TransactionRequest,
     build::{TransactionFees, TransactionFields, TransactionTemplate, TransactionType},
@@ -25,6 +22,22 @@ use crate::{
 };
 
 use super::{Simulation, SimulationContext, VirtualExecutionError, VirtualExecutionOverrides};
+
+/// Block and protocol inputs required to simulate on top of a parent state,
+/// independent of node history or storage representation.
+#[derive(Clone, Debug)]
+pub(crate) struct SimulationEnv {
+  pub(crate) parent_epoch_height: BlockHeight,
+  pub(crate) parent_hash: H256,
+  pub(crate) next_block_number: BlockNumber,
+  pub(crate) author: Address,
+  pub(crate) timestamp: u64,
+  pub(crate) gas_limit: U256,
+  pub(crate) base_price: SpaceMap<U256>,
+  pub(crate) pos_view: u64,
+  pub(crate) finalized_epoch: u64,
+  pub(crate) genesis_hash_entries: Vec<([u8; 32], U256)>,
+}
 
 /// Public simulation policy is resolved before selecting or opening state.
 pub(crate) struct SimulationRequest {
@@ -121,14 +134,15 @@ impl SimulationInput<'_, '_> {
 impl<'a> Simulation<'a> {
   pub(crate) fn new(
     machine: &'a Machine,
-    view: &EpochExecutionView,
+    database: Box<dyn Database + 'static>,
+    env: SimulationEnv,
     request: SimulationRequest,
     overrides: VirtualExecutionOverrides,
   ) -> Result<Self, VirtualExecutionError> {
     Self::prepare(
       machine,
-      view,
-      &view.state().version,
+      database,
+      env,
       SimulationInput::Public(&request),
       overrides,
     )
@@ -137,14 +151,14 @@ impl<'a> Simulation<'a> {
   /// Uses the sender, nonce, type and fees already chosen by node preparation.
   pub(crate) fn for_estimation(
     machine: &'a Machine,
-    view: &EpochExecutionView,
-    version: &Arc<StateVersion>,
+    database: Box<dyn Database + 'static>,
+    env: SimulationEnv,
     template: &TransactionTemplate<'_>,
   ) -> Result<Self, VirtualExecutionError> {
     Self::prepare(
       machine,
-      view,
-      version,
+      database,
+      env,
       SimulationInput::Submission(template),
       VirtualExecutionOverrides::default(),
     )
@@ -152,23 +166,21 @@ impl<'a> Simulation<'a> {
 
   fn prepare(
     machine: &'a Machine,
-    view: &EpochExecutionView,
-    version: &Arc<StateVersion>,
+    database: Box<dyn Database + 'static>,
+    sim_env: SimulationEnv,
     input: SimulationInput<'_, '_>,
     overrides: VirtualExecutionOverrides,
   ) -> Result<Self, VirtualExecutionError> {
     let request = input.request();
     let sender = input.sender();
     let options = input.options();
-    let record = view.record();
-    let parent = record.execution_parent();
-    let epoch_height = parent
-      .height
+    let epoch_height = sim_env
+      .parent_epoch_height
       .checked_add(1)
       .ok_or(VirtualExecutionError::EpochHeightExhausted)?;
     let params = machine.params();
     // Raw pivot gas also covers epochs with no eSpace packing allowance.
-    let default_gas = overrides.environment.gas_limit.unwrap_or(parent.gas_limit);
+    let default_gas = overrides.environment.gas_limit.unwrap_or(sim_env.gas_limit);
     let gas = request.gas.unwrap_or(default_gas);
     let storage_limit = request.storage_limit().unwrap_or(u64::MAX);
     let VirtualExecutionOverrides {
@@ -177,9 +189,9 @@ impl<'a> Simulation<'a> {
     } = overrides;
     let state_overrides = state_overrides.into_state_overrides(sender.space)?;
     let mut state = if state_overrides.is_empty() {
-      State::from_database(version.open_database())?
+      State::from_database(database)?
     } else {
-      State::from_database_with_override(version.open_database(), &state_overrides, sender.space)?
+      State::from_database_with_override(database, &state_overrides, sender.space)?
     };
 
     // An explicit Core override takes precedence over the initial BLOCKHASH slots.
@@ -187,7 +199,7 @@ impl<'a> Simulation<'a> {
       .get(&SYSTEM_STORAGE_ADDRESS)
       .filter(|_| sender.space == Space::Native)
       .map(|account| &account.state);
-    for (slot, hash) in genesis_hash_storage_entries(machine, &parent, version) {
+    for (slot, hash) in sim_env.genesis_hash_entries {
       let overridden = match system_storage_override {
         Some(AccountStateOverrideMode::State(_)) => true,
         Some(AccountStateOverrideMode::Diff(storage)) => storage.contains_key(&H256(slot)),
@@ -239,11 +251,7 @@ impl<'a> Simulation<'a> {
     };
     // Identity is formed only after overrides and nonce resolution are complete.
     let transaction = fake_sign_for_execution(transaction, sender.address);
-    let pos_env = view
-      .pos_context()
-      .env_input(&parent.pos_reference)
-      .expect("a retained epoch's PoS context contains its parent reference");
-    let base_gas_price = parent.base_price.unwrap_or_default();
+    let base_gas_price = sim_env.base_price;
     let mut burnt_gas_price = base_gas_price.map_all(|price| state.burnt_gas_price(price));
     if sender.space == Space::Ethereum {
       // Preserve effective fees and BASEFEE while allowing below-base-fee calls.
@@ -252,16 +260,16 @@ impl<'a> Simulation<'a> {
     }
     let mut env = Env {
       chain_id: params.chain_id_map(epoch_height),
-      number: record.next_epoch_start_block_number(),
-      author: parent.author,
-      timestamp: parent.timestamp,
+      number: sim_env.next_block_number,
+      author: sim_env.author,
+      timestamp: sim_env.timestamp,
       difficulty: U256::zero(),
       gas_limit: *transaction.gas(),
-      last_hash: parent.hash,
+      last_hash: sim_env.parent_hash,
       accumulated_gas_used: U256::zero(),
       epoch_height,
-      pos_view: Some(pos_env.pos_view),
-      finalized_epoch: Some(pos_env.finalized_epoch),
+      pos_view: Some(sim_env.pos_view),
+      finalized_epoch: Some(sim_env.finalized_epoch),
       transaction_epoch_bound: TRANSACTION_DEFAULT_EPOCH_BOUND,
       base_gas_price,
       burnt_gas_price,

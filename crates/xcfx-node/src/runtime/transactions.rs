@@ -152,10 +152,11 @@ impl<'a> TransactionPreparation<'a> {
         Some(gas),
       ) => (gas, *storage_limit),
       _ => {
+        let machine = self.runtime.chain_spec.machine().as_ref();
         let estimate = Simulation::for_estimation(
-          self.runtime.chain_spec.machine().as_ref(),
-          view,
-          self.state,
+          machine,
+          self.state.open_database(),
+          super::simulation::simulation_env(machine, view, self.state),
           &template,
         )?
         .estimate()?;
