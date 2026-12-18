@@ -20,7 +20,7 @@ mod overlay_account;
 /// State Object: Represents the core object of the state module.
 mod state_object;
 
+pub(crate) use state_object::settle_collateral_for_all;
 pub use state_object::{
-  initialize_cip107, initialize_cip137, initialize_or_update_dao_voted_params,
-  settle_collateral_for_all, State,
+  initialize_cip107, initialize_cip137, initialize_or_update_dao_voted_params, State,
 };

@@ -9,14 +9,11 @@ use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, H256, Space, U256};
 use cfx_vm_types::Error as VmError;
 use hex_literal::hex;
 use primitives::{AccessListItem, Action, storage::STORAGE_LAYOUT_REGULAR_V0};
-use xcfx_state::{State, database::MptDatabase};
+use xcfx_state::{State, balance::mint_balance, database::MptDatabase};
 
 use crate::{
   chain_spec::{ChainIds, ChainSpec},
-  state::{
-    balance::mint_balance,
-    mpt_state::{MptStateCandidate, MptStateVersion},
-  },
+  state::mpt_state::{MptStateCandidate, MptStateVersion},
   transaction_request::{NativeTransactionType, RequestSpace, TransactionRequest},
 };
 

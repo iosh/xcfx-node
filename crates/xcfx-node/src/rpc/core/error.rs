@@ -5,6 +5,7 @@ use cfx_executor::executive::ExecutionError;
 use cfx_rpc_cfx_types::Bytes;
 use cfx_vm_types::Error as VmError;
 use serde_json::json;
+use xcfx_state::balance::BalanceChangeError;
 
 use crate::{
   node::{
@@ -20,7 +21,7 @@ use crate::{
     RuntimeSimulationError, RuntimeTransactionError, StateQueryError,
   },
   signing::MessageSigningError,
-  state::{StateError, balance::BalanceChangeError},
+  state::StateError,
   virtual_execution::{SimulationFailure, VirtualExecutionError},
 };
 
@@ -165,11 +166,9 @@ fn execution_error(message: String, data: String) -> RpcError {
 
 fn virtual_error(error: VirtualExecutionError, network: Network, estimating: bool) -> RpcError {
   match error {
-    VirtualExecutionError::State(error) => {
+    VirtualExecutionError::State(error)
+    | VirtualExecutionError::Balance(BalanceChangeError::State(error)) => {
       state_access_error(StateError::from(error), "Simulation state access failed")
-    }
-    VirtualExecutionError::Balance(BalanceChangeError::State(error)) => {
-      state_access_error(error, "Simulation state access failed")
     }
     VirtualExecutionError::Execution(failure) => match *failure {
       SimulationFailure::Execution {

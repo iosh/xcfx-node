@@ -59,10 +59,10 @@ use crate::{
   rpc_client::{ConfluxRpcClient, HttpRpcConfig},
   runtime::{ChainChange, NodeRuntime, RuntimeConfig},
   signing::AccountConfigError,
-  state::balance::BalanceChangeError,
   state_file::{PendingStateFile, StateDumpError, StateLoadError, write_snapshot},
   transaction_pool::TransactionPoolPolicy,
 };
+use xcfx_state::balance::BalanceChangeError;
 
 /// Startup stages with safe public text. Sources retain lower-level diagnostics.
 #[derive(Error)]

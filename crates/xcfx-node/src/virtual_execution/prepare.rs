@@ -1,7 +1,7 @@
 //! Operation-specific input preparation over a private, fixed state view.
 
 use cfx_executor::machine::Machine;
-use xcfx_state::{State, database::Database};
+use xcfx_state::{State, balance::mint_balance, database::Database};
 
 use cfx_parameters::{
   consensus::{ONE_CFX_IN_DRIP, TRANSACTION_DEFAULT_EPOCH_BOUND},
@@ -14,7 +14,6 @@ use primitives::{BlockNumber, block::BlockHeight};
 
 use crate::{
   runtime_transaction::fake_sign_for_execution,
-  state::balance::mint_balance,
   transaction_request::{
     EthereumTransactionType, RequestSpace, TransactionRequest,
     build::{TransactionFees, TransactionFields, TransactionTemplate, TransactionType},

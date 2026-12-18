@@ -7662,6 +7662,7 @@ dependencies = [
  "parking_lot 0.12.5",
  "primitives",
  "rlp 0.6.1",
+ "thiserror 2.0.20",
 ]
 
 [[package]]

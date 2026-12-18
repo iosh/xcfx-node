@@ -33,7 +33,6 @@ use crate::{
   signing::{ImpersonationState, SigningKeys},
   state::{
     StateError, StateResult,
-    balance::BalanceChangeError,
     state_version::{CommittedStateVersion, StateVersion},
   },
   state_overlay::{StateControlBatch, StateControlPreparationError, StateOverlay},
@@ -80,7 +79,7 @@ use std::{
 use thiserror::Error;
 pub(crate) use trace::RuntimeTraceError;
 pub(crate) use transactions::RuntimeTransactionError;
-use xcfx_state::State;
+use xcfx_state::{State, balance::BalanceChangeError};
 
 static NEXT_RUNTIME_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

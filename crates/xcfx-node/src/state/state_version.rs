@@ -101,11 +101,15 @@ impl StateCandidate {
   }
 
   /// Borrows this private candidate for execution and subsequent writeback.
-  pub(crate) fn open_state(&mut self) -> StateResult<State<'_>> {
+  pub(super) fn open_state_db(&mut self) -> cfx_statedb::Result<State<'_>> {
     match self {
       Self::Mpt(candidate) => State::from_database(Box::new(MptDatabase::new(candidate))),
       Self::Fork(candidate) => State::borrow_database(candidate),
     }
-    .map_err(Into::into)
+  }
+
+  /// Borrows this private candidate for execution and subsequent writeback.
+  pub(crate) fn open_state(&mut self) -> StateResult<State<'_>> {
+    self.open_state_db().map_err(Into::into)
   }
 }

@@ -2,6 +2,7 @@ use std::fmt;
 
 use cfx_types::Space;
 use serde_json::json;
+use xcfx_state::balance::BalanceChangeError;
 
 use crate::{
   node::{AccountControlError, ChainControlError, MiningError, MiningOutcome, ResetError},
@@ -9,7 +10,7 @@ use crate::{
   runtime::{
     BlockPreparationError, ReorgError, RuntimeBlockProductionError, RuntimeTransactionError,
   },
-  state::balance::BalanceChangeError,
+  state::StateError,
   state_overlay::StateControlPreparationError,
 };
 
@@ -96,9 +97,11 @@ pub(super) fn state_control(error: AccountControlError) -> RpcError {
 
 pub(super) fn state_control_preparation(error: StateControlPreparationError) -> RpcError {
   match error {
-    StateControlPreparationError::State(error)
-    | StateControlPreparationError::Balance(BalanceChangeError::State(error)) => {
+    StateControlPreparationError::State(error) => {
       state_access_error(error, "State control preparation failed")
+    }
+    StateControlPreparationError::Balance(BalanceChangeError::State(error)) => {
+      state_access_error(StateError::from(error), "State control preparation failed")
     }
     error @ StateControlPreparationError::Capacity { .. } => RpcError {
       code: -32000,

@@ -8,7 +8,9 @@ use cfx_executor::{
   machine::Machine,
 };
 use xcfx_state::{
-  State, initialize_cip107, initialize_cip137, initialize_or_update_dao_voted_params,
+  State,
+  balance::{BalanceChangeError, mint_balance},
+  initialize_cip107, initialize_cip137, initialize_or_update_dao_voted_params,
 };
 
 use cfx_parameters::{
@@ -46,7 +48,6 @@ use crate::{
   },
   state::{
     StateError,
-    balance::{BalanceChangeError, mint_balance},
     state_version::{CommittedStateVersion, StateCandidate, StateVersion},
   },
 };

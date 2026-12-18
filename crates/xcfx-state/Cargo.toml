@@ -27,3 +27,4 @@ log = "0.4"
 parking_lot = "0.12"
 primitives.workspace = true
 rlp.workspace = true
+thiserror.workspace = true

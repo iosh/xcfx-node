@@ -23,7 +23,7 @@ use cfx_executor::{
   machine::Machine,
   observer::ExecutiveObserver,
 };
-use xcfx_state::State;
+use xcfx_state::{State, balance::BalanceChangeError};
 
 use cfx_types::{Address, U256, U512};
 use cfx_vm_types::{Env, Spec};
@@ -32,10 +32,7 @@ use primitives::{
 };
 use thiserror::Error;
 
-use crate::{
-  state::balance::BalanceChangeError,
-  tracing::{ExecutionTrace, TraceCollector},
-};
+use crate::tracing::{ExecutionTrace, TraceCollector};
 
 use estimation::EvaluationOutcome;
 use prepare::SimulationOptions;

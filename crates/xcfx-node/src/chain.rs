@@ -30,10 +30,11 @@ use crate::{
   rewards::SettledEpochReward,
   runtime_transaction::RuntimeTransaction,
   state::{
-    balance::{BalanceChangeError, prepare_initial_balances},
+    balance::prepare_initial_balances,
     state_version::{CommittedStateVersion, StateVersion},
   },
 };
+use xcfx_state::balance::BalanceChangeError;
 
 /// Blocks, receipts, and execution commitments retained for one local epoch.
 pub(crate) struct EpochArtifacts {

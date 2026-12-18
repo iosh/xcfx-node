@@ -4,11 +4,13 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use cfx_types::{Address, AddressWithSpace, H256, Space, U256, address_util::AddressUtil};
 use thiserror::Error;
-use xcfx_state::State;
+use xcfx_state::{
+  State,
+  balance::{BalanceChangeError, burn_balance, display_address, mint_balance},
+};
 
 use crate::state::{
   StateError,
-  balance::{BalanceChangeError, burn_balance, display_address, mint_balance},
   state_version::{CommittedStateVersion, StateCandidate, StateVersion},
 };
 
@@ -146,7 +148,7 @@ pub(crate) enum StateControlPreparationError {
   State(#[from] StateError),
 
   #[error(transparent)]
-  Balance(#[from] BalanceChangeError),
+  Balance(BalanceChangeError),
 
   #[error(
     "state control capacity exceeded: retained={retained}, requested={requested}, limit={limit}"
@@ -171,6 +173,15 @@ pub(crate) enum StateControlPreparationError {
 impl From<cfx_statedb::Error> for StateControlPreparationError {
   fn from(error: cfx_statedb::Error) -> Self {
     Self::State(error.into())
+  }
+}
+
+impl From<BalanceChangeError> for StateControlPreparationError {
+  fn from(error: BalanceChangeError) -> Self {
+    match error {
+      BalanceChangeError::State(error) => Self::State(error.into()),
+      other => Self::Balance(other),
+    }
   }
 }
 

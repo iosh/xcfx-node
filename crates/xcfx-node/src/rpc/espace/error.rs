@@ -5,11 +5,12 @@ use cfx_rpc_eth_types::Bytes;
 use cfx_vm_types::Error as VmError;
 use primitives::transaction::TransactionError;
 use serde_json::Value;
+use xcfx_state::balance::BalanceChangeError;
 
 use crate::{
   rpc::protocol::RpcError,
   runtime::{RuntimeSimulationError, RuntimeTraceError, RuntimeTransactionError, StateQueryError},
-  state::{StateError, balance::BalanceChangeError},
+  state::StateError,
   virtual_execution::{SimulationFailure, VirtualExecutionError},
 };
 
@@ -70,11 +71,9 @@ fn virtual_execution_error(error: VirtualExecutionError) -> RpcError {
     error @ (VirtualExecutionError::InvalidNativeOverrideAddress(_)
     | VirtualExecutionError::InvalidFees { .. }) => invalid_params(error),
     VirtualExecutionError::Transaction(error) => invalid_transaction(error),
-    VirtualExecutionError::State(error) => {
+    VirtualExecutionError::State(error)
+    | VirtualExecutionError::Balance(BalanceChangeError::State(error)) => {
       state_access_error(StateError::from(error), "Simulation state access failed")
-    }
-    VirtualExecutionError::Balance(BalanceChangeError::State(error)) => {
-      state_access_error(error, "Simulation state access failed")
     }
     VirtualExecutionError::Execution(error) => execution_error(*error),
     error @ (VirtualExecutionError::Balance(_)
