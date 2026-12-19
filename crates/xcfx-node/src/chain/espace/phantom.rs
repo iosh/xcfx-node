@@ -147,11 +147,11 @@ pub(super) fn recover_phantom(
           .ok_or("cross-space return has no active call")?;
         transactions.push(call.finish(success));
       }
-    } else if log.space == Space::Ethereum {
-      if let Some(call) = &mut current_call {
-        call.log_bloom.accrue_bloom(&log.bloom());
-        call.logs.push(log.clone());
-      }
+    } else if log.space == Space::Ethereum
+      && let Some(call) = &mut current_call
+    {
+      call.log_bloom.accrue_bloom(&log.bloom());
+      call.logs.push(log.clone());
     }
   }
 

@@ -9,16 +9,12 @@ rust-version = "1.97.1"
 license = "MIT"
 repository = "https://github.com/iosh/xcfx-node"
 
-
-
 [profile.dist]
 inherits = "release"
 opt-level = "s"
 lto = "fat"
 codegen-units = 1
 strip = true
-
-
 
 [workspace.dependencies]
 xcfx-state = { path = "crates/xcfx-state" }
@@ -73,4 +69,5 @@ anstream = "1.0"
 tracing-appender = "0.2.5"
 rlp = "0.6"
 keccak-hash = "0.12"
+hex-literal = "1"
 typemap = { package = "typemap-ors", version = "1.0" }

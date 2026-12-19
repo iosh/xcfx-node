@@ -1,3 +1,5 @@
+//! Local Conflux development node runtime, state persistence, and Core/eSpace RPC servers.
+
 mod block_producer;
 mod chain;
 mod chain_spec;

@@ -51,22 +51,22 @@ pub(super) fn distribute(
     if let RewardEligibility::Eligible {
       anticone_difficulty,
     } = block.eligibility
+      && block.quality >= epoch.difficulty
+      && !base_reward.is_zero()
     {
-      if block.quality >= epoch.difficulty && !base_reward.is_zero() {
-        let amount = U512::from(base_reward);
-        let difficulty = U512::from(epoch.difficulty);
-        // Each difficulty division rounds independently, before the next scaling.
-        let scaled = multiply_and_floor(amount, anticone_difficulty, difficulty)?;
-        let squared = multiply_and_floor(scaled, anticone_difficulty, difficulty)?;
-        let ratio = U512::from(epoch.penalty_ratio);
-        let penalty = squared / (ratio * ratio);
-        assert!(
-          penalty < amount,
-          "eligible blocks remain below the penalty threshold"
-        );
-        primary = U256::try_from(amount - penalty)
-          .expect("a primary reward cannot exceed the supplied base reward");
-      }
+      let amount = U512::from(base_reward);
+      let difficulty = U512::from(epoch.difficulty);
+      // Each difficulty division rounds independently, before the next scaling.
+      let scaled = multiply_and_floor(amount, anticone_difficulty, difficulty)?;
+      let squared = multiply_and_floor(scaled, anticone_difficulty, difficulty)?;
+      let ratio = U512::from(epoch.penalty_ratio);
+      let penalty = squared / (ratio * ratio);
+      assert!(
+        penalty < amount,
+        "eligible blocks remain below the penalty threshold"
+      );
+      primary = U256::try_from(amount - penalty)
+        .expect("a primary reward cannot exceed the supplied base reward");
     }
     add(&mut primary_total, primary)?;
     let result = BlockReward {

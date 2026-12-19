@@ -410,13 +410,13 @@ impl ChainHistory {
     &self,
     epoch_height: BlockHeight,
   ) -> Option<EpochHistoryView> {
-    if let EpochSource::ForkBase(client) = &self.initial_epoch().source {
-      if epoch_height <= client.base().epoch_height {
-        return Some(EpochHistoryView::Fork {
-          client: client.clone(),
-          epoch_height,
-        });
-      }
+    if let EpochSource::ForkBase(client) = &self.initial_epoch().source
+      && epoch_height <= client.base().epoch_height
+    {
+      return Some(EpochHistoryView::Fork {
+        client: client.clone(),
+        epoch_height,
+      });
     }
 
     // Missing local heights after the base never fall back to the remote chain.

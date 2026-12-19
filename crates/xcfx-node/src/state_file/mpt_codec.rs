@@ -67,7 +67,7 @@ impl Change {
     }
   }
 
-  fn into_change(self) -> Result<(Vec<u8>, Option<Box<[u8]>>), StateLoadError> {
+  fn into_change(self) -> Result<PhysicalChange, StateLoadError> {
     match self {
       Self::Set { key, value } if !value.0.is_empty() => {
         Ok((key.0, Some(value.0.into_boxed_slice())))

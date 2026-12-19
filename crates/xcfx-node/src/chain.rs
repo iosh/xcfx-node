@@ -255,7 +255,7 @@ impl EpochArtifacts {
 }
 enum EpochSource {
   ForkBase(ForkClient),
-  Executed(EpochArtifacts),
+  Executed(Box<EpochArtifacts>),
 }
 
 /// Immutable state and execution context for one retained epoch.
@@ -315,7 +315,7 @@ impl EpochExecutionView {
 
     Self {
       record: Arc::new(EpochRecord {
-        source: EpochSource::Executed(EpochArtifacts {
+        source: EpochSource::Executed(Box::new(EpochArtifacts {
           start_block_number: 0,
           ordered_blocks: vec![block],
           skipped_blocks: Vec::new(),
@@ -399,7 +399,7 @@ impl EpochExecutionView {
 
     Self {
       record: Arc::new(EpochRecord {
-        source: EpochSource::Executed(EpochArtifacts {
+        source: EpochSource::Executed(Box::new(EpochArtifacts {
           start_block_number,
           ordered_blocks,
           skipped_blocks,
@@ -474,7 +474,7 @@ impl EpochRecord {
       )?
     };
     Ok(Self {
-      source: EpochSource::Executed(EpochArtifacts {
+      source: EpochSource::Executed(Box::new(EpochArtifacts {
         start_block_number,
         ordered_blocks,
         skipped_blocks: skipped_blocks

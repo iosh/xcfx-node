@@ -18,7 +18,7 @@ use crate::error::{NativeResult, invalid_config};
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 pub(crate) fn non_negative_u64(value: f64, field: &str) -> NativeResult<u64> {
-  if !value.is_finite() || value.fract() != 0.0 || value < 0.0 || value > MAX_SAFE_INTEGER {
+  if !value.is_finite() || value.fract() != 0.0 || !(0.0..=MAX_SAFE_INTEGER).contains(&value) {
     return Err(invalid_config(field, "expected a nonnegative safe integer"));
   }
   Ok(value as u64)

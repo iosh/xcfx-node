@@ -61,6 +61,6 @@ typemap.workspace = true
 
 [dev-dependencies]
 alloy-json-rpc = { version = "2.4.1", default-features = false }
-hex-literal = "1"
+hex-literal.workspace = true
 rand = "0.8"
 tower-service = "0.3"

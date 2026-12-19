@@ -17,6 +17,7 @@ pub(crate) const REWARD_EPOCH_DELAY: u64 = 12;
 const ANTICONE_PENALTY_WINDOW: u64 = 10;
 
 #[derive(Debug, Error)]
+#[allow(clippy::enum_variant_names)]
 pub(crate) enum RewardSettlementError {
   #[error("reward calculation exceeds the supported integer range")]
   AmountOverflow,

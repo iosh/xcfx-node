@@ -551,11 +551,10 @@ pub(super) fn capture<'a>(
     let mut updates = next
       .entries
       .iter()
-      .filter_map(|(key, value)| {
-        (previous.entries.get(key) != Some(value)).then(|| LocalChange::Write {
-          key: HexBytes(key.clone()),
-          value: value.as_ref().map(Into::into),
-        })
+      .filter(|&(key, value)| previous.entries.get(key) != Some(value))
+      .map(|(key, value)| LocalChange::Write {
+        key: HexBytes(key.clone()),
+        value: value.as_ref().map(Into::into),
       })
       .collect::<Vec<_>>();
     updates.extend(

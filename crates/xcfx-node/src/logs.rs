@@ -30,13 +30,13 @@ impl LogFilterInput {
   }
 
   pub(crate) fn into_filter(self, network: Network) -> Result<LogFilter, LogQueryError> {
-    if let Some(actual) = self.address_network {
-      if actual != network {
-        return Err(LogQueryError::Network {
-          expected: network,
-          actual,
-        });
-      }
+    if let Some(actual) = self.address_network
+      && actual != network
+    {
+      return Err(LogQueryError::Network {
+        expected: network,
+        actual,
+      });
     }
     Ok(self.filter)
   }

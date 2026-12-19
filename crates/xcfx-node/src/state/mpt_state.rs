@@ -22,6 +22,8 @@ use super::{
   snapshot_mpt::SnapshotMptVersion,
 };
 
+pub(crate) type RemovedDeltaEntry = (Vec<u8>, MptValue<Box<[u8]>>);
+
 /// An intermediate Delta MPT with the epoch and padding used by its physical keys.
 #[derive(Clone)]
 pub(crate) struct IntermediateDeltaLayer {
@@ -425,7 +427,7 @@ impl MptStateCandidate {
   pub(crate) fn remove_current_prefix(
     &mut self,
     access_key_prefix: StorageKeyWithSpace<'_>,
-  ) -> Vec<(Vec<u8>, MptValue<Box<[u8]>>)> {
+  ) -> Vec<RemovedDeltaEntry> {
     let logical_prefix = access_key_prefix.to_key_bytes();
     let needs_logical_filter = matches!(access_key_prefix.key, StorageKey::AddressPrefixKey(_));
     let current_prefix = access_key_prefix.to_delta_mpt_key_bytes(&self.parent.current_key_padding);
@@ -761,7 +763,8 @@ mod tests {
       }
     );
 
-    let proof_cases: [(&[u8; 20], Option<&[u8]>, (bool, bool, bool)); 6] = [
+    type ProofCase<'a> = (&'a [u8; 20], Option<&'a [u8]>, (bool, bool, bool));
+    let proof_cases: [ProofCase<'_>; 6] = [
       (&current_value, Some(&[0x41]), (true, false, false)),
       (&current_deleted, None, (true, false, false)),
       (&intermediate_value, Some(&[0x21]), (true, true, false)),

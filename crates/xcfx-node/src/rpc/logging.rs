@@ -502,7 +502,7 @@ fn write_cfx(text: &mut String, drip: &U256) {
   let _ = write!(text, "{whole}");
   if fraction != 0 {
     let mut precision = 18;
-    while fraction % 10 == 0 {
+    while fraction.is_multiple_of(10) {
       fraction /= 10;
       precision -= 1;
     }

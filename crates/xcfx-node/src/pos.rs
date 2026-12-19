@@ -414,7 +414,7 @@ mod tests {
     let config = PosStateConfig::default();
     let genesis_pivot = pivot_decision(0, 9);
     let node = test_node(11);
-    let node_address = node.node_id.addr.clone();
+    let node_address = node.node_id.addr;
     let voting_power = 7;
 
     let definition = GenesisPosDefinition {
@@ -425,7 +425,7 @@ mod tests {
         voting_power,
         register_transaction: NativeTransaction::default(),
       }],
-      initial_committee: vec![(node_address.clone(), voting_power)],
+      initial_committee: vec![(node_address, voting_power)],
     };
 
     let committed = bootstrap_genesis_pos_state(&definition, &config, genesis_pivot.clone());

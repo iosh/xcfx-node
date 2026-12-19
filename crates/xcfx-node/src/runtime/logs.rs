@@ -333,10 +333,10 @@ impl NodeRuntime {
       }
       return Ok(block.epoch_height());
     }
-    if let Some(client) = self.reset_state.origin_record().fork_client() {
-      if let Some(epoch) = client.history_epoch_by_hash(hash, space == Space::Ethereum)? {
-        return Ok(epoch);
-      }
+    if let Some(client) = self.reset_state.origin_record().fork_client()
+      && let Some(epoch) = client.history_epoch_by_hash(hash, space == Space::Ethereum)?
+    {
+      return Ok(epoch);
     }
     Err(FilterError::UnknownBlock { hash }.into())
   }
@@ -345,13 +345,13 @@ impl NodeRuntime {
     if let Some(block) = self.mined_block_by_number(number) {
       return Ok((block.epoch_height(), block.hash()));
     }
-    if let Some(client) = self.reset_state.origin_record().fork_client() {
-      if let Some(block) = client.core_block(HistoryBlockId::Number(number), false)? {
-        let epoch = block
-          .epoch_number
-          .ok_or(ForkReadError::Unavailable("numbered block epoch"))?;
-        return Ok((quantity_u64(epoch)?, block.hash));
-      }
+    if let Some(client) = self.reset_state.origin_record().fork_client()
+      && let Some(block) = client.core_block(HistoryBlockId::Number(number), false)?
+    {
+      let epoch = block
+        .epoch_number
+        .ok_or(ForkReadError::Unavailable("numbered block epoch"))?;
+      return Ok((quantity_u64(epoch)?, block.hash));
     }
     Err(FilterError::Custom(format!("unknown block number {number}")).into())
   }

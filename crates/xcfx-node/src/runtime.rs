@@ -524,9 +524,7 @@ impl NodeRuntime {
     checkpoint_id: CheckpointId,
   ) -> Option<ChainChange> {
     let next_runtime_state = {
-      let Some(checkpoint) = self.checkpoint(checkpoint_id) else {
-        return None;
-      };
+      let checkpoint = self.checkpoint(checkpoint_id)?;
 
       checkpoint.build_runtime_state(&self.runtime_state, self.transaction_pool_policy)
     };
