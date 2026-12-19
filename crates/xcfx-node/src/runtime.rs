@@ -895,3 +895,181 @@ impl NodeRuntime {
     })
   }
 }
+
+#[cfg(test)]
+mod tests {
+  use cfx_types::{Address, AddressSpaceUtil, U256};
+  use cfxkey::{KeyPair, Secret};
+  use primitives::Action;
+  use xcfx_execution::{
+    chain_spec::{ChainIds, ChainSpec},
+    transaction_request::{RequestSpace, TransactionRequest},
+  };
+
+  use super::*;
+  use crate::{
+    production_environment::BlockTimestamp,
+    state_overlay::{StateControl, StateControlBatch},
+  };
+
+  fn test_runtime() -> (NodeRuntime, Address, Address) {
+    let secret = Secret::from_slice(&[0x11; 32]).expect("valid secret");
+    let key = KeyPair::from_secret(secret).expect("valid key pair");
+    let sender = key.evm_address();
+    let recipient = Address::from_low_u64_be(0xBEEF);
+
+    let mut signing_keys = SigningKeys::default();
+    signing_keys.add(key).expect("register test key");
+
+    let initial_balance = U256::from(10_000_000_000_000_000_000u128);
+    let allocations = BTreeMap::from([(sender.with_evm_space(), initial_balance)]);
+    let chain_spec = Arc::new(ChainSpec::new(ChainIds::default()));
+    let params = chain_spec.machine().params();
+    let header = GenesisHeaderInput {
+      timestamp: 1_700_000_000,
+      author: Address::zero(),
+      difficulty: U256::zero(),
+      custom: params.custom_prefix(0).expect("genesis custom prefix"),
+      base_price: Some(params.init_base_price()),
+    };
+    let config = RuntimeConfig {
+      chain_spec,
+      signing_keys,
+      production_defaults: ProductionDefaults::default(),
+      transaction_pool_policy: TransactionPoolPolicy::new(1024),
+      max_state_controls: 64,
+      state_history_limit: None,
+      confirmed_depth: 10,
+      finalized_depth: 20,
+    };
+    let runtime =
+      NodeRuntime::from_genesis(config, allocations, header, GenesisPosDefinition::default())
+        .expect("genesis runtime");
+    (runtime, sender, recipient)
+  }
+
+  fn espace_transfer(from: Address, to: Address, value: U256) -> TransactionRequest {
+    TransactionRequest {
+      from: Some(from),
+      nonce: None,
+      gas: Some(U256::from(21_000u64)),
+      action: Action::Call(to),
+      value,
+      data: Vec::new(),
+      chain_id: None,
+      gas_price: None,
+      max_fee_per_gas: None,
+      max_priority_fee_per_gas: None,
+      access_list: None,
+      space: RequestSpace::Ethereum {
+        authorization_list: None,
+      },
+    }
+  }
+
+  #[test]
+  fn submit_and_auto_mine_executes_espace_transfer() {
+    let (mut runtime, sender, recipient) = test_runtime();
+    let amount = U256::from(1_000_000u64);
+
+    runtime
+      .submit_transaction_request(espace_transfer(sender, recipient, amount))
+      .expect("admit transfer");
+    assert_eq!(runtime.chain_info().pool_transactions(), 1);
+
+    let mut mined = 0usize;
+    for step in runtime.auto_mine() {
+      step.expect("auto-mine block");
+      mined += 1;
+    }
+
+    assert!(mined > 0);
+    assert_eq!(runtime.chain_info().pool_transactions(), 0);
+    assert_eq!(
+      runtime
+        .espace_balance_at(recipient, StateSelector::Epoch(EpochSelector::LatestState))
+        .expect("recipient balance"),
+      amount,
+    );
+    assert_eq!(
+      runtime
+        .espace_nonce_at(sender, StateSelector::Epoch(EpochSelector::LatestState))
+        .expect("sender nonce"),
+      U256::from(1u64),
+    );
+  }
+
+  #[test]
+  fn checkpoint_revert_restores_chain_overlay_and_pool() {
+    let (mut runtime, sender, recipient) = test_runtime();
+    let checkpoint = runtime.create_checkpoint();
+    let initial_height = runtime.chain_info().epoch_height();
+
+    let batch = StateControlBatch::new(vec![StateControl::SetBalance {
+      address: recipient.with_evm_space(),
+      balance: U256::from(42u64),
+    }])
+    .expect("valid state control");
+    runtime
+      .apply_state_control_batch(&batch)
+      .expect("apply overlay");
+    runtime
+      .produce_and_commit_block(BlockTimestamp::Exact(1_700_000_010))
+      .expect("mine block");
+    runtime
+      .submit_transaction_request(espace_transfer(sender, recipient, U256::from(1u64)))
+      .expect("admit pending tx");
+    assert_eq!(runtime.chain_info().epoch_height(), initial_height + 1);
+    assert_eq!(runtime.chain_info().pool_transactions(), 1);
+
+    assert!(runtime.revert_to_checkpoint(checkpoint).is_some());
+    assert_eq!(runtime.chain_info().epoch_height(), initial_height);
+    assert_eq!(runtime.chain_info().pool_transactions(), 0);
+    assert_eq!(
+      runtime
+        .espace_balance_at(recipient, StateSelector::Epoch(EpochSelector::LatestState))
+        .expect("balance after revert"),
+      U256::zero(),
+    );
+    // Consumed checkpoints cannot be reverted a second time.
+    assert!(runtime.revert_to_checkpoint(checkpoint).is_none());
+  }
+
+  #[test]
+  fn rollback_rewinds_history_and_rejects_invalid_depth() {
+    let (mut runtime, sender, recipient) = test_runtime();
+    let amount = U256::from(500u64);
+
+    runtime
+      .submit_transaction_request(espace_transfer(sender, recipient, amount))
+      .expect("admit transfer");
+    for step in runtime.auto_mine() {
+      step.expect("auto-mine");
+    }
+    let height_after_transfer = runtime.chain_info().epoch_height();
+    assert_eq!(
+      runtime
+        .espace_balance_at(recipient, StateSelector::Epoch(EpochSelector::LatestState))
+        .expect("balance before rollback"),
+      amount,
+    );
+
+    runtime
+      .rollback(height_after_transfer)
+      .expect("rollback to genesis");
+    assert_eq!(runtime.chain_info().epoch_height(), 0);
+    assert_eq!(
+      runtime
+        .espace_balance_at(recipient, StateSelector::Epoch(EpochSelector::LatestState))
+        .expect("balance after rollback"),
+      U256::zero(),
+    );
+    assert!(matches!(
+      runtime.rollback(1),
+      Err(ReorgError::InvalidDepth {
+        depth: 1,
+        available: 0
+      })
+    ));
+  }
+}
