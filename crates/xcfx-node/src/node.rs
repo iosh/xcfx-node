@@ -20,8 +20,8 @@ pub(crate) use worker::{
   AccountAddress, AccountControlError, ChainControlError, CoreBlock, CoreBlockQueryError,
   CoreBlockRewards, CoreBlockRewardsError, CoreDebugTransactions, CoreEpochReceipts,
   CoreEpochReceiptsError, CoreOperationError, CoreReceipt, CoreStateQueryError, CoreTransaction,
-  EspaceBlock, EspaceBlockReceipts, EspaceReceipt, EspaceTransaction, NativeNonceError, NodeCall,
-  TransactionInput,
+  EspaceBlock, EspaceBlockReceipts, EspaceReceipt, EspaceTransaction, NativeNonceError,
+  NativeTransactionRequest, NodeCall, TransactionInput,
 };
 
 use std::{
@@ -45,7 +45,6 @@ use tokio::{
 };
 
 use crate::{
-  chain_spec::{ChainIds, ChainSpec},
   config::{ConfigError, ForkOptions, NodeConfig},
   fork::{
     ForkBase, ForkCacheConfig, ForkClient, ForkEpoch, ForkLoadError, ForkReadError, ForkReadTask,
@@ -62,6 +61,7 @@ use crate::{
   state_file::{PendingStateFile, StateDumpError, StateLoadError, write_snapshot},
   transaction_pool::TransactionPoolPolicy,
 };
+use xcfx_execution::chain_spec::{ChainIds, ChainSpec};
 use xcfx_state::balance::BalanceChangeError;
 
 /// Startup stages with safe public text. Sources retain lower-level diagnostics.

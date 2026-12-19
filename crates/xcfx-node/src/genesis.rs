@@ -503,12 +503,12 @@ mod tests {
   use rlp::Encodable;
 
   use crate::{
-    chain_spec::{ChainIds, ChainSpec},
     pos::{GenesisPosDefinition, GenesisPosNode, PosEnvInput},
     production_environment::{BlockTimestamp, ProductionDefaults},
     runtime::{NodeRuntime, RuntimeConfig},
     transaction_pool::TransactionPoolPolicy,
   };
+  use xcfx_execution::chain_spec::{ChainIds, ChainSpec};
 
   const CONFLUX_COMPATIBILITY_CHAIN_ID: u32 = 10;
   const INITIAL_POS_VOTING_POWER: u64 = 2_000;
@@ -649,7 +649,7 @@ mod tests {
       conflux_compatibility_allocations(),
       header,
       &definition,
-      chain_spec.pos_state_config(),
+      &crate::pos::default_pos_state_config(),
     )
     .expect("the fixed Conflux compatibility Genesis must execute")
     .execution;
@@ -781,7 +781,7 @@ mod tests {
       conflux_compatibility_allocations(),
       header,
       &definition,
-      chain_spec.pos_state_config(),
+      &crate::pos::default_pos_state_config(),
     )
     .expect("the fixed initial PoS registration must execute");
 

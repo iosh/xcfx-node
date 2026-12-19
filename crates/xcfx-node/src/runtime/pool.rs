@@ -4,7 +4,6 @@ mod core;
 
 pub(crate) use core::{CorePoolStatus, PoolAccountInfo, PoolTransactionInfo};
 
-use cfx_executor::transaction_validation::PackingCheckResult;
 use xcfx_state::State;
 
 use cfx_parameters::staking::DRIPS_PER_STORAGE_COLLATERAL_UNIT;
@@ -12,10 +11,12 @@ use cfx_types::{AddressSpaceUtil, AddressWithSpace, H256, Space, U256, U512};
 use primitives::{Action, Transaction};
 
 use crate::{
-  runtime_transaction::RuntimeTransaction,
   state::StateResult,
-  transaction_ingress::TransactionValidationContext,
   transaction_pool::{PoolTransaction, TransactionPool},
+};
+use xcfx_execution::{
+  runtime_transaction::RuntimeTransaction,
+  transaction_validation::{PackingCheckResult, TransactionValidationContext},
 };
 
 use super::NodeRuntime;
@@ -225,7 +226,7 @@ pub(super) fn prepare_pool_transactions<'pool>(
       if *transaction.nonce() < state_nonce {
         transactions_to_drop.push(transaction.clone());
       } else {
-        match validation.check_runtime_for_packing(transaction) {
+        match validation.check_for_packing(transaction) {
           PackingCheckResult::Drop => {
             transactions_to_drop.push(transaction.clone());
             account_candidates = None;

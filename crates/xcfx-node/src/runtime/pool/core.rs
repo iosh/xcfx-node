@@ -2,7 +2,8 @@
 
 use cfx_types::{AddressWithSpace, H256, U256, U512};
 
-use crate::{runtime_transaction::RuntimeTransaction, state::StateResult};
+use crate::state::StateResult;
+use xcfx_execution::runtime_transaction::RuntimeTransaction;
 
 use super::{NodeRuntime, PoolQueryScope, PoolTransactionStatus};
 

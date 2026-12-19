@@ -11,7 +11,7 @@ use crate::runtime_transaction::fake_sign_for_execution;
 
 use super::{
   AccessListObserver, AccessListResult, EvaluationOutcome, Simulation, SimulationContext,
-  SimulationFailure, VirtualExecutionError,
+  SimulationError, SimulationFailure,
 };
 
 impl SimulationContext<'_> {
@@ -42,7 +42,14 @@ impl SimulationContext<'_> {
 }
 
 impl Simulation<'_> {
-  pub(crate) fn create_access_list(mut self) -> Result<AccessListResult, VirtualExecutionError> {
+  /// Runs an eSpace transaction to collect touched accounts/slots and re-evaluates gas usage.
+  pub fn create_access_list(mut self) -> Result<AccessListResult, SimulationError> {
+    if self.transaction.space() != Space::Ethereum {
+      return Err(SimulationError::InvalidInput(format!(
+        "access list generation is not supported for {:?} space",
+        self.transaction.space()
+      )));
+    }
     let access_list = match self.context.evaluate_with_access_list(&self.transaction)? {
       EvaluationOutcome::NotExecuted(failure) => return Err(failure.into()),
       EvaluationOutcome::Failed {
@@ -101,7 +108,7 @@ fn transaction_with_access_list(
   let sender = transaction.sender;
   let unsigned = transaction.transaction.transaction.unsigned;
   let Transaction::Ethereum(unsigned) = unsigned else {
-    unreachable!("only eSpace RPC exposes access-list generation")
+    unreachable!("create_access_list verifies Ethereum space before rebuilding the transaction")
   };
   let unsigned = match unsigned {
     EthereumTransaction::Eip155(transaction) => EthereumTransaction::Eip2930(Eip2930Transaction {

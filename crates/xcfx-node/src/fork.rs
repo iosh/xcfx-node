@@ -36,7 +36,8 @@ use diem_types::block_info::PivotBlockDecision;
 use primitives::{BlockNumber, block::BlockHeight, pos::PosBlockId};
 use thiserror::Error;
 
-use crate::{chain_spec::ChainIds, rpc_client::ConfluxRpcClient};
+use crate::rpc_client::ConfluxRpcClient;
+use xcfx_execution::chain_spec::ChainIds;
 
 /// Source identity retained independently of local execution overrides.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

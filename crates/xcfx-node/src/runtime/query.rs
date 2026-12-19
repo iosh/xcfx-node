@@ -23,11 +23,11 @@ use crate::{
   chain::{
     EpochExecutionView, EpochHistoryView, EpochRecord, EspaceTransactionView, MinedBlockView,
   },
-  chain_spec::ChainIds,
   fork::{ForkBase, ForkClient, ForkReadError},
   production_environment::ProductionEnvironment,
   state::StateError,
 };
+use xcfx_execution::chain_spec::ChainIds;
 
 use super::{CheckpointId, EpochPositions, NodeRuntime};
 

@@ -5,14 +5,13 @@ use cfx_rpc_eth_types::Bytes;
 use cfx_vm_types::Error as VmError;
 use primitives::transaction::TransactionError;
 use serde_json::Value;
-use xcfx_state::balance::BalanceChangeError;
 
 use crate::{
   rpc::protocol::RpcError,
   runtime::{RuntimeSimulationError, RuntimeTraceError, RuntimeTransactionError, StateQueryError},
   state::StateError,
-  virtual_execution::{SimulationFailure, VirtualExecutionError},
 };
+use xcfx_execution::simulation::{SimulationError, SimulationFailure};
 
 pub(super) use crate::rpc::error::{fork_error, state_error};
 use crate::rpc::error::{state_access_error, state_selection_error};
@@ -44,16 +43,14 @@ fn invalid_transaction(error: TransactionError) -> RpcError {
 pub(in crate::rpc) fn transaction_error(error: RuntimeTransactionError) -> RpcError {
   match error {
     RuntimeTransactionError::Fork(error) => fork_error(error),
-    RuntimeTransactionError::Simulation(error) => virtual_execution_error(error),
+    RuntimeTransactionError::Simulation(error) => map_simulation_error(error),
     RuntimeTransactionError::Transaction(error) => invalid_transaction(error),
     RuntimeTransactionError::State(error) => {
       state_access_error(error, "Transaction state access failed")
     }
-    error @ (RuntimeTransactionError::SigningKeyNotFound { .. }
-    | RuntimeTransactionError::NoAccounts { .. }
-    | RuntimeTransactionError::RawSpaceMismatch { .. }) => RpcError {
+    RuntimeTransactionError::InvalidInput(message) => RpcError {
       code: -32602,
-      message: error.to_string(),
+      message,
       data: None,
     },
   }
@@ -62,25 +59,21 @@ pub(in crate::rpc) fn transaction_error(error: RuntimeTransactionError) -> RpcEr
 pub(super) fn simulation_error(error: RuntimeSimulationError) -> RpcError {
   match error {
     RuntimeSimulationError::Selection(error) => state_selection_error(error),
-    RuntimeSimulationError::Simulation(error) => virtual_execution_error(error),
+    RuntimeSimulationError::Simulation(error) => map_simulation_error(error),
   }
 }
 
-fn virtual_execution_error(error: VirtualExecutionError) -> RpcError {
+fn map_simulation_error(error: SimulationError) -> RpcError {
   match error {
-    error @ (VirtualExecutionError::InvalidNativeOverrideAddress(_)
-    | VirtualExecutionError::InvalidFees { .. }) => invalid_params(error),
-    VirtualExecutionError::Transaction(error) => invalid_transaction(error),
-    VirtualExecutionError::State(error)
-    | VirtualExecutionError::Balance(BalanceChangeError::State(error)) => {
+    SimulationError::InvalidInput(message) => invalid_params(message),
+    SimulationError::Transaction(error) => invalid_transaction(error),
+    SimulationError::State(error) => {
       state_access_error(StateError::from(error), "Simulation state access failed")
     }
-    VirtualExecutionError::Execution(error) => execution_error(*error),
-    error @ (VirtualExecutionError::Balance(_)
-    | VirtualExecutionError::EpochHeightExhausted
-    | VirtualExecutionError::StorageLimitOutOfRange { .. }) => RpcError {
+    SimulationError::Execution(error) => execution_error(*error),
+    SimulationError::Limit(message) => RpcError {
       code: -32000,
-      message: error.to_string(),
+      message,
       data: None,
     },
   }
@@ -146,10 +139,7 @@ pub(super) fn trace_error(error: RuntimeTraceError) -> RpcError {
   match error {
     RuntimeTraceError::TransactionNotFound
     | RuntimeTraceError::BlockNotFound
-    | RuntimeTraceError::RemoteForkHistoryUnsupported
-    | RuntimeTraceError::PhantomTransactionUnsupported
-    | RuntimeTraceError::HistoricalStateUnavailable(_)
-    | RuntimeTraceError::GenesisOrUnrepayableEpoch(_) => RpcError {
+    | RuntimeTraceError::Unavailable(_) => RpcError {
       code: -32000,
       message: error.to_string(),
       data: None,

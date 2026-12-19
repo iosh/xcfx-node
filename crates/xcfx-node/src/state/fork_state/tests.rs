@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-  chain_spec::{ChainIds, ChainSpec},
-  fork::tests::MockFork,
-};
+use crate::fork::tests::MockFork;
 use cfx_executor::{
   execution_state::ExecutionState, internal_contract::storage_point_prop, substate::Substate,
 };
@@ -14,6 +11,7 @@ use cfx_parameters::{
 };
 use primitives::account::StoragePoints;
 use std::sync::atomic::Ordering;
+use xcfx_execution::chain_spec::{ChainIds, ChainSpec};
 use xcfx_state::{
   State,
   account::{SponsorInfo, StoragePointsState},

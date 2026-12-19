@@ -9,14 +9,16 @@ use thiserror::Error;
 use crate::{
   chain::ChainHistory,
   fork::ForkReadError,
-  runtime_transaction::RuntimeTransaction,
   state::{StateError, state_version::StateVersion},
-  transaction_ingress::{TransactionValidationContext, decode_and_validate_raw_transaction},
+};
+use xcfx_execution::{
+  runtime_transaction::RuntimeTransaction,
+  simulation::{Simulation, SimulationError},
   transaction_request::{
-    EthereumTransactionType, RequestSpace, TransactionRequest,
-    build::{TransactionFees, TransactionFields, TransactionTemplate, TransactionType},
+    EthereumTransactionType, RequestSpace, TransactionFees, TransactionFields, TransactionRequest,
+    TransactionTemplate, TransactionType,
   },
-  virtual_execution::{Simulation, VirtualExecutionError},
+  transaction_validation::{TransactionValidationContext, decode_and_validate_raw_transaction},
 };
 
 use super::{NodeRuntime, open_state_version};
@@ -26,17 +28,13 @@ pub(crate) enum RuntimeTransactionError {
   #[error(transparent)]
   Fork(#[from] ForkReadError),
   #[error(transparent)]
-  Simulation(#[from] VirtualExecutionError),
+  Simulation(#[from] SimulationError),
   #[error(transparent)]
   Transaction(#[from] TransactionError),
   #[error(transparent)]
   State(#[from] StateError),
-  #[error("no signing key is configured for address {address:?}")]
-  SigningKeyNotFound { address: AddressWithSpace },
-  #[error("no accounts are available for {space:?}")]
-  NoAccounts { space: Space },
-  #[error("raw transaction uses {got:?}; this endpoint requires {expected:?}")]
-  RawSpaceMismatch { expected: Space, got: Space },
+  #[error("{0}")]
+  InvalidInput(String),
 }
 
 /// A borrowed preparation view. Runtime owners select matching history and state;
@@ -182,7 +180,11 @@ impl<'a> TransactionPreparation<'a> {
       .runtime
       .signing_keys
       .transaction_signer(sender)
-      .ok_or(RuntimeTransactionError::SigningKeyNotFound { address: sender })?;
+      .ok_or_else(|| {
+        RuntimeTransactionError::InvalidInput(format!(
+          "no signing key is configured for address {sender:?}"
+        ))
+      })?;
     let transaction = self.transaction(sender, request, next_nonce)?;
     Ok(RuntimeTransaction::from_recovered_signature(
       signer.sign(transaction),
@@ -203,7 +205,11 @@ impl<'a> TransactionPreparation<'a> {
           .runtime
           .signing_keys
           .transaction_signer(sender)
-          .ok_or(RuntimeTransactionError::SigningKeyNotFound { address: sender })?,
+          .ok_or_else(|| {
+            RuntimeTransactionError::InvalidInput(format!(
+              "no signing key is configured for address {sender:?}"
+            ))
+          })?,
       )
     };
     let transaction = self.transaction(sender, request, next_nonce)?;
@@ -212,7 +218,8 @@ impl<'a> TransactionPreparation<'a> {
       None => RuntimeTransaction::from_impersonated(transaction, sender.address),
     };
     self
-      .with_validation(|validation| validation.validate_runtime_for_pool_admission(&transaction))?;
+      .validation_context()
+      .validate_for_pool_admission(&transaction)?;
     Ok(transaction)
   }
 
@@ -220,23 +227,19 @@ impl<'a> TransactionPreparation<'a> {
     &self,
     raw: &[u8],
   ) -> Result<RuntimeTransaction, RuntimeTransactionError> {
-    Ok(self.with_validation(|validation| decode_and_validate_raw_transaction(raw, validation))?)
+    Ok(decode_and_validate_raw_transaction(
+      raw,
+      &self.validation_context(),
+    )?)
   }
 
-  fn with_validation<T>(&self, callback: impl FnOnce(&TransactionValidationContext<'_>) -> T) -> T {
+  fn validation_context(&self) -> TransactionValidationContext<'_> {
     let head = self.history.head_record();
-    let epoch_height = head.epoch_height();
-    let params = self.runtime.chain_spec.machine().params();
-    let spec = self
-      .runtime
-      .chain_spec
-      .machine()
-      .spec(head.pivot_block_number(), epoch_height);
-    callback(&TransactionValidationContext::new(
-      params,
-      &spec,
-      epoch_height,
-    ))
+    TransactionValidationContext::new(
+      self.runtime.chain_spec.machine(),
+      head.pivot_block_number(),
+      head.epoch_height(),
+    )
   }
 }
 
@@ -261,7 +264,9 @@ impl NodeRuntime {
       .accounts(space)
       .next()
       .map(|address| address.with_space(space))
-      .ok_or(RuntimeTransactionError::NoAccounts { space })
+      .ok_or_else(|| {
+        RuntimeTransactionError::InvalidInput(format!("no accounts are available for {space:?}"))
+      })
   }
 
   /// Returns signed wire bytes without pool insertion, nonce reservation, or mining.
@@ -308,10 +313,10 @@ impl NodeRuntime {
   ) -> Result<H256, RuntimeTransactionError> {
     let transaction = self.transaction_preparation().raw_transaction(raw)?;
     if transaction.space() != space {
-      return Err(RuntimeTransactionError::RawSpaceMismatch {
-        expected: space,
-        got: transaction.space(),
-      });
+      return Err(RuntimeTransactionError::InvalidInput(format!(
+        "raw transaction uses {:?}; this endpoint requires {space:?}",
+        transaction.space()
+      )));
     }
     self.admit_transaction(transaction)
   }

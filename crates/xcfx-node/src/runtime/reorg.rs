@@ -12,10 +12,11 @@ use super::*;
 use super::{mining::next_block_position, transactions::TransactionPreparation};
 use crate::chain::{EpochRecord, GraphError, MinedBlockView, OrderedEpoch};
 use crate::production_environment::{BlockTimestamp, ProductionTimeError};
-use crate::transaction_ingress::TransactionValidationContext;
 use crate::transaction_pool::TransactionPoolInsertOutcome;
-use crate::transaction_request::TransactionRequest;
 use crate::transaction_selector::{BlockTransactionSelection, TransactionSelectionLimits};
+use xcfx_execution::{
+  transaction_request::TransactionRequest, transaction_validation::TransactionValidationContext,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ChainChangeReason {
@@ -571,8 +572,8 @@ impl NodeRuntime {
     let params = self.chain_spec.machine().params();
     let environment =
       environment.prepare_next_block(parent.timestamp, parent.gas_limit, epoch_height, params)?;
-    let spec = self.chain_spec.machine().spec(block_number, epoch_height);
-    let validation = TransactionValidationContext::new(params, &spec, epoch_height);
+    let validation =
+      TransactionValidationContext::new(self.chain_spec.machine(), block_number, epoch_height);
     let preparation = TransactionPreparation::at(self, history, execution_state);
     let mut nonces: HashMap<(AddressWithSpace, U256), H256> = HashMap::new();
     let mut transactions = Vec::new();
@@ -582,10 +583,10 @@ impl NodeRuntime {
           let transaction = preparation.raw_transaction(&raw)?;
           if space == Space::Ethereum && transaction.space() != space {
             return Err(
-              RuntimeTransactionError::RawSpaceMismatch {
-                expected: space,
-                got: transaction.space(),
-              }
+              RuntimeTransactionError::InvalidInput(format!(
+                "raw transaction uses {:?}; this endpoint requires {space:?}",
+                transaction.space()
+              ))
               .into(),
             );
           }
@@ -601,7 +602,7 @@ impl NodeRuntime {
           })?
         }
       };
-      validation.validate_runtime_for_packing(&transaction)?;
+      validation.validate_for_packing(&transaction)?;
       let hash = transaction.hash();
       if history.contains_mined_transaction(&hash) {
         return Err(TransactionError::AlreadyImported.into());
@@ -885,13 +886,9 @@ impl NodeRuntime {
     effective: &Arc<StateVersion>,
   ) -> StateResult<(TransactionPool, Vec<H256>, Vec<PoolDrop>)> {
     let head = history.head_record();
-    let spec = self
-      .chain_spec
-      .machine()
-      .spec(head.pivot_block_number(), head.epoch_height());
     let validation = TransactionValidationContext::new(
-      self.chain_spec.machine().params(),
-      &spec,
+      self.chain_spec.machine(),
+      head.pivot_block_number(),
       head.epoch_height(),
     );
     let state = open_state_version(effective)?;
@@ -913,7 +910,7 @@ impl NodeRuntime {
           reason: PoolDropReason::ExecutionRejected,
         });
       } else if validation
-        .validate_runtime_for_pool_admission(&transaction)
+        .validate_for_pool_admission(&transaction)
         .is_err()
       {
         pool.remove_by_hash(hash);
@@ -939,7 +936,7 @@ impl NodeRuntime {
       for block in artifacts.ordered_blocks() {
         for result in block.transaction_receipts() {
           let transaction = result.transaction();
-          if result.receipt().tx_skipped() || matches!(transaction, RuntimeTransaction::System(_)) {
+          if result.receipt().tx_skipped() || transaction.is_system() {
             continue;
           }
           let hash = transaction.hash();
@@ -956,10 +953,7 @@ impl NodeRuntime {
             });
             continue;
           }
-          if validation
-            .validate_runtime_for_pool_admission(transaction)
-            .is_err()
-          {
+          if validation.validate_for_pool_admission(transaction).is_err() {
             dropped.push(PoolDrop {
               hash,
               reason: PoolDropReason::Invalid,

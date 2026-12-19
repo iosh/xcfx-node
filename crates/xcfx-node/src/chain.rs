@@ -28,12 +28,12 @@ use crate::{
   genesis::ExecutedGenesisWithPos,
   pos::{PosContext, PosEnvInput},
   rewards::SettledEpochReward,
-  runtime_transaction::RuntimeTransaction,
   state::{
     balance::prepare_initial_balances,
     state_version::{CommittedStateVersion, StateVersion},
   },
 };
+use xcfx_execution::runtime_transaction::RuntimeTransaction;
 use xcfx_state::balance::BalanceChangeError;
 
 /// Blocks, receipts, and execution commitments retained for one local epoch.
@@ -324,7 +324,7 @@ impl EpochExecutionView {
           has_state_controls: false,
           deferred_state_validity: DeferredStateValidity::Valid,
           settled_reward: None,
-        }),
+        })),
       }),
       state: committed_state,
       pre_execution_state: None,
@@ -408,7 +408,7 @@ impl EpochExecutionView {
           has_state_controls,
           deferred_state_validity,
           settled_reward,
-        }),
+        })),
       }),
       state,
       pre_execution_state,
@@ -486,7 +486,7 @@ impl EpochRecord {
         has_state_controls,
         deferred_state_validity,
         settled_reward,
-      }),
+      })),
     })
   }
 

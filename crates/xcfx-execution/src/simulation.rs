@@ -1,4 +1,4 @@
-//! Isolated call, gas estimation, and access-list execution over one fixed view.
+//! Isolated call, gas estimation, access-list, and trace simulation over one fixed view.
 
 mod access_list;
 mod estimation;
@@ -9,11 +9,10 @@ mod prepare;
 mod tests;
 mod validation;
 
-pub(crate) use overrides::{
-  VirtualAccountOverride, VirtualEnvironmentOverrides, VirtualExecutionOverrides,
-  VirtualStateOverrides, VirtualStorageOverride,
+pub use overrides::{
+  AccountOverride, EnvironmentOverrides, SimulationOverrides, StateOverrides, StorageOverride,
 };
-pub(crate) use prepare::{SimulationEnv, SimulationRequest};
+pub use prepare::{SimulationEnv, SimulationRequest};
 
 use cfx_executor::{
   executive::{
@@ -23,24 +22,23 @@ use cfx_executor::{
   machine::Machine,
   observer::ExecutiveObserver,
 };
-use xcfx_state::{State, balance::BalanceChangeError};
-
-use cfx_types::{Address, U256, U512};
+use cfx_types::{Address, U256};
 use cfx_vm_types::{Env, Spec};
 use primitives::{
   AccessList, SignedTransaction, block::BlockHeight, transaction::TransactionError,
 };
 use thiserror::Error;
+use xcfx_state::{State, balance::BalanceChangeError};
 
-use crate::tracing::{ExecutionTrace, TraceCollector};
+use crate::trace::{ExecutionTrace, TraceCollector};
 
 use estimation::EvaluationOutcome;
+use observer::{AccessListObserver, ExecutionObserver, ObservedExecution};
 use prepare::SimulationOptions;
 
-use observer::{AccessListObserver, ExecutionObserver, ObservedExecution};
-
+/// Outcome-level failure reported when a simulated transaction cannot complete.
 #[derive(Debug, Error)]
-pub(crate) enum SimulationFailure {
+pub enum SimulationFailure {
   #[error("transaction was not executed: {0:?}")]
   Drop(TxDropError),
   #[error("transaction was not executed: {0:?}")]
@@ -54,41 +52,49 @@ pub(crate) enum SimulationFailure {
   },
 }
 
+/// Errors produced while preparing, validating, or executing a [`Simulation`].
 #[derive(Debug, Error)]
-pub(crate) enum VirtualExecutionError {
-  #[error("invalid Core address type bits in state override: {0:?}")]
-  InvalidNativeOverrideAddress(Address),
-  #[error("maxPriorityFeePerGas {priority_fee} exceeds maxFeePerGas {max_fee}")]
-  InvalidFees { max_fee: U256, priority_fee: U256 },
+pub enum SimulationError {
+  #[error("{0}")]
+  InvalidInput(String),
   #[error(transparent)]
   Transaction(#[from] TransactionError),
   #[error("simulation state access failed")]
   State(#[from] cfx_statedb::Error),
   #[error(transparent)]
-  Balance(#[from] BalanceChangeError),
-  #[error(transparent)]
   Execution(Box<SimulationFailure>),
-  #[error("the parent epoch height cannot advance for simulation")]
-  EpochHeightExhausted,
-  #[error("required storage limit cannot be represented: {required}")]
-  StorageLimitOutOfRange { required: U512 },
+  #[error("{0}")]
+  Limit(String),
 }
 
-impl From<SimulationFailure> for VirtualExecutionError {
+impl From<SimulationFailure> for SimulationError {
   fn from(error: SimulationFailure) -> Self {
     Self::Execution(Box::new(error))
   }
 }
 
-pub(crate) struct TransactionEstimate {
-  pub(crate) gas_limit: U256,
-  pub(crate) storage_limit: u64,
+impl From<BalanceChangeError> for SimulationError {
+  fn from(error: BalanceChangeError) -> Self {
+    match error {
+      BalanceChangeError::State(error) => Self::State(error),
+      other => Self::Limit(other.to_string()),
+    }
+  }
 }
 
-pub(crate) struct AccessListResult {
-  pub(crate) access_list: AccessList,
-  pub(crate) gas_used: U256,
-  pub(crate) error: Option<SimulationFailure>,
+/// Gas and Core storage-collateral limits estimated by a simulation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TransactionEstimate {
+  pub gas_limit: U256,
+  pub storage_limit: u64,
+}
+
+/// Result returned by [`Simulation::create_access_list`].
+#[derive(Debug)]
+pub struct AccessListResult {
+  pub access_list: AccessList,
+  pub gas_used: U256,
+  pub error: Option<SimulationFailure>,
 }
 
 enum ObservedOutcome {
@@ -99,7 +105,7 @@ enum ObservedOutcome {
 
 /// Owns one private state for the entire operation; no outcome publishes it.
 /// Multi-pass execution restores this state's prepared baseline between rounds.
-pub(crate) struct Simulation<'a> {
+pub struct Simulation<'a> {
   context: SimulationContext<'a>,
   transaction: SignedTransaction,
 }
@@ -114,7 +120,8 @@ struct SimulationContext<'a> {
 }
 
 impl Simulation<'_> {
-  pub(crate) fn call(mut self) -> Result<Vec<u8>, VirtualExecutionError> {
+  /// Executes the call and returns raw EVM return data.
+  pub fn call(mut self) -> Result<Vec<u8>, SimulationError> {
     match self.context.evaluate(&self.transaction)? {
       EvaluationOutcome::Finished(result) => Ok(result.output),
       EvaluationOutcome::NotExecuted(failure) | EvaluationOutcome::Failed { failure, .. } => {
@@ -123,7 +130,8 @@ impl Simulation<'_> {
     }
   }
 
-  pub(crate) fn estimate(mut self) -> Result<TransactionEstimate, VirtualExecutionError> {
+  /// Estimates required gas limit and Core storage collateral limit.
+  pub fn estimate(mut self) -> Result<TransactionEstimate, SimulationError> {
     match self.context.evaluate(&self.transaction)? {
       EvaluationOutcome::Finished(result) => Ok(result.estimate),
       EvaluationOutcome::NotExecuted(failure) | EvaluationOutcome::Failed { failure, .. } => {
@@ -132,7 +140,9 @@ impl Simulation<'_> {
     }
   }
 
-  pub(crate) fn trace_execution(mut self) -> Result<(ExecutionTrace, U256), VirtualExecutionError> {
+  /// Executes the transaction once under [`TraceCollector`] and returns the neutral
+  /// frame tree together with total transaction gas used.
+  pub fn trace_execution(mut self) -> Result<(ExecutionTrace, U256), SimulationError> {
     let outcome = self.context.execute_with_observer(
       &self.transaction,
       ChargeCollateral::EstimateSender,
@@ -190,7 +200,7 @@ impl SimulationContext<'_> {
     transaction: &SignedTransaction,
     collateral: ChargeCollateral,
     access_list: Option<AccessListObserver>,
-  ) -> Result<ObservedOutcome, VirtualExecutionError> {
+  ) -> Result<ObservedOutcome, SimulationError> {
     let outcome = self.execute_with_observer(
       transaction,
       collateral,

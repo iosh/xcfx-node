@@ -7,8 +7,8 @@ use cfx_vm_types::Error as VmError;
 use primitives::{AccessList, Action, SignedTransaction, Transaction};
 
 use super::{
-  AccessListObserver, ObservedExecution, ObservedOutcome, SimulationContext, SimulationFailure,
-  TransactionEstimate, VirtualExecutionError,
+  AccessListObserver, ObservedExecution, ObservedOutcome, SimulationContext, SimulationError,
+  SimulationFailure, TransactionEstimate,
 };
 
 pub(super) struct EvaluatedExecution {
@@ -52,7 +52,7 @@ impl SimulationContext<'_> {
     &self,
     transaction: &SignedTransaction,
     resource: SponsorResource,
-  ) -> Result<Option<Address>, VirtualExecutionError> {
+  ) -> Result<Option<Address>, SimulationError> {
     if let Transaction::Native(native) = &transaction.unsigned
       && let Action::Call(address) = native.action()
       && address.is_contract_address()
@@ -76,7 +76,7 @@ impl SimulationContext<'_> {
     &mut self,
     transaction: &SignedTransaction,
     sender_result: ObservedExecution,
-  ) -> Result<(ObservedExecution, Option<u64>), VirtualExecutionError> {
+  ) -> Result<(ObservedExecution, Option<u64>), SimulationError> {
     let Some(contract) = self.sponsored_contract(transaction, SponsorResource::Collateral)? else {
       return Ok((sender_result, None));
     };
@@ -97,7 +97,9 @@ impl SimulationContext<'_> {
     // large valid sponsor budget does not itself require a u64 conversion.
     let required = (capacity + U512::from(64)).max(U512::from(storage_limit(&sender_result)));
     if required > U512::from(u64::MAX) {
-      return Err(VirtualExecutionError::StorageLimitOutOfRange { required });
+      return Err(SimulationError::Limit(format!(
+        "required storage limit cannot be represented: {required}"
+      )));
     }
     Ok((sender_result, Some(required.low_u64())))
   }
@@ -105,14 +107,14 @@ impl SimulationContext<'_> {
   pub(super) fn evaluate(
     &mut self,
     transaction: &SignedTransaction,
-  ) -> Result<EvaluationOutcome, VirtualExecutionError> {
+  ) -> Result<EvaluationOutcome, SimulationError> {
     self.evaluate_with_observer(transaction, None)
   }
 
   pub(super) fn evaluate_with_access_list(
     &mut self,
     transaction: &SignedTransaction,
-  ) -> Result<EvaluationOutcome, VirtualExecutionError> {
+  ) -> Result<EvaluationOutcome, SimulationError> {
     let observer = self.access_list_observer(transaction);
     self.evaluate_with_observer(transaction, Some(observer))
   }
@@ -121,7 +123,7 @@ impl SimulationContext<'_> {
     &mut self,
     transaction: &SignedTransaction,
     access_list: Option<AccessListObserver>,
-  ) -> Result<EvaluationOutcome, VirtualExecutionError> {
+  ) -> Result<EvaluationOutcome, SimulationError> {
     let sender_result =
       match self.transact(transaction, ChargeCollateral::EstimateSender, access_list)? {
         ObservedOutcome::NotExecuted(failure) => {

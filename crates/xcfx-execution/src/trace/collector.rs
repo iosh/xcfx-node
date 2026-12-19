@@ -22,13 +22,13 @@ impl typemap::Key for ExecutionTraceKey {
 
 /// Completed neutral frame tree produced by one transaction execution.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ExecutionTrace {
-  pub(crate) frames: Vec<TraceFrame>,
+pub struct ExecutionTrace {
+  pub frames: Vec<TraceFrame>,
 }
 
 impl ExecutionTrace {
   /// Extracts the trace drained into an `Executed` result.
-  pub(crate) fn take_from_executed(executed: &mut Executed) -> Self {
+  pub fn take_from_executed(executed: &mut Executed) -> Self {
     executed
       .ext_result
       .remove::<ExecutionTraceKey>()
@@ -43,13 +43,13 @@ struct ActiveFrame {
 
 /// Collects a neutral `ExecutionTrace` during `cfx-executor` transaction execution.
 #[derive(Default)]
-pub(crate) struct TraceCollector {
+pub struct TraceCollector {
   frames: Vec<TraceFrame>,
   stack: Vec<ActiveFrame>,
 }
 
 impl TraceCollector {
-  pub(crate) fn new() -> Self {
+  pub fn new() -> Self {
     Self::default()
   }
 
@@ -211,6 +211,8 @@ impl CallTracer for TraceCollector {
 }
 
 impl OpcodeTracer for TraceCollector {
+  // Executor invokes `log` and `selfdestruct` unconditionally, without needing
+  // per-instruction `do_trace_opcode` stepping enabled.
   fn log(&mut self, address: &Address, topics: &Vec<H256>, data: &[u8]) {
     let Some(current) = self.stack.last_mut() else {
       return;
@@ -272,14 +274,16 @@ fn vm_error_message(error: &VmError) -> String {
   }
 }
 
-/// Decodes standard Solidity `Error(string)` and `Panic(uint256)` revert payloads.
-fn decode_revert_reason(output: &[u8]) -> Option<String> {
+/// Decodes standard Solidity `Error(string)` and `Panic(uint256)` revert payloads
+/// for Geth `callTracer`'s `revertReason` field (unlike Core's estimate unwind
+/// string helper, which only formats `Error(string)` via `solidity_abi`).
+pub(super) fn decode_revert_reason(output: &[u8]) -> Option<String> {
+  const ERROR_SELECTOR: [u8; 4] = [0x08, 0xc3, 0x79, 0xa0];
+  const PANIC_SELECTOR: [u8; 4] = [0x4e, 0x48, 0x7b, 0x71];
+
   if output.len() < 4 {
     return None;
   }
-
-  const ERROR_SELECTOR: [u8; 4] = [0x08, 0xc3, 0x79, 0xa0];
-  const PANIC_SELECTOR: [u8; 4] = [0x4e, 0x48, 0x7b, 0x71];
 
   let selector = &output[..4];
   let payload = &output[4..];

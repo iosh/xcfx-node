@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
 use cfx_executor::{
   executive::ExecutionError, internal_contract::initialize_internal_contract_accounts,
@@ -9,18 +9,17 @@ use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, H256, Space, U256};
 use cfx_vm_types::Error as VmError;
 use hex_literal::hex;
 use primitives::{AccessListItem, Action, storage::STORAGE_LAYOUT_REGULAR_V0};
-use xcfx_state::{State, balance::mint_balance, database::MptDatabase};
+use xcfx_state::{State, balance::mint_balance};
 
 use crate::{
   chain_spec::{ChainIds, ChainSpec},
-  state::mpt_state::{MptStateCandidate, MptStateVersion},
+  test_support::MemoryDatabase,
   transaction_request::{NativeTransactionType, RequestSpace, TransactionRequest},
 };
 
 use super::{
-  AccessListResult, Simulation, SimulationEnv, SimulationFailure, SimulationRequest,
-  TransactionEstimate, VirtualAccountOverride, VirtualExecutionError, VirtualExecutionOverrides,
-  VirtualStateOverrides, VirtualStorageOverride,
+  AccessListResult, AccountOverride, Simulation, SimulationEnv, SimulationError, SimulationFailure,
+  SimulationOverrides, SimulationRequest, StateOverrides, StorageOverride, TransactionEstimate,
 };
 
 const CORE_SENDER: Address = Address::repeat_byte(0x10);
@@ -30,7 +29,7 @@ const ESPACE_CONTRACT: Address = Address::repeat_byte(0xaa);
 
 struct Fixture {
   chain: ChainSpec,
-  version: Arc<MptStateVersion>,
+  snapshot: MemoryDatabase,
 }
 
 impl Fixture {
@@ -40,9 +39,9 @@ impl Fixture {
       espace_chain_id: 10,
       network_id: 10,
     });
-    let mut candidate = MptStateCandidate::new(Arc::new(MptStateVersion::genesis_parent()));
+    let mut snapshot = MemoryDatabase::default();
     {
-      let mut state = State::from_database(Box::new(MptDatabase::new(&mut candidate))).unwrap();
+      let mut state = State::borrow_database(&mut snapshot).unwrap();
       let init = chain
         .machine()
         .internal_contracts()
@@ -55,16 +54,13 @@ impl Fixture {
       state.commit_cache(false);
       state.apply_changes_to_storage(None).unwrap();
     }
-    Self {
-      chain,
-      version: Arc::new(candidate.into_version()),
-    }
+    Self { chain, snapshot }
   }
 
   fn simulation(
     &self,
     request: TransactionRequest,
-    overrides: VirtualExecutionOverrides,
+    overrides: SimulationOverrides,
   ) -> Simulation<'_> {
     let env = SimulationEnv {
       parent_epoch_height: 1,
@@ -80,7 +76,7 @@ impl Fixture {
     };
     Simulation::new(
       self.chain.machine().as_ref(),
-      Box::new(self.version.open_database()),
+      Box::new(self.snapshot.clone()),
       env,
       SimulationRequest::new(request).unwrap(),
       overrides,
@@ -91,14 +87,14 @@ impl Fixture {
   fn call(
     &self,
     request: TransactionRequest,
-    overrides: VirtualExecutionOverrides,
-  ) -> Result<Vec<u8>, VirtualExecutionError> {
+    overrides: SimulationOverrides,
+  ) -> Result<Vec<u8>, SimulationError> {
     self.simulation(request, overrides).call()
   }
 
   fn estimate(&self, request: TransactionRequest) -> TransactionEstimate {
     self
-      .simulation(request, VirtualExecutionOverrides::default())
+      .simulation(request, SimulationOverrides::default())
       .estimate()
       .unwrap()
   }
@@ -106,7 +102,7 @@ impl Fixture {
   fn create_access_list(
     &self,
     request: TransactionRequest,
-    overrides: VirtualExecutionOverrides,
+    overrides: SimulationOverrides,
   ) -> AccessListResult {
     self
       .simulation(request, overrides)
@@ -115,7 +111,7 @@ impl Fixture {
   }
 
   fn committed_state(&self) -> State<'static> {
-    State::from_database(Box::new(self.version.open_database())).unwrap()
+    State::from_database(Box::new(self.snapshot.clone())).unwrap()
   }
 }
 
@@ -187,10 +183,10 @@ fn call_tx(space: Space, to: Address, data: Vec<u8>) -> TransactionRequest {
 }
 
 fn overrides(
-  accounts: impl IntoIterator<Item = (Address, VirtualAccountOverride)>,
-) -> VirtualExecutionOverrides {
-  VirtualExecutionOverrides {
-    state: VirtualStateOverrides::new(accounts.into_iter().collect()),
+  accounts: impl IntoIterator<Item = (Address, AccountOverride)>,
+) -> SimulationOverrides {
+  SimulationOverrides {
+    state: StateOverrides::new(accounts.into_iter().collect()),
     ..Default::default()
   }
 }
@@ -222,8 +218,7 @@ fn call_overrides_and_state_isolation() {
 
   // Baseline sees committed storage (10 + 32) and never persists its internal SSTORE.
   assert_eq!(
-    fx.call(req(), VirtualExecutionOverrides::default())
-      .unwrap(),
+    fx.call(req(), SimulationOverrides::default()).unwrap(),
     word(42)
   );
   let committed = fx.committed_state();
@@ -238,7 +233,7 @@ fn call_overrides_and_state_isolation() {
   let storage_ov = |storage| {
     overrides([(
       ESPACE_CONTRACT,
-      VirtualAccountOverride {
+      AccountOverride {
         storage: Some(storage),
         ..Default::default()
       },
@@ -246,15 +241,12 @@ fn call_overrides_and_state_isolation() {
   };
   let patch = BTreeMap::from([(slot(0), slot(100))]);
   assert_eq!(
-    fx.call(
-      req(),
-      storage_ov(VirtualStorageOverride::Diff(patch.clone()))
-    )
-    .unwrap(),
+    fx.call(req(), storage_ov(StorageOverride::Diff(patch.clone())))
+      .unwrap(),
     word(132)
   );
   assert_eq!(
-    fx.call(req(), storage_ov(VirtualStorageOverride::Replace(patch)))
+    fx.call(req(), storage_ov(StorageOverride::Replace(patch)))
       .unwrap(),
     word(100)
   );
@@ -267,16 +259,17 @@ fn call_overrides_and_state_isolation() {
     "0000000000000000000000000000000000000000000000000000000000000004"
     "626f6f6d00000000000000000000000000000000000000000000000000000000"
   );
+  let payload_len = u8::try_from(payload.len()).unwrap();
   let mut revert_code = vec![
     0x60,
-    payload.len() as u8,
+    payload_len,
     0x60,
     0x0c,
     0x60,
     0x00,
     0x39,
     0x60,
-    payload.len() as u8,
+    payload_len,
     0x60,
     0x00,
     0xfd,
@@ -284,7 +277,7 @@ fn call_overrides_and_state_isolation() {
   revert_code.extend_from_slice(&payload);
   let core_ov = overrides([(
     CORE_CONTRACT,
-    VirtualAccountOverride {
+    AccountOverride {
       code: Some(revert_code),
       ..Default::default()
     },
@@ -292,7 +285,7 @@ fn call_overrides_and_state_isolation() {
   let err = fx
     .call(call_tx(Space::Native, CORE_CONTRACT, Vec::new()), core_ov)
     .unwrap_err();
-  let VirtualExecutionError::Execution(failure) = err else {
+  let SimulationError::Execution(failure) = err else {
     panic!("expected execution failure, got {err:?}");
   };
   let SimulationFailure::Execution {
@@ -357,17 +350,17 @@ fn estimate_matches_executable_gas_and_core_collateral() {
   };
   fx.call(
     core_with(core_est.storage_limit),
-    VirtualExecutionOverrides::default(),
+    SimulationOverrides::default(),
   )
   .unwrap();
 
   let err = fx
     .call(
       core_with(core_est.storage_limit - 1),
-      VirtualExecutionOverrides::default(),
+      SimulationOverrides::default(),
     )
     .unwrap_err();
-  let VirtualExecutionError::Execution(failure) = err else {
+  let SimulationError::Execution(failure) = err else {
     panic!("expected execution failure, got {err:?}");
   };
   assert!(matches!(
@@ -388,7 +381,7 @@ fn estimate_matches_executable_gas_and_core_collateral() {
     gas_price: Some(U256::from(20_000_000_000u64)),
     ..espace_base
   };
-  fx.call(espace_exec, VirtualExecutionOverrides::default())
+  fx.call(espace_exec, SimulationOverrides::default())
     .unwrap();
 }
 
@@ -408,16 +401,16 @@ fn create_access_list_tracks_cold_targets_and_excludes_warm() {
   let ov = overrides([
     (
       ESPACE_CONTRACT,
-      VirtualAccountOverride {
+      AccountOverride {
         code: Some(code_a),
         ..Default::default()
       },
     ),
     (
       contract_b,
-      VirtualAccountOverride {
+      AccountOverride {
         code: Some(code_b),
-        storage: Some(VirtualStorageOverride::Diff(BTreeMap::from([(
+        storage: Some(StorageOverride::Diff(BTreeMap::from([(
           slot(5),
           slot(0x99),
         )]))),
@@ -448,4 +441,26 @@ fn create_access_list_tracks_cold_targets_and_excludes_warm() {
       .iter()
       .any(|item| item.address == ESPACE_SENDER || item.address == identity_precompile)
   );
+
+  // Public library boundaries return errors instead of panicking.
+  let native_err = fx
+    .simulation(
+      call_tx(Space::Native, CORE_CONTRACT, Vec::new()),
+      SimulationOverrides::default(),
+    )
+    .create_access_list()
+    .unwrap_err();
+  assert!(matches!(native_err, SimulationError::InvalidInput(_)));
+
+  let invalid_auth_create = TransactionRequest {
+    action: Action::Create,
+    space: RequestSpace::Ethereum {
+      authorization_list: Some(Vec::new()),
+    },
+    ..call_tx(Space::Ethereum, ESPACE_CONTRACT, Vec::new())
+  };
+  assert!(matches!(
+    SimulationRequest::new(invalid_auth_create),
+    Err(SimulationError::InvalidInput(_))
+  ));
 }

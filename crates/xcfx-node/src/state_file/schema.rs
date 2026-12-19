@@ -15,14 +15,16 @@ use serde::{Deserialize, Serialize, de::Error};
 use crate::{
   block_producer::{RuntimeBlock, local_header_digest},
   chain::EpochArtifacts,
-  chain_spec::{ChainIds, ChainSpec},
   execution::{DeferredStateValidity, ExecutionCommitment},
   production_environment::{ProductionEnvironment, RestoredProductionEnvironment},
   rewards::BlockReward,
   runtime::{EpochPosition, EpochPositionSource, EpochPositions},
-  runtime_transaction::RuntimeTransaction,
   state_overlay::StateControl,
   transaction_pool::TransactionPoolCheckpoint,
+};
+use xcfx_execution::{
+  chain_spec::{ChainIds, ChainSpec},
+  runtime_transaction::{RuntimeTransaction, TransactionOrigin},
 };
 
 use super::{
@@ -222,10 +224,7 @@ impl BlockFile {
           .into_iter()
           .map(TransactionFile::restore)
           .collect::<Result<Vec<_>, _>>()?;
-        if !transactions
-          .iter()
-          .any(|tx| matches!(tx, RuntimeTransaction::Impersonated(_)))
-        {
+        if !transactions.iter().any(RuntimeTransaction::is_impersonated) {
           return Err(StateLoadError::Integrity(
             "local block is missing an impersonated transaction",
           ));
@@ -269,17 +268,17 @@ fn recover_signed(
 
 impl TransactionFile {
   fn capture(transaction: &RuntimeTransaction) -> Result<Self, StateDumpError> {
-    match transaction {
-      RuntimeTransaction::Signed(_) => Ok(Self::Signed {
+    match transaction.origin() {
+      TransactionOrigin::Signed => Ok(Self::Signed {
         raw: HexBytes(transaction.query_raw()),
       }),
-      RuntimeTransaction::Impersonated(_) => Ok(Self::Impersonated {
+      TransactionOrigin::Impersonated => Ok(Self::Impersonated {
         unsigned: HexBytes::encode(&TransactionWithSignature::new_unsigned(
           transaction.transaction().clone(),
         )),
         sender: transaction.sender(),
       }),
-      RuntimeTransaction::System(_) => Err(StateDumpError::Capture(
+      TransactionOrigin::System => Err(StateDumpError::Capture(
         "system transaction outside genesis",
       )),
     }
@@ -769,7 +768,7 @@ pub(super) fn fingerprint(spec: &ChainSpec) -> H256 {
     params.min_base_price.in_space(Space::Ethereum),
     params.transition_numbers,
     params.transition_heights,
-    spec.pos_state_config(),
+    crate::pos::default_pos_state_config(),
   );
   keccak_hash::keccak(rules.as_bytes())
 }

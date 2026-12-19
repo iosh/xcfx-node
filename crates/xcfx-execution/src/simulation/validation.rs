@@ -10,7 +10,9 @@ use primitives::{
   transaction::{EthereumTransaction, TransactionError},
 };
 
-use crate::runtime_transaction::fake_sign_for_execution;
+use crate::{
+  runtime_transaction::fake_sign_for_execution, transaction_validation::MAX_EXECUTABLE_NONCE,
+};
 
 use super::SimulationContext;
 
@@ -49,7 +51,7 @@ impl SimulationContext<'_> {
         height: self.validation_height,
         transitions: &self.machine.params().transition_heights,
         transaction_epoch_bound: TRANSACTION_DEFAULT_EPOCH_BOUND,
-        max_nonce: Some(U256::from(u64::MAX - 1)),
+        max_nonce: Some(MAX_EXECUTABLE_NONCE),
         mode: ValidationMode::Local(LocalValidationMode::Full, &self.spec),
       },
     )

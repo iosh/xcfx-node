@@ -14,8 +14,8 @@ use crate::{
   },
   fork::{ForkClient, ForkReadError, HistoryBlockId},
   native_state,
-  runtime_transaction::RuntimeTransaction,
 };
+use xcfx_execution::runtime_transaction::RuntimeTransaction;
 
 use super::{
   EpochSelector, NodeRuntime, StateQueryError, StateSelector, StateSource, StateUnavailable,

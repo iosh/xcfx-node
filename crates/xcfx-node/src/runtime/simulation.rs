@@ -2,18 +2,19 @@ use cfx_executor::machine::Machine;
 use thiserror::Error;
 
 use crate::{
-  chain::EpochExecutionView,
-  execution::genesis_hash_storage_entries,
+  chain::EpochExecutionView, execution::genesis_hash_storage_entries,
   state::state_version::StateVersion,
-  tracing::{
+};
+use xcfx_execution::{
+  simulation::{
+    AccessListResult, Simulation, SimulationEnv, SimulationError, SimulationOverrides,
+    SimulationRequest, TransactionEstimate,
+  },
+  trace::{
     geth::{GethTraceOutput, GethTracer},
     parity::{EspaceTraceCallResults, espace_trace_call},
   },
   transaction_request::TransactionRequest,
-  virtual_execution::{
-    AccessListResult, Simulation, SimulationEnv, SimulationRequest, TransactionEstimate,
-    VirtualExecutionError, VirtualExecutionOverrides,
-  },
 };
 
 use super::{NodeRuntime, StateSelectionError, StateSelector};
@@ -48,7 +49,7 @@ pub(crate) enum RuntimeSimulationError {
   #[error(transparent)]
   Selection(#[from] StateSelectionError),
   #[error(transparent)]
-  Simulation(#[from] VirtualExecutionError),
+  Simulation(#[from] SimulationError),
 }
 
 impl NodeRuntime {
@@ -59,7 +60,7 @@ impl NodeRuntime {
   ) -> Result<Vec<u8>, RuntimeSimulationError> {
     Ok(
       self
-        .simulation(request, selector, VirtualExecutionOverrides::default())?
+        .simulation(request, selector, SimulationOverrides::default())?
         .call()?,
     )
   }
@@ -71,7 +72,7 @@ impl NodeRuntime {
   ) -> Result<TransactionEstimate, RuntimeSimulationError> {
     Ok(
       self
-        .simulation(request, selector, VirtualExecutionOverrides::default())?
+        .simulation(request, selector, SimulationOverrides::default())?
         .estimate()?,
     )
   }
@@ -80,7 +81,7 @@ impl NodeRuntime {
     &self,
     request: TransactionRequest,
     selector: StateSelector,
-    overrides: VirtualExecutionOverrides,
+    overrides: SimulationOverrides,
   ) -> Result<Simulation<'_>, RuntimeSimulationError> {
     let request = SimulationRequest::new(request)?;
     let view = self.epoch_for_simulation(selector)?;
@@ -99,7 +100,7 @@ impl NodeRuntime {
     &self,
     request: TransactionRequest,
     selector: StateSelector,
-    overrides: VirtualExecutionOverrides,
+    overrides: SimulationOverrides,
   ) -> Result<Vec<u8>, RuntimeSimulationError> {
     Ok(self.simulation(request, selector, overrides)?.call()?)
   }
@@ -108,7 +109,7 @@ impl NodeRuntime {
     &self,
     request: TransactionRequest,
     selector: StateSelector,
-    overrides: VirtualExecutionOverrides,
+    overrides: SimulationOverrides,
   ) -> Result<TransactionEstimate, RuntimeSimulationError> {
     Ok(self.simulation(request, selector, overrides)?.estimate()?)
   }
@@ -117,7 +118,7 @@ impl NodeRuntime {
     &self,
     request: TransactionRequest,
     selector: StateSelector,
-    overrides: VirtualExecutionOverrides,
+    overrides: SimulationOverrides,
   ) -> Result<AccessListResult, RuntimeSimulationError> {
     Ok(
       self
@@ -130,7 +131,7 @@ impl NodeRuntime {
     &self,
     request: TransactionRequest,
     selector: StateSelector,
-    overrides: VirtualExecutionOverrides,
+    overrides: SimulationOverrides,
     tracer: GethTracer,
   ) -> Result<GethTraceOutput, RuntimeSimulationError> {
     let simulation = self.simulation(request, selector, overrides)?;
@@ -145,7 +146,7 @@ impl NodeRuntime {
     &self,
     request: TransactionRequest,
     selector: StateSelector,
-    overrides: VirtualExecutionOverrides,
+    overrides: SimulationOverrides,
   ) -> Result<EspaceTraceCallResults, RuntimeSimulationError> {
     let (trace, _) = self
       .simulation(request, selector, overrides)?

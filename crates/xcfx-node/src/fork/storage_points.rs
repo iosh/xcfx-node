@@ -234,7 +234,6 @@ impl ProbeCode {
 mod tests {
   use super::*;
   use crate::{
-    chain_spec::ChainSpec,
     fork::tests::base,
     state::execution_tests::{initialized_parent, reference},
   };
@@ -250,6 +249,7 @@ mod tests {
   use cfx_types::{AddressSpaceUtil, H256};
   use cfx_vm_types::{Env, Error as VmError};
   use primitives::storage::STORAGE_LAYOUT_REGULAR_V0;
+  use xcfx_execution::chain_spec::ChainSpec;
   use xcfx_state::account::StoragePointsState;
 
   struct ProbeFixture {

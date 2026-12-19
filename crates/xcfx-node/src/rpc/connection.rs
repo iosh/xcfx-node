@@ -12,8 +12,8 @@ use crate::{
   block_producer::RuntimeBlock,
   node::{Cancellation, MessageId, NodeError, NodeHandle, RequestError},
   runtime::ChainChange,
-  runtime_transaction::RuntimeTransaction,
 };
+use xcfx_execution::runtime_transaction::RuntimeTransaction;
 
 use super::{service::Command, subscription::SubscriptionEvents};
 

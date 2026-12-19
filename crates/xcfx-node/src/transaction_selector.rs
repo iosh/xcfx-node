@@ -17,10 +17,8 @@ use primitives::{
   block_header::{compute_next_price, compute_next_price_tuple},
 };
 
-use crate::{
-  block_producer::BlockParent, runtime_transaction::RuntimeTransaction,
-  transaction_pool::PoolTransaction,
-};
+use crate::{block_producer::BlockParent, transaction_pool::PoolTransaction};
+use xcfx_execution::runtime_transaction::RuntimeTransaction;
 
 /// Resource limits applied by the deterministic selector.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

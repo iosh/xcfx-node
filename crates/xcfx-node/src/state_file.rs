@@ -19,10 +19,10 @@ use thiserror::Error;
 use crate::{
   ChainIds, NodeConfig,
   block_producer::RuntimeBlock,
-  chain_spec::ChainSpec,
   fork::{ForkBase, ForkClient, ForkReadCacheSnapshot},
   runtime::{NodeRuntime, RuntimeConfig, RuntimeSnapshot},
 };
+use xcfx_execution::chain_spec::ChainSpec;
 
 use schema::{
   BlockFile, EpochFile, ExecutedEpochFile, FORMAT_VERSION, Mode, PoolFile, StateFile, StatesFile,

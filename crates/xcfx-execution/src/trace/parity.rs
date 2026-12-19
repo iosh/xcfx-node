@@ -9,55 +9,55 @@ use super::{ExecutionTrace, FrameKind, FrameOutcome, TraceFrame};
 
 /// Metadata localizing an eSpace Parity trace entry to its block and transaction.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct EspaceTraceLocation {
-  pub(crate) block_number: u64,
-  pub(crate) block_hash: H256,
-  pub(crate) transaction_hash: H256,
-  pub(crate) transaction_position: usize,
+pub struct EspaceTraceLocation {
+  pub block_number: u64,
+  pub block_hash: H256,
+  pub transaction_hash: H256,
+  pub transaction_position: usize,
 }
 
 /// Metadata localizing a Core Parity trace entry to its epoch, block, and transaction.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct CoreTraceLocation {
-  pub(crate) epoch_number: u64,
-  pub(crate) epoch_hash: H256,
-  pub(crate) block_hash: H256,
-  pub(crate) transaction_hash: H256,
-  pub(crate) transaction_position: usize,
+pub struct CoreTraceLocation {
+  pub epoch_number: u64,
+  pub epoch_hash: H256,
+  pub block_hash: H256,
+  pub transaction_hash: H256,
+  pub transaction_position: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct EspaceCallAction {
-  pub(crate) from: Address,
-  pub(crate) to: Address,
-  pub(crate) value: U256,
-  pub(crate) gas: U256,
-  pub(crate) input: Bytes,
-  pub(crate) call_type: &'static str,
+pub struct EspaceCallAction {
+  pub from: Address,
+  pub to: Address,
+  pub value: U256,
+  pub gas: U256,
+  pub input: Bytes,
+  pub call_type: &'static str,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct EspaceCreateAction {
-  pub(crate) from: Address,
-  pub(crate) value: U256,
-  pub(crate) gas: U256,
-  pub(crate) init: Bytes,
-  pub(crate) create_type: &'static str,
+pub struct EspaceCreateAction {
+  pub from: Address,
+  pub value: U256,
+  pub gas: U256,
+  pub init: Bytes,
+  pub create_type: &'static str,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct EspaceSuicideAction {
-  pub(crate) address: Address,
-  pub(crate) balance: U256,
-  pub(crate) refund_address: Address,
+pub struct EspaceSuicideAction {
+  pub address: Address,
+  pub balance: U256,
+  pub refund_address: Address,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]
-pub(crate) enum EspaceTraceAction {
+pub enum EspaceTraceAction {
   Call(EspaceCallAction),
   Create(EspaceCreateAction),
   Suicide(EspaceSuicideAction),
@@ -65,22 +65,22 @@ pub(crate) enum EspaceTraceAction {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct EspaceCallResult {
-  pub(crate) gas_used: U256,
-  pub(crate) output: Bytes,
+pub struct EspaceCallResult {
+  pub gas_used: U256,
+  pub output: Bytes,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct EspaceCreateResult {
-  pub(crate) gas_used: U256,
-  pub(crate) code: Bytes,
-  pub(crate) address: Address,
+pub struct EspaceCreateResult {
+  pub gas_used: U256,
+  pub code: Bytes,
+  pub address: Address,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]
-pub(crate) enum EspaceTraceResult {
+pub enum EspaceTraceResult {
   Call(EspaceCallResult),
   Create(EspaceCreateResult),
 }
@@ -88,40 +88,40 @@ pub(crate) enum EspaceTraceResult {
 /// Core Parity trace fields shared by `trace_call` and localized `trace_transaction`/`trace_block`.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct EspaceTrace {
+pub struct EspaceTrace {
   #[serde(rename = "type")]
-  pub(crate) trace_type: &'static str,
-  pub(crate) action: EspaceTraceAction,
-  pub(crate) result: Option<EspaceTraceResult>,
+  pub trace_type: &'static str,
+  pub action: EspaceTraceAction,
+  pub result: Option<EspaceTraceResult>,
   #[serde(skip_serializing_if = "Option::is_none")]
-  pub(crate) error: Option<String>,
-  pub(crate) trace_address: Vec<usize>,
-  pub(crate) subtraces: usize,
+  pub error: Option<String>,
+  pub trace_address: Vec<usize>,
+  pub subtraces: usize,
 }
 
 /// Localized Parity trace entry for eSpace `trace_transaction` and `trace_block`.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct EspaceLocalizedTrace {
+pub struct EspaceLocalizedTrace {
   #[serde(flatten)]
-  pub(crate) trace: EspaceTrace,
-  pub(crate) transaction_position: usize,
-  pub(crate) transaction_hash: H256,
-  pub(crate) block_number: u64,
-  pub(crate) block_hash: H256,
-  pub(crate) valid: bool,
+  pub trace: EspaceTrace,
+  pub transaction_position: usize,
+  pub transaction_hash: H256,
+  pub block_number: u64,
+  pub block_hash: H256,
+  pub valid: bool,
 }
 
 /// Result returned by eSpace `trace_call`.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct EspaceTraceCallResults {
-  pub(crate) output: Bytes,
-  pub(crate) trace: Vec<EspaceTrace>,
+pub struct EspaceTraceCallResults {
+  pub output: Bytes,
+  pub trace: Vec<EspaceTrace>,
 }
 
 /// Formats a neutral `ExecutionTrace` into localized eSpace Parity traces.
-pub(crate) fn espace_localized_traces(
+pub fn espace_localized_traces(
   trace: &ExecutionTrace,
   location: EspaceTraceLocation,
 ) -> Vec<EspaceLocalizedTrace> {
@@ -145,7 +145,7 @@ pub(crate) fn espace_localized_traces(
 }
 
 /// Formats a neutral `ExecutionTrace` into eSpace `trace_call` output.
-pub(crate) fn espace_trace_call(trace: &ExecutionTrace) -> EspaceTraceCallResults {
+pub fn espace_trace_call(trace: &ExecutionTrace) -> EspaceTraceCallResults {
   let output = trace
     .frames
     .first()
@@ -258,7 +258,7 @@ fn espace_action_and_result(
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]
-pub(crate) enum CoreTraceAction {
+pub enum CoreTraceAction {
   #[serde(rename_all = "camelCase")]
   Call {
     space: Space,
@@ -303,20 +303,20 @@ pub(crate) enum CoreTraceAction {
 /// Core Space localized Parity trace entry (Conflux Core `trace_*` wire format).
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CoreLocalizedTrace {
+pub struct CoreLocalizedTrace {
   #[serde(rename = "type")]
-  pub(crate) trace_type: &'static str,
-  pub(crate) action: CoreTraceAction,
-  pub(crate) valid: bool,
-  pub(crate) epoch_hash: H256,
-  pub(crate) epoch_number: U256,
-  pub(crate) block_hash: H256,
-  pub(crate) transaction_position: U64,
-  pub(crate) transaction_hash: H256,
+  pub trace_type: &'static str,
+  pub action: CoreTraceAction,
+  pub valid: bool,
+  pub epoch_hash: H256,
+  pub epoch_number: U256,
+  pub block_hash: H256,
+  pub transaction_position: U64,
+  pub transaction_hash: H256,
 }
 
 /// Formats a neutral `ExecutionTrace` into Conflux Core's flat `call`/`call_result` trace stream.
-pub(crate) fn core_localized_traces(
+pub fn core_localized_traces(
   trace: &ExecutionTrace,
   location: CoreTraceLocation,
   network: Network,

@@ -3,9 +3,9 @@ use std::{
   ops::RangeInclusive,
 };
 
-use crate::runtime_transaction::RuntimeTransaction;
 use cfx_types::{Address, AddressWithSpace, H256, Space, U256};
 use primitives::transaction::TransactionError;
+use xcfx_execution::runtime_transaction::RuntimeTransaction;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct TransactionKey {
@@ -87,7 +87,7 @@ impl TransactionPoolCheckpoint {
     let mut sequences = HashSet::with_capacity(entries.len());
     let mut transactions = Vec::with_capacity(entries.len());
     for (transaction, arrival_sequence) in entries {
-      if matches!(transaction, RuntimeTransaction::System(_))
+      if transaction.is_system()
         || !keys.insert(TransactionKey::from_transaction(&transaction))
         || !hashes.insert(transaction.hash())
         || arrival_sequence >= next_arrival_sequence
@@ -266,7 +266,7 @@ impl TransactionPool {
     replacement_policy: ReplacementPolicy,
   ) -> Result<TransactionPoolInsertOutcome, TransactionError> {
     assert!(
-      !matches!(&transaction, RuntimeTransaction::System(_)),
+      !transaction.is_system(),
       "system transactions must not enter the user transaction pool",
     );
 

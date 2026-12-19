@@ -1,5 +1,10 @@
 [workspace]
-members = ["crates/xcfx-node", "crates/xcfx-node-napi", "crates/xcfx-state"]
+members = [
+  "crates/xcfx-execution",
+  "crates/xcfx-node",
+  "crates/xcfx-node-napi",
+  "crates/xcfx-state",
+]
 resolver = "3"
 
 [workspace.package]
@@ -17,6 +22,7 @@ codegen-units = 1
 strip = true
 
 [workspace.dependencies]
+xcfx-execution = { path = "crates/xcfx-execution" }
 xcfx-state = { path = "crates/xcfx-state" }
 cfx-bytes = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
 cfx-util-macros = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }

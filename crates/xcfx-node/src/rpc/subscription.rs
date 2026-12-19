@@ -14,8 +14,8 @@ use crate::{
   logs::{EpochCursor, LogFilterInput, LogIndexScope, PendingTransactionFilter, visit_local_logs},
   node::{Observation, ObservationRequest},
   runtime::ChainChange,
-  runtime_transaction::RuntimeTransaction,
 };
+use xcfx_execution::runtime_transaction::RuntimeTransaction;
 
 use super::{
   connection::{ConnectionCall, SubscriptionId},

@@ -19,6 +19,9 @@ impl ErrorObserver {
         self.errors.clear();
         return;
       }
+      // Uses Conflux's `solidity_abi` decoder intentionally to match Core
+      // `cfx_estimateGasAndCollateral` unwind formatting (distinct from Geth
+      // `callTracer`'s `Error`/`Panic` revertReason decoder).
       Ok(result) => format!(
         "Vm reverted. {}",
         solidity_abi::string_revert_reason_decode(&result.return_data.to_vec()),

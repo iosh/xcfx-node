@@ -24,8 +24,8 @@ use crate::{
     BlockPreparationError, ChainChange, ChainChangeReason, PoolDropReason,
     RuntimeBlockProductionError,
   },
-  runtime_transaction::{RuntimeTransaction, created_contract_address},
 };
+use xcfx_execution::runtime_transaction::{RuntimeTransaction, created_contract_address};
 
 use super::protocol::RpcError;
 

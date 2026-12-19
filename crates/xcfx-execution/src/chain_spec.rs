@@ -1,3 +1,5 @@
+use std::{collections::BTreeMap, fmt, sync::Arc};
+
 use cfx_executor::{
   machine::{Machine, VmFactory},
   spec::{CommonParams, TransitionsBlockNumber, TransitionsEpochHeight},
@@ -8,9 +10,7 @@ use cfx_parameters::consensus_internal::{
   MINING_REWARD_TANZANITE_IN_UCFX,
 };
 use cfx_types::{AllChainID, SpaceMap, U256};
-use diem_types::term_state::pos_state_config::PosStateConfig;
 use primitives::block::BlockHeight;
-use std::{collections::BTreeMap, sync::Arc};
 
 /// Chain and address-network identifiers for a source or local instance.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -185,23 +185,32 @@ impl ExecutionSchedule {
   }
 }
 
-/// Protocol rules shared by genesis and runtime execution.
-pub(crate) struct ChainSpec {
+/// Protocol rules shared by genesis, simulation, and runtime execution.
+pub struct ChainSpec {
   schedule: ExecutionSchedule,
   machine: Arc<Machine>,
-  pos_state_config: PosStateConfig,
+}
+
+impl fmt::Debug for ChainSpec {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let params = self.machine.params();
+    f.debug_struct("ChainSpec")
+      .field("schedule", &self.schedule)
+      .field("network_id", &params.network_id)
+      .finish()
+  }
 }
 
 impl ChainSpec {
   /// Uses execution parameters with protocol upgrades active from Genesis.
-  /// PoS view upgrades remain unscheduled; each instance owns its chain-ID lock.
-  pub(crate) fn new(ids: ChainIds) -> Self {
+  /// Each instance owns its chain-ID lock.
+  pub fn new(ids: ChainIds) -> Self {
     Self::with_schedule(ids, ExecutionSchedule::Latest)
   }
 
   /// Selects the official Mainnet or Testnet upgrade schedule when forking
   /// those networks, and falls back to all-active Genesis rules otherwise.
-  pub(crate) fn for_fork(ids: ChainIds, source_ids: ChainIds) -> Self {
+  pub fn for_fork(ids: ChainIds, source_ids: ChainIds) -> Self {
     Self::with_schedule(ids, ExecutionSchedule::for_source_network(source_ids))
   }
 
@@ -236,23 +245,18 @@ impl ChainSpec {
     Self {
       schedule,
       machine: Arc::new(Machine::new_with_builtin(params, VmFactory::new(32 * 1024))),
-      pos_state_config: PosStateConfig::default(),
     }
   }
 
-  pub(crate) fn machine(&self) -> &Arc<Machine> {
+  pub fn machine(&self) -> &Arc<Machine> {
     &self.machine
-  }
-
-  pub(crate) fn pos_state_config(&self) -> &PosStateConfig {
-    &self.pos_state_config
   }
 
   /// Returns the block header `custom` prefix for `height`.
   ///
   /// Upstream's `CommonParams::custom_prefix` embeds Mainnet header version
   /// constants (`[4]` after CIP-1559), while official Testnet uses `[7]`.
-  pub(crate) fn custom_prefix(&self, height: BlockHeight) -> Vec<Vec<u8>> {
+  pub fn custom_prefix(&self, height: BlockHeight) -> Vec<Vec<u8>> {
     let params = self.machine.params();
     if self.schedule == ExecutionSchedule::Testnet && height >= params.transition_heights.cip1559 {
       return vec![vec![7]];

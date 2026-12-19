@@ -6,7 +6,7 @@ mod reorg;
 pub(crate) use core::{
   CoreBlock, CoreBlockQueryError, CoreBlockRewards, CoreBlockRewardsError, CoreDebugTransactions,
   CoreEpochReceipts, CoreEpochReceiptsError, CoreOperationError, CoreReceipt, CoreStateQueryError,
-  CoreTransaction,
+  CoreTransaction, NativeTransactionRequest,
 };
 pub(crate) use dev::{AccountAddress, AccountControlError};
 pub(crate) use reorg::{ChainControlError, TransactionInput};
@@ -51,15 +51,17 @@ use crate::{
     PoolTransactionCounts, RuntimeCommitOutcome, RuntimeSimulationError, RuntimeTransactionError,
     StateQueryError, StateSelector,
   },
-  runtime_transaction::RuntimeTransaction,
   signing::MessageSigningError,
   state::{StateError, StateResult},
-  tracing::{
+};
+use xcfx_execution::{
+  runtime_transaction::RuntimeTransaction,
+  simulation::{AccessListResult, SimulationOverrides, TransactionEstimate},
+  trace::{
     geth::{BlockTraceResult, GethTraceOutput, GethTracer},
     parity::{CoreLocalizedTrace, EspaceLocalizedTrace, EspaceTraceCallResults},
   },
   transaction_request::TransactionRequest,
-  virtual_execution::{AccessListResult, TransactionEstimate, VirtualExecutionOverrides},
 };
 
 use super::{
@@ -1008,7 +1010,7 @@ impl NodeCall<'_, '_> {
     self,
     request: TransactionRequest,
     selector: StateSelector,
-    overrides: VirtualExecutionOverrides,
+    overrides: SimulationOverrides,
   ) -> Result<Vec<u8>, RuntimeSimulationError> {
     self
       .worker
@@ -1021,7 +1023,7 @@ impl NodeCall<'_, '_> {
     self,
     request: TransactionRequest,
     selector: StateSelector,
-    overrides: VirtualExecutionOverrides,
+    overrides: SimulationOverrides,
   ) -> Result<TransactionEstimate, RuntimeSimulationError> {
     self
       .worker
@@ -1034,7 +1036,7 @@ impl NodeCall<'_, '_> {
     self,
     request: TransactionRequest,
     selector: StateSelector,
-    overrides: VirtualExecutionOverrides,
+    overrides: SimulationOverrides,
   ) -> Result<AccessListResult, RuntimeSimulationError> {
     self
       .worker
@@ -1047,7 +1049,7 @@ impl NodeCall<'_, '_> {
     self,
     request: TransactionRequest,
     selector: StateSelector,
-    overrides: VirtualExecutionOverrides,
+    overrides: SimulationOverrides,
     tracer: GethTracer,
   ) -> Result<GethTraceOutput, RuntimeSimulationError> {
     self
@@ -1099,7 +1101,7 @@ impl NodeCall<'_, '_> {
     self,
     request: TransactionRequest,
     selector: StateSelector,
-    overrides: VirtualExecutionOverrides,
+    overrides: SimulationOverrides,
   ) -> Result<EspaceTraceCallResults, RuntimeSimulationError> {
     self
       .worker

@@ -16,9 +16,9 @@ use crate::{
     AccountPoolTransactions, PoolContent, PoolTransactionCounts, PoolTransactionStatus,
     QueuedReason,
   },
-  runtime_transaction::RuntimeTransaction,
   state::StateResult,
 };
+use xcfx_execution::runtime_transaction::RuntimeTransaction;
 
 use super::{convert::pending_transaction, error::state_error};
 

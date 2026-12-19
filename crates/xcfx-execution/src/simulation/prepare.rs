@@ -1,8 +1,6 @@
 //! Operation-specific input preparation over a private, fixed state view.
 
 use cfx_executor::machine::Machine;
-use xcfx_state::{State, balance::mint_balance, database::Database};
-
 use cfx_parameters::{
   consensus::{ONE_CFX_IN_DRIP, TRANSACTION_DEFAULT_EPOCH_BOUND},
   internal_contract_addresses::SYSTEM_STORAGE_ADDRESS,
@@ -10,44 +8,56 @@ use cfx_parameters::{
 use cfx_rpc_eth_types::AccountStateOverrideMode;
 use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, H256, Space, SpaceMap, U256};
 use cfx_vm_types::Env;
-use primitives::{BlockNumber, block::BlockHeight};
+use primitives::{Action, BlockNumber, block::BlockHeight};
+use xcfx_state::{State, balance::mint_balance, database::Database};
 
 use crate::{
   runtime_transaction::fake_sign_for_execution,
   transaction_request::{
-    EthereumTransactionType, RequestSpace, TransactionRequest,
-    build::{TransactionFees, TransactionFields, TransactionTemplate, TransactionType},
+    EthereumTransactionType, RequestSpace, TransactionFees, TransactionFields, TransactionRequest,
+    TransactionTemplate, TransactionType,
   },
 };
 
-use super::{Simulation, SimulationContext, VirtualExecutionError, VirtualExecutionOverrides};
+use super::{Simulation, SimulationContext, SimulationError, SimulationOverrides};
 
 /// Block and protocol inputs required to simulate on top of a parent state,
 /// independent of node history or storage representation.
 #[derive(Clone, Debug)]
-pub(crate) struct SimulationEnv {
-  pub(crate) parent_epoch_height: BlockHeight,
-  pub(crate) parent_hash: H256,
-  pub(crate) next_block_number: BlockNumber,
-  pub(crate) author: Address,
-  pub(crate) timestamp: u64,
-  pub(crate) gas_limit: U256,
-  pub(crate) base_price: SpaceMap<U256>,
-  pub(crate) pos_view: u64,
-  pub(crate) finalized_epoch: u64,
-  pub(crate) genesis_hash_entries: Vec<([u8; 32], U256)>,
+pub struct SimulationEnv {
+  pub parent_epoch_height: BlockHeight,
+  pub parent_hash: H256,
+  pub next_block_number: BlockNumber,
+  pub author: Address,
+  pub timestamp: u64,
+  pub gas_limit: U256,
+  pub base_price: SpaceMap<U256>,
+  pub pos_view: u64,
+  pub finalized_epoch: u64,
+  pub genesis_hash_entries: Vec<([u8; 32], U256)>,
 }
 
 /// Public simulation policy is resolved before selecting or opening state.
-pub(crate) struct SimulationRequest {
+#[derive(Clone, Debug)]
+pub struct SimulationRequest {
   request: TransactionRequest,
   transaction_type: TransactionType,
   fees: TransactionFees,
 }
 
 impl SimulationRequest {
-  pub(crate) fn new(request: TransactionRequest) -> Result<Self, VirtualExecutionError> {
+  /// Validates request structure and resolves simulation transaction type and fees.
+  pub fn new(request: TransactionRequest) -> Result<Self, SimulationError> {
     let transaction_type = simulation_type(&request);
+    if matches!(
+      transaction_type,
+      TransactionType::Ethereum(EthereumTransactionType::Authorization)
+    ) && !matches!(request.action, Action::Call(_))
+    {
+      return Err(SimulationError::InvalidInput(
+        "authorization list transactions require a destination address".into(),
+      ));
+    }
     let fees = simulation_fees(&request, transaction_type)?;
     Ok(Self {
       request,
@@ -131,13 +141,14 @@ impl SimulationInput<'_, '_> {
 }
 
 impl<'a> Simulation<'a> {
-  pub(crate) fn new(
+  /// Prepares an isolated simulation from a validated [`SimulationRequest`].
+  pub fn new(
     machine: &'a Machine,
     database: Box<dyn Database + 'static>,
     env: SimulationEnv,
     request: SimulationRequest,
-    overrides: VirtualExecutionOverrides,
-  ) -> Result<Self, VirtualExecutionError> {
+    overrides: SimulationOverrides,
+  ) -> Result<Self, SimulationError> {
     Self::prepare(
       machine,
       database,
@@ -148,18 +159,18 @@ impl<'a> Simulation<'a> {
   }
 
   /// Uses the sender, nonce, type and fees already chosen by node preparation.
-  pub(crate) fn for_estimation(
+  pub fn for_estimation(
     machine: &'a Machine,
     database: Box<dyn Database + 'static>,
     env: SimulationEnv,
     template: &TransactionTemplate<'_>,
-  ) -> Result<Self, VirtualExecutionError> {
+  ) -> Result<Self, SimulationError> {
     Self::prepare(
       machine,
       database,
       env,
       SimulationInput::Submission(template),
-      VirtualExecutionOverrides::default(),
+      SimulationOverrides::default(),
     )
   }
 
@@ -168,21 +179,20 @@ impl<'a> Simulation<'a> {
     database: Box<dyn Database + 'static>,
     sim_env: SimulationEnv,
     input: SimulationInput<'_, '_>,
-    overrides: VirtualExecutionOverrides,
-  ) -> Result<Self, VirtualExecutionError> {
+    overrides: SimulationOverrides,
+  ) -> Result<Self, SimulationError> {
     let request = input.request();
     let sender = input.sender();
     let options = input.options();
-    let epoch_height = sim_env
-      .parent_epoch_height
-      .checked_add(1)
-      .ok_or(VirtualExecutionError::EpochHeightExhausted)?;
+    let epoch_height = sim_env.parent_epoch_height.checked_add(1).ok_or_else(|| {
+      SimulationError::Limit("the parent epoch height cannot advance for simulation".into())
+    })?;
     let params = machine.params();
     // Raw pivot gas also covers epochs with no eSpace packing allowance.
     let default_gas = overrides.environment.gas_limit.unwrap_or(sim_env.gas_limit);
     let gas = request.gas.unwrap_or(default_gas);
     let storage_limit = request.storage_limit().unwrap_or(u64::MAX);
-    let VirtualExecutionOverrides {
+    let SimulationOverrides {
       state: state_overrides,
       environment,
     } = overrides;
@@ -313,7 +323,7 @@ fn simulation_type(request: &TransactionRequest) -> TransactionType {
 fn simulation_fees(
   request: &TransactionRequest,
   transaction_type: TransactionType,
-) -> Result<TransactionFees, VirtualExecutionError> {
+) -> Result<TransactionFees, SimulationError> {
   if request.space() == Space::Native {
     return Ok(if transaction_type.has_dynamic_fee() {
       TransactionFees {
@@ -341,10 +351,9 @@ fn simulation_fees(
   let gas_price = request.max_fee_per_gas.unwrap_or_default();
   let priority_fee = request.max_priority_fee_per_gas.unwrap_or(gas_price);
   if priority_fee > gas_price {
-    return Err(VirtualExecutionError::InvalidFees {
-      max_fee: gas_price,
-      priority_fee,
-    });
+    return Err(SimulationError::InvalidInput(format!(
+      "maxPriorityFeePerGas {priority_fee} exceeds maxFeePerGas {gas_price}"
+    )));
   }
   Ok(TransactionFees {
     gas_price,

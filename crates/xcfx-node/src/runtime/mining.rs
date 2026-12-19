@@ -9,21 +9,22 @@ use thiserror::Error;
 use crate::{
   block_producer::{RuntimeBlock, produce_block},
   chain::ChainHistory,
-  chain_spec::ChainSpec,
   execution::{EpochExecutionError, ExecutionCommitment},
   fork::ForkReadError,
   production_environment::{
     BlockTimestamp, PreparedProductionEnvironment, ProductionEnvironment, ProductionTimeError,
   },
   rewards::RewardSettlementError,
-  runtime_transaction::RuntimeTransaction,
   state::{StateError, state_version::StateVersion},
-  transaction_ingress::TransactionValidationContext,
   transaction_pool::TransactionPool,
   transaction_selector::{
     BlockTransactionSelection, TransactionSelection, TransactionSelectionLimits,
     select_transactions,
   },
+};
+use xcfx_execution::{
+  chain_spec::ChainSpec, runtime_transaction::RuntimeTransaction,
+  transaction_validation::TransactionValidationContext,
 };
 
 use super::{
@@ -254,8 +255,8 @@ impl NodeRuntime {
     )?;
 
     let state = open_state_version(execution_state)?;
-    let spec = self.chain_spec.machine().spec(block_number, epoch_height);
-    let validation = TransactionValidationContext::new(params, &spec, epoch_height);
+    let validation =
+      TransactionValidationContext::new(self.chain_spec.machine(), block_number, epoch_height);
     let (candidates, transactions_to_drop) = prepare_pool_transactions(&state, pool, &validation)?;
 
     let selection = select_transactions(

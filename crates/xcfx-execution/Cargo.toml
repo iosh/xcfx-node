@@ -1,0 +1,33 @@
+[package]
+name = "xcfx-execution"
+description = "Synchronous Conflux transaction validation, simulation, and tracing for xcfx-node"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+xcfx-state.workspace = true
+cfx-addr.workspace = true
+cfx-executor.workspace = true
+cfx-internal-common.workspace = true
+cfx-parameters.workspace = true
+cfx-parity-trace-types.workspace = true
+cfx-rpc-eth-types.workspace = true
+cfx-statedb.workspace = true
+cfx-types.workspace = true
+cfx-vm-interpreter.workspace = true
+cfx-vm-types.workspace = true
+keccak-hash.workspace = true
+primitives.workspace = true
+rlp.workspace = true
+serde.workspace = true
+solidity-abi.workspace = true
+thiserror.workspace = true
+typemap.workspace = true
+
+[dev-dependencies]
+cfxkey.workspace = true
+hex-literal.workspace = true

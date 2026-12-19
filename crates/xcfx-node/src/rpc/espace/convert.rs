@@ -17,9 +17,11 @@ use crate::{
   rpc::{operation::RpcResult, protocol::RpcError},
   rpc_client::EthereumBlock,
   runtime::{RuntimeSimulationError, RuntimeTransactionError, StateQueryError},
-  runtime_transaction::{RuntimeTransaction, created_contract_address},
   signing::MessageSigningError,
-  virtual_execution::{AccessListResult, TransactionEstimate},
+};
+use xcfx_execution::{
+  runtime_transaction::{RuntimeTransaction, created_contract_address},
+  simulation::{AccessListResult, TransactionEstimate},
 };
 
 use super::error::{execution_error, fork_error, simulation_error, state_error, transaction_error};
@@ -176,7 +178,7 @@ pub(in crate::rpc) fn local_header(block: &EspaceBlockView) -> Header {
     .transactions()
     .map(|transaction| match transaction.transaction() {
       EspaceTransactionRef::Phantom(transaction) => transaction.rlp_size(),
-      EspaceTransactionRef::Original(transaction) => match transaction.fork_transaction() {
+      EspaceTransactionRef::Original(transaction) => match transaction.signed_transaction() {
         Some(transaction) => transaction.rlp_size(),
         None => {
           let raw = transaction.query_raw();
@@ -274,7 +276,7 @@ pub(in crate::rpc) fn runtime_transaction(
   block_info: (Option<H256>, Option<U64>, Option<U256>),
   exec_info: (Option<U64>, Option<cfx_types::Address>),
 ) -> RpcTransaction {
-  if let Some(signed) = transaction.fork_transaction() {
+  if let Some(signed) = transaction.signed_transaction() {
     return RpcTransaction::from_signed(signed, block_info, exec_info);
   }
   let unsigned = transaction.transaction();

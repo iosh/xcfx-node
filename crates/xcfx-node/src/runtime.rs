@@ -17,7 +17,6 @@ use mining::PreparedBlock;
 use crate::{
   block_producer::RuntimeBlock,
   chain::{BlockGraph, ChainHistory, ChainHistoryCheckpoint, EpochExecutionView, EpochRecord},
-  chain_spec::ChainSpec,
   execution::{
     DeferredStateValidity, ExecutionCommitment, TransactionExecutionDisposition,
     execute_ordered_epoch,
@@ -29,14 +28,12 @@ use crate::{
     ProductionDefaults, ProductionEnvironment, ProductionTimeError, block_gas_limit_bounds,
   },
   rewards::PendingRewardSettlement,
-  runtime_transaction::RuntimeTransaction,
   signing::{ImpersonationState, SigningKeys},
   state::{
     StateError, StateResult,
     state_version::{CommittedStateVersion, StateVersion},
   },
   state_overlay::{StateControlBatch, StateControlPreparationError, StateOverlay},
-  transaction_ingress::TransactionValidationContext,
   transaction_pool::{
     AccountKey, TransactionPool, TransactionPoolCheckpoint, TransactionPoolPolicy,
   },
@@ -79,6 +76,10 @@ use std::{
 use thiserror::Error;
 pub(crate) use trace::RuntimeTraceError;
 pub(crate) use transactions::RuntimeTransactionError;
+use xcfx_execution::{
+  chain_spec::ChainSpec, runtime_transaction::RuntimeTransaction,
+  transaction_validation::TransactionValidationContext,
+};
 use xcfx_state::{State, balance::BalanceChangeError};
 
 static NEXT_RUNTIME_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
@@ -363,7 +364,7 @@ impl NodeRuntime {
       allocations,
       header,
       &pos_definition,
-      config.chain_spec.pos_state_config(),
+      &crate::pos::default_pos_state_config(),
     )?;
 
     Ok(Self::from_initial(
@@ -418,10 +419,11 @@ impl NodeRuntime {
     }
     let history = &self.runtime_state.history;
     let head = history.head_record();
-    let machine = self.chain_spec.machine();
-    let spec = machine.spec(head.pivot_block_number(), head.epoch_height());
-    let validation =
-      TransactionValidationContext::new(machine.params(), &spec, head.epoch_height());
+    let validation = TransactionValidationContext::new(
+      self.chain_spec.machine(),
+      head.pivot_block_number(),
+      head.epoch_height(),
+    );
     let state = self
       .open_effective_state_for_reading()
       .map_err(|_| "restored transaction pool state is unavailable")?;
@@ -434,7 +436,7 @@ impl NodeRuntime {
         return Err("restored pool contains a mined or stale transaction");
       }
       validation
-        .validate_runtime_for_pool_admission(tx)
+        .validate_for_pool_admission(tx)
         .map_err(|_| "restored pool contains an invalid transaction")?;
     }
     Ok(())

@@ -1,16 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cfx_executor::observer::{OpcodeTracer, SetAuthTracer};
-use xcfx_state::State;
-
 use cfx_parity_trace_types::{SetAuth, SetAuthOutcome};
 use cfx_types::{Address, AddressSpaceUtil, H256, u256_to_address_be, u256_to_h256_be};
 use cfx_vm_interpreter::instructions::Instruction;
 use cfx_vm_types::InterpreterInfo;
 use primitives::{AccessList, AccessListItem, extract_7702_payload};
+use xcfx_state::State;
 
 #[derive(Debug)]
-pub(in crate::virtual_execution) struct AccessListObserver {
+pub(in crate::simulation) struct AccessListObserver {
   excluded: BTreeSet<Address>,
   touched: BTreeMap<Address, BTreeSet<H256>>,
   call_targets: BTreeSet<Address>,
@@ -18,7 +17,7 @@ pub(in crate::virtual_execution) struct AccessListObserver {
 }
 
 impl AccessListObserver {
-  pub(in crate::virtual_execution) fn new(seed: &AccessList, excluded: BTreeSet<Address>) -> Self {
+  pub(in crate::simulation) fn new(seed: &AccessList, excluded: BTreeSet<Address>) -> Self {
     let mut touched = BTreeMap::<Address, BTreeSet<H256>>::new();
     for item in seed {
       if excluded.contains(&item.address) {
@@ -38,7 +37,7 @@ impl AccessListObserver {
   }
 
   /// Resolves implicit code accesses against the restored, prepared state.
-  pub(in crate::virtual_execution) fn into_access_list(
+  pub(in crate::simulation) fn into_access_list(
     mut self,
     prepared_state: &State<'_>,
   ) -> cfx_statedb::Result<AccessList> {
@@ -80,10 +79,13 @@ impl OpcodeTracer for AccessListObserver {
       return;
     };
     let stack = interp.stack();
-    use Instruction::*;
     match instruction {
-      SLOAD | SSTORE => {
-        let required = if instruction == SSTORE { 2 } else { 1 };
+      Instruction::SLOAD | Instruction::SSTORE => {
+        let required = if instruction == Instruction::SSTORE {
+          2
+        } else {
+          1
+        };
         if stack.len() >= required {
           self
             .touched
@@ -92,14 +94,25 @@ impl OpcodeTracer for AccessListObserver {
             .insert(u256_to_h256_be(stack[stack.len() - 1]));
         }
       }
-      BALANCE | EXTCODESIZE | EXTCODEHASH | SUICIDE | EXTCODECOPY => {
-        let required = if instruction == EXTCODECOPY { 4 } else { 1 };
+      Instruction::BALANCE
+      | Instruction::EXTCODESIZE
+      | Instruction::EXTCODEHASH
+      | Instruction::SUICIDE
+      | Instruction::EXTCODECOPY => {
+        let required = if instruction == Instruction::EXTCODECOPY {
+          4
+        } else {
+          1
+        };
         if stack.len() >= required {
           self.touch_account(u256_to_address_be(stack[stack.len() - 1]));
         }
       }
-      CALL | CALLCODE | DELEGATECALL | STATICCALL => {
-        let required = if matches!(instruction, CALL | CALLCODE) {
+      Instruction::CALL
+      | Instruction::CALLCODE
+      | Instruction::DELEGATECALL
+      | Instruction::STATICCALL => {
+        let required = if matches!(instruction, Instruction::CALL | Instruction::CALLCODE) {
           7
         } else {
           6

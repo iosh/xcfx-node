@@ -1,6 +1,6 @@
 //! Assembly of protocol transactions from resolved fields.
 
-use cfx_types::{AddressWithSpace, U256};
+use cfx_types::{AddressWithSpace, Space, U256};
 use primitives::{
   Action, Transaction,
   transaction::{
@@ -12,14 +12,21 @@ use primitives::{
 
 use super::{EthereumTransactionType, NativeTransactionType, TransactionRequest};
 
-#[derive(Clone, Copy)]
-pub(crate) enum TransactionType {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransactionType {
   Native(NativeTransactionType),
   Ethereum(EthereumTransactionType),
 }
 
 impl TransactionType {
-  pub(crate) fn has_dynamic_fee(self) -> bool {
+  pub fn space(self) -> Space {
+    match self {
+      Self::Native(_) => Space::Native,
+      Self::Ethereum(_) => Space::Ethereum,
+    }
+  }
+
+  pub fn has_dynamic_fee(self) -> bool {
     matches!(
       self,
       Self::Native(NativeTransactionType::DynamicFee)
@@ -30,35 +37,56 @@ impl TransactionType {
   }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct TransactionFees {
-  // A fixed price for legacy/access-list transactions, otherwise the fee cap.
-  pub(crate) gas_price: U256,
-  pub(crate) priority_fee: U256,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TransactionFees {
+  /// A fixed price for legacy/access-list transactions, otherwise the fee cap.
+  pub gas_price: U256,
+  pub priority_fee: U256,
 }
 
-pub(crate) struct TransactionFields {
-  pub(crate) sender: AddressWithSpace,
-  pub(crate) nonce: U256,
-  pub(crate) chain_id: u32,
-  pub(crate) epoch_height: u64,
-  pub(crate) fees: TransactionFees,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TransactionFields {
+  pub sender: AddressWithSpace,
+  pub nonce: U256,
+  pub chain_id: u32,
+  pub epoch_height: u64,
+  pub fees: TransactionFees,
 }
 
 /// An immutable preparation result shared by submission estimation and final
 /// assembly. Only gas and Core storage limits remain for the owning operation.
-pub(crate) struct TransactionTemplate<'a> {
+#[derive(Debug)]
+pub struct TransactionTemplate<'a> {
   request: &'a TransactionRequest,
   transaction_type: TransactionType,
   fields: TransactionFields,
 }
 
 impl<'a> TransactionTemplate<'a> {
-  pub(crate) fn new(
+  /// Constructs an assembly template for an already-validated request.
+  pub fn new(
     request: &'a TransactionRequest,
     transaction_type: TransactionType,
     fields: TransactionFields,
   ) -> Self {
+    assert_eq!(
+      request.space(),
+      transaction_type.space(),
+      "transaction request space must match transaction type space"
+    );
+    assert_eq!(
+      fields.sender.space,
+      request.space(),
+      "transaction sender space must match transaction request space"
+    );
+    assert!(
+      !matches!(
+        transaction_type,
+        TransactionType::Ethereum(EthereumTransactionType::Authorization)
+      ) || matches!(request.action, Action::Call(_)),
+      "authorization list transactions require a destination address"
+    );
+
     Self {
       request,
       transaction_type,
@@ -66,19 +94,19 @@ impl<'a> TransactionTemplate<'a> {
     }
   }
 
-  pub(crate) fn request(&self) -> &TransactionRequest {
+  pub fn request(&self) -> &TransactionRequest {
     self.request
   }
 
-  pub(crate) fn sender(&self) -> AddressWithSpace {
+  pub fn sender(&self) -> AddressWithSpace {
     self.fields.sender
   }
 
-  pub(crate) fn nonce(&self) -> U256 {
+  pub fn nonce(&self) -> U256 {
     self.fields.nonce
   }
 
-  pub(crate) fn build(&self, gas: U256, storage_limit: u64) -> Transaction {
+  pub fn build(&self, gas: U256, storage_limit: u64) -> Transaction {
     let TransactionFields {
       nonce,
       chain_id,
@@ -169,7 +197,7 @@ impl<'a> TransactionTemplate<'a> {
           }),
           EthereumTransactionType::Authorization => {
             let Action::Call(destination) = action else {
-              unreachable!("request conversion requires a destination for authorization lists")
+              unreachable!("TransactionTemplate::new requires a Call destination for EIP-7702")
             };
             EthereumTransaction::Eip7702(Eip7702Transaction {
               nonce,

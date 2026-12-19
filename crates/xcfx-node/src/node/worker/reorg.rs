@@ -11,10 +11,10 @@ use crate::{
   runtime::{
     BlockRegistration, BlockTransactionInput, BranchBlockRequest, ChainChange, ReorgError,
   },
-  transaction_request::{NativeTransactionRequest, TransactionRequest},
 };
+use xcfx_execution::transaction_request::TransactionRequest;
 
-use super::NodeCall;
+use super::{NodeCall, core::NativeTransactionRequest};
 
 /// Keeps Core address networks until the operation reaches the instance owner.
 pub(crate) enum TransactionInput {

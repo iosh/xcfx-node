@@ -11,10 +11,11 @@ use serde::{
 };
 
 use crate::{
+  node::NativeTransactionRequest,
   runtime::{EpochSelector, StateSelector},
-  transaction_request::{
-    NativeTransactionRequest, NativeTransactionType, RequestSpace, TransactionRequest,
-  },
+};
+use xcfx_execution::transaction_request::{
+  NativeTransactionType, RequestSpace, TransactionRequest,
 };
 
 pub(super) fn state_selector(selector: Option<BlockHashOrEpochNumber>) -> StateSelector {

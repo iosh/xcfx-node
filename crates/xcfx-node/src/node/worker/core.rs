@@ -26,13 +26,36 @@ use crate::{
     EpochSelector, FeeQueryError, RuntimeSimulationError, RuntimeTransactionError, StateQueryError,
     StateSelectionError, StateSelector,
   },
-  runtime_transaction::RuntimeTransaction,
   signing::MessageSigningError,
-  transaction_request::{NativeTransactionRequest, TransactionRequest},
-  virtual_execution::TransactionEstimate,
+};
+use xcfx_execution::{
+  runtime_transaction::RuntimeTransaction, simulation::TransactionEstimate,
+  transaction_request::TransactionRequest,
 };
 
 use super::NodeCall;
+
+/// A normalized Native request paired with its sender/destination address network.
+/// The RPC adapter rejects inconsistent networks before constructing it.
+pub(crate) struct NativeTransactionRequest {
+  request: TransactionRequest,
+  network: Option<Network>,
+}
+
+impl NativeTransactionRequest {
+  pub(crate) fn new(request: TransactionRequest, network: Option<Network>) -> Self {
+    assert_eq!(
+      request.space(),
+      Space::Native,
+      "a Native request must carry Native transaction fields"
+    );
+    Self { request, network }
+  }
+
+  pub(crate) fn into_parts(self) -> (TransactionRequest, Option<Network>) {
+    (self.request, self.network)
+  }
+}
 
 pub(crate) enum CoreBlock {
   Local(MinedBlockView),

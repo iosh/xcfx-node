@@ -115,7 +115,7 @@ pub(super) fn load(
     (StatesFile::Mpt { entries }, None) => {
       let pos = PosContext::Full(Arc::new(bootstrap_genesis_pos_state(
         &GenesisPosDefinition::default(),
-        config.chain_spec.pos_state_config(),
+        &crate::pos::default_pos_state_config(),
         PivotBlockDecision {
           height: 0,
           block_hash: origin.epoch_id(),

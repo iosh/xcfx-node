@@ -8,9 +8,9 @@ use crate::{
     AccountPoolTransactions, CorePoolStatus, PoolAccountInfo, PoolContent, PoolQueryScope,
     PoolTransactionInfo,
   },
-  runtime_transaction::RuntimeTransaction,
   state::{StateError, StateResult},
 };
+use xcfx_execution::runtime_transaction::RuntimeTransaction;
 
 use super::{CoreStateQueryError, NodeCall};
 

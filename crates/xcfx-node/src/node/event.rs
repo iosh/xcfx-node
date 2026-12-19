@@ -7,10 +7,10 @@ use crate::{
   fork::HiddenWhitelistRead,
   logs::{LogFilterInput, LogQueryError},
   runtime::{ChainChange, RuntimeCommitOutcome},
-  runtime_transaction::RuntimeTransaction,
 };
 use cfx_addr::Network;
 use primitives::filter::LogFilterParams;
+use xcfx_execution::runtime_transaction::RuntimeTransaction;
 
 use super::{CallId, MiningCause, MiningError};
 

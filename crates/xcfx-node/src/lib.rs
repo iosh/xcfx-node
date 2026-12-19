@@ -2,7 +2,6 @@
 
 mod block_producer;
 mod chain;
-mod chain_spec;
 mod config;
 mod execution;
 mod fee_history;
@@ -18,20 +17,14 @@ mod rewards;
 mod rpc;
 mod rpc_client;
 mod runtime;
-mod runtime_transaction;
 mod server;
 mod signing;
 mod state;
 mod state_file;
 mod state_overlay;
-mod tracing;
-mod transaction_ingress;
 mod transaction_pool;
-mod transaction_request;
 mod transaction_selector;
-mod virtual_execution;
 
-pub use chain_spec::ChainIds;
 pub use config::{AccountConfig, ForkOptions, LogColor, MiningMode, NodeConfig};
 pub use fork::{ForkCacheConfig, ForkEpoch};
 pub use node::{ForkInfo, NodeError, NodeInfo, ProductionInfo, RequestError};
@@ -44,6 +37,7 @@ pub use signing::{
   SigningKeyConflict,
 };
 pub use state_file::{StateDumpError, StateFileConfig, StateLoadError};
+pub use xcfx_execution::chain_spec::ChainIds;
 
 /// Identifies the Rust product code included in the current build.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

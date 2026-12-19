@@ -26,12 +26,14 @@ use crate::{
   mpt::indexed_mpt_root,
   pos::PosContext,
   rewards::{PendingRewardSettlement, RewardSettlementError, SettledEpochReward},
-  runtime_transaction::RuntimeTransaction,
   state::{
     StateError, StateResult,
     state_version::{CommittedStateVersion, StateCandidate, StateVersion},
   },
-  tracing::{ExecutionTrace, TraceCollector},
+};
+use xcfx_execution::{
+  runtime_transaction::RuntimeTransaction,
+  trace::{ExecutionTrace, TraceCollector},
 };
 
 /// Known Header summaries for one execution position.
@@ -229,7 +231,7 @@ fn execute_runtime_transaction_with_observer<O: ExecutiveObserver>(
   transaction: &RuntimeTransaction,
   observer: O,
 ) -> StateResult<ExecutionOutcome> {
-  transaction.with_fork_transaction(|executor_transaction| {
+  transaction.with_signed_transaction(|executor_transaction| {
     ExecutiveContext::new(state, env, machine, spec)
       .transact(
         executor_transaction,
@@ -580,21 +582,18 @@ pub(crate) fn replay_epoch_traces(
         state.burn_by_cip1559(burnt_fee);
       }
 
+      env.accumulated_gas_used += outcome.gas_used();
+
       if should_trace {
         let maybe_traced = match outcome {
           ExecutionOutcome::Finished(mut executed)
           | ExecutionOutcome::ExecutionErrorBumpNonce(_, mut executed) => {
             let tx_gas_used = executed.gas_used;
             let trace = ExecutionTrace::take_from_executed(&mut executed);
-            let outcome_for_receipt = ExecutionOutcome::Finished(executed);
-            let _ = outcome_for_receipt.make_receipt(&mut env.accumulated_gas_used, &spec);
             Some((tx_gas_used, trace))
           }
           ExecutionOutcome::NotExecutedDrop(_)
-          | ExecutionOutcome::NotExecutedToReconsiderPacking(_) => {
-            let _ = outcome.make_receipt(&mut env.accumulated_gas_used, &spec);
-            None
-          }
+          | ExecutionOutcome::NotExecutedToReconsiderPacking(_) => None,
         };
 
         if let Some((tx_gas_used, trace)) = maybe_traced {
@@ -610,8 +609,6 @@ pub(crate) fn replay_epoch_traces(
         if matches!(target, ReplayTarget::SingleTransaction { .. }) {
           return Ok(results);
         }
-      } else {
-        let _ = outcome.make_receipt(&mut env.accumulated_gas_used, &spec);
       }
     }
 

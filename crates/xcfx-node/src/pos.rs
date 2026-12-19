@@ -22,6 +22,12 @@ use primitives::{pos::PosBlockId, transaction::native_transaction::NativeTransac
 
 pub(crate) const GENESIS_POS_REFERENCE: PosBlockId = H256([0; 32]);
 
+/// Local development instances share the default PoS configuration until
+/// per-instance PoS advancement is explicitly configured.
+pub(crate) fn default_pos_state_config() -> PosStateConfig {
+  PosStateConfig::default()
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct PosEnvInput {
   pub(crate) pos_view: u64,

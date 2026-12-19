@@ -1,6 +1,5 @@
 //! Differential checks against Conflux's default State over the same MPT.
 use super::mpt_state::{MptStateCandidate, MptStateVersion};
-use crate::chain_spec::{ChainIds, ChainSpec};
 use cfx_executor::{
   execution_state::ExecutionState,
   executive::{ExecutionOutcome, ExecutiveContext, TransactOptions, TransactSettings},
@@ -22,6 +21,7 @@ use std::sync::{
   Arc, Mutex,
   atomic::{AtomicBool, Ordering},
 };
+use xcfx_execution::chain_spec::{ChainIds, ChainSpec};
 use xcfx_state::{
   State,
   database::{Database, MptDatabase},

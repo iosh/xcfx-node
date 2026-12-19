@@ -24,7 +24,8 @@ use tokio::sync::{mpsc, watch};
 use tower_service::Service;
 use xcfx_state::database::StorageEntry;
 
-use crate::{chain_spec::ChainIds, rpc_client::ConfluxRpcClient};
+use crate::rpc_client::ConfluxRpcClient;
+use xcfx_execution::chain_spec::ChainIds;
 
 use super::{
   ForkBase, ForkClient, ForkReadError, NetworkIdentity, StateValue,

@@ -8,8 +8,8 @@ use xcfx_state::State;
 use crate::{
   chain::{EspaceBlockView, EspaceTransactionView},
   fork::{ForkClient, HistoryBlockId},
-  runtime_transaction::RuntimeTransaction,
 };
+use xcfx_execution::runtime_transaction::RuntimeTransaction;
 
 use super::{EpochSelector, NodeRuntime, StateQueryError, StateSelector, StateSource};
 

@@ -10,14 +10,14 @@ use super::{ExecutionTrace, TraceFrame};
 
 /// Configuration for the Geth `callTracer`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct CallTracerConfig {
-  pub(crate) only_top_call: bool,
-  pub(crate) with_log: bool,
+pub struct CallTracerConfig {
+  pub only_top_call: bool,
+  pub with_log: bool,
 }
 
 /// Supported built-in Geth tracers for `debug_trace*`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum GethTracer {
+pub enum GethTracer {
   Call(CallTracerConfig),
   FourByte,
   Noop,
@@ -26,15 +26,15 @@ pub(crate) enum GethTracer {
 /// One block-level trace entry for `debug_traceBlockByNumber` / `debug_traceBlockByHash`.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct BlockTraceResult {
-  pub(crate) tx_hash: H256,
-  pub(crate) result: GethTraceOutput,
+pub struct BlockTraceResult {
+  pub tx_hash: H256,
+  pub result: GethTraceOutput,
 }
 
 /// Serialized result returned by `debug_traceTransaction` and `debug_traceCall`.
 #[derive(Clone, Debug)]
-pub(crate) enum GethTraceOutput {
-  Call(CallFrame),
+pub enum GethTraceOutput {
+  Call(Box<CallFrame>),
   FourByte(BTreeMap<String, u64>),
   Noop,
 }
@@ -43,14 +43,12 @@ impl GethTraceOutput {
   /// Formats a neutral `ExecutionTrace` according to `tracer`.
   /// `tx_gas_used` supplies the transaction's total gas used (including intrinsic gas)
   /// for Geth's root `callTracer` frame.
-  pub(crate) fn from_execution(
-    trace: &ExecutionTrace,
-    tx_gas_used: U256,
-    tracer: GethTracer,
-  ) -> Self {
+  pub fn from_execution(trace: &ExecutionTrace, tx_gas_used: U256, tracer: GethTracer) -> Self {
     match tracer {
       GethTracer::Noop => Self::Noop,
-      GethTracer::Call(config) => Self::Call(build_call_frame(trace, tx_gas_used, config)),
+      GethTracer::Call(config) => {
+        Self::Call(Box::new(build_call_frame(trace, tx_gas_used, config)))
+      }
       GethTracer::FourByte => Self::FourByte(four_byte_counts(trace)),
     }
   }
@@ -71,37 +69,37 @@ impl Serialize for GethTraceOutput {
 
 /// Geth `callTracer` log entry.
 #[derive(Clone, Debug, Serialize)]
-pub(crate) struct CallLog {
-  pub(crate) address: Address,
-  pub(crate) topics: Vec<H256>,
-  pub(crate) data: Bytes,
-  pub(crate) position: U64,
+pub struct CallLog {
+  pub address: Address,
+  pub topics: Vec<H256>,
+  pub data: Bytes,
+  pub position: U64,
 }
 
 /// Geth `callTracer` frame.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CallFrame {
+pub struct CallFrame {
   #[serde(rename = "type")]
-  pub(crate) kind: &'static str,
-  pub(crate) from: Address,
+  pub kind: &'static str,
+  pub from: Address,
   #[serde(skip_serializing_if = "Option::is_none")]
-  pub(crate) to: Option<Address>,
+  pub to: Option<Address>,
   #[serde(skip_serializing_if = "Option::is_none")]
-  pub(crate) value: Option<U256>,
-  pub(crate) gas: U256,
-  pub(crate) gas_used: U256,
-  pub(crate) input: Bytes,
+  pub value: Option<U256>,
+  pub gas: U256,
+  pub gas_used: U256,
+  pub input: Bytes,
   #[serde(skip_serializing_if = "Option::is_none")]
-  pub(crate) output: Option<Bytes>,
+  pub output: Option<Bytes>,
   #[serde(skip_serializing_if = "Option::is_none")]
-  pub(crate) error: Option<String>,
+  pub error: Option<String>,
   #[serde(skip_serializing_if = "Option::is_none")]
-  pub(crate) revert_reason: Option<String>,
+  pub revert_reason: Option<String>,
   #[serde(skip_serializing_if = "Vec::is_empty")]
-  pub(crate) calls: Vec<CallFrame>,
+  pub calls: Vec<CallFrame>,
   #[serde(skip_serializing_if = "Vec::is_empty")]
-  pub(crate) logs: Vec<CallLog>,
+  pub logs: Vec<CallLog>,
 }
 
 fn build_call_frame(

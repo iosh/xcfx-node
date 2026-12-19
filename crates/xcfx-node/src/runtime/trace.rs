@@ -8,12 +8,12 @@ use crate::{
   chain::EspaceTransactionRef,
   execution::{EpochReplayContext, ReplayTarget, ReplayedTrace, replay_epoch_traces},
   state::StateError,
-  tracing::{
-    geth::{BlockTraceResult, GethTraceOutput, GethTracer},
-    parity::{
-      CoreLocalizedTrace, CoreTraceLocation, EspaceLocalizedTrace, EspaceTraceLocation,
-      core_localized_traces, espace_localized_traces,
-    },
+};
+use xcfx_execution::trace::{
+  geth::{BlockTraceResult, GethTraceOutput, GethTracer},
+  parity::{
+    CoreLocalizedTrace, CoreTraceLocation, EspaceLocalizedTrace, EspaceTraceLocation,
+    core_localized_traces, espace_localized_traces,
   },
 };
 
@@ -27,21 +27,15 @@ pub(crate) enum RuntimeTraceError {
   #[error("block not found")]
   BlockNotFound,
 
-  #[error("cannot trace remote fork history before the local fork baseline")]
-  RemoteForkHistoryUnsupported,
-
-  #[error("cannot trace cross-space phantom transactions")]
-  PhantomTransactionUnsupported,
-
-  #[error("historical state for epoch {0} is no longer retained")]
-  HistoricalStateUnavailable(BlockHeight),
-
-  #[error("epoch {0} has no local execution artifacts")]
-  GenesisOrUnrepayableEpoch(BlockHeight),
+  #[error("{0}")]
+  Unavailable(String),
 
   #[error("trace replay state access failed: {0}")]
   State(#[from] StateError),
 }
+
+const REMOTE_FORK_HISTORY_UNSUPPORTED: &str =
+  "cannot trace remote fork history before the local fork baseline";
 
 struct LocatedEspaceTransaction {
   epoch_height: BlockHeight,
@@ -222,7 +216,9 @@ impl NodeRuntime {
     let history = &self.runtime_state.history;
     let Some(mined) = history.mined_transaction_by_hash(&tx_hash) else {
       if self.reset_state.origin_record().fork_client().is_some() {
-        return Err(RuntimeTraceError::RemoteForkHistoryUnsupported);
+        return Err(RuntimeTraceError::Unavailable(
+          REMOTE_FORK_HISTORY_UNSUPPORTED.into(),
+        ));
       }
       return Ok(None);
     };
@@ -235,9 +231,9 @@ impl NodeRuntime {
     let epoch_record = history
       .epoch_at_height(height)
       .ok_or(RuntimeTraceError::BlockNotFound)?;
-    let artifacts = epoch_record
-      .artifacts()
-      .ok_or(RuntimeTraceError::GenesisOrUnrepayableEpoch(height))?;
+    let artifacts = epoch_record.artifacts().ok_or_else(|| {
+      RuntimeTraceError::Unavailable(format!("epoch {height} has no local execution artifacts"))
+    })?;
 
     let target_block_hash = mined.block().hash();
     let Some((block_index, tx_index)) =
@@ -286,7 +282,9 @@ impl NodeRuntime {
     let history = &self.runtime_state.history;
     let Some(mined_block) = history.mined_block_by_hash(&block_hash) else {
       if self.reset_state.origin_record().fork_client().is_some() {
-        return Err(RuntimeTraceError::RemoteForkHistoryUnsupported);
+        return Err(RuntimeTraceError::Unavailable(
+          REMOTE_FORK_HISTORY_UNSUPPORTED.into(),
+        ));
       }
       return Ok(None);
     };
@@ -299,9 +297,9 @@ impl NodeRuntime {
     let epoch_record = history
       .epoch_at_height(height)
       .ok_or(RuntimeTraceError::BlockNotFound)?;
-    let artifacts = epoch_record
-      .artifacts()
-      .ok_or(RuntimeTraceError::GenesisOrUnrepayableEpoch(height))?;
+    let artifacts = epoch_record.artifacts().ok_or_else(|| {
+      RuntimeTraceError::Unavailable(format!("epoch {height} has no local execution artifacts"))
+    })?;
 
     let Some(block_index) = artifacts
       .ordered_blocks()
@@ -330,7 +328,9 @@ impl NodeRuntime {
     if let Some(client) = initial.fork_client()
       && height <= client.base().epoch_height
     {
-      return Err(RuntimeTraceError::RemoteForkHistoryUnsupported);
+      return Err(RuntimeTraceError::Unavailable(
+        REMOTE_FORK_HISTORY_UNSUPPORTED.into(),
+      ));
     }
 
     if height == initial.epoch_height() {
@@ -380,7 +380,9 @@ impl NodeRuntime {
     let history = &self.runtime_state.history;
     let Some(view) = history.mined_espace_transaction_by_hash(&tx_hash) else {
       if self.reset_state.origin_record().fork_client().is_some() {
-        return Err(RuntimeTraceError::RemoteForkHistoryUnsupported);
+        return Err(RuntimeTraceError::Unavailable(
+          REMOTE_FORK_HISTORY_UNSUPPORTED.into(),
+        ));
       }
       return Err(RuntimeTraceError::TransactionNotFound);
     };
@@ -393,7 +395,11 @@ impl NodeRuntime {
         let artifacts = history
           .epoch_at_height(epoch_height)
           .and_then(|record| record.artifacts())
-          .ok_or(RuntimeTraceError::GenesisOrUnrepayableEpoch(epoch_height))?;
+          .ok_or_else(|| {
+            RuntimeTraceError::Unavailable(format!(
+              "epoch {epoch_height} has no local execution artifacts"
+            ))
+          })?;
 
         let target_hash = original.hash();
         let (block_index, transaction_index) = artifacts
@@ -417,7 +423,9 @@ impl NodeRuntime {
           espace_position,
         })
       }
-      EspaceTransactionRef::Phantom(_) => Err(RuntimeTraceError::PhantomTransactionUnsupported),
+      EspaceTransactionRef::Phantom(_) => Err(RuntimeTraceError::Unavailable(
+        "cannot trace cross-space phantom transactions".into(),
+      )),
     }
   }
 
@@ -441,7 +449,9 @@ impl NodeRuntime {
         } else if self.runtime_state.graph.block(&hash).is_some() {
           return Err(RuntimeTraceError::BlockNotFound);
         } else if initial.fork_client().is_some() {
-          return Err(RuntimeTraceError::RemoteForkHistoryUnsupported);
+          return Err(RuntimeTraceError::Unavailable(
+            REMOTE_FORK_HISTORY_UNSUPPORTED.into(),
+          ));
         } else {
           return Err(RuntimeTraceError::BlockNotFound);
         }
@@ -451,7 +461,9 @@ impl NodeRuntime {
     if let Some(client) = initial.fork_client()
       && height <= client.base().epoch_height
     {
-      return Err(RuntimeTraceError::RemoteForkHistoryUnsupported);
+      return Err(RuntimeTraceError::Unavailable(
+        REMOTE_FORK_HISTORY_UNSUPPORTED.into(),
+      ));
     }
 
     if height == initial.epoch_height() {
@@ -475,18 +487,22 @@ impl NodeRuntime {
       .history
       .epoch_at_height(height)
       .ok_or(RuntimeTraceError::BlockNotFound)?;
-    let artifacts = epoch_record
-      .artifacts()
-      .ok_or(RuntimeTraceError::GenesisOrUnrepayableEpoch(height))?;
+    let artifacts = epoch_record.artifacts().ok_or_else(|| {
+      RuntimeTraceError::Unavailable(format!("epoch {height} has no local execution artifacts"))
+    })?;
 
-    let parent_height = height
-      .checked_sub(1)
-      .ok_or(RuntimeTraceError::GenesisOrUnrepayableEpoch(height))?;
+    let parent_height = height.checked_sub(1).ok_or_else(|| {
+      RuntimeTraceError::Unavailable(format!("epoch {height} has no local execution artifacts"))
+    })?;
     let parent_view = self
       .runtime_state
       .history
       .execution_view_at_height(parent_height)
-      .ok_or(RuntimeTraceError::HistoricalStateUnavailable(parent_height))?;
+      .ok_or_else(|| {
+        RuntimeTraceError::Unavailable(format!(
+          "historical state for epoch {parent_height} is no longer retained"
+        ))
+      })?;
 
     let execution_state = self
       .runtime_state

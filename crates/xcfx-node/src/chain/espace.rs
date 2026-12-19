@@ -11,7 +11,7 @@ use primitives::{
   block::BlockHeight, transaction::eth_transaction::Eip155Transaction,
 };
 
-use crate::runtime_transaction::RuntimeTransaction;
+use xcfx_execution::runtime_transaction::RuntimeTransaction;
 
 use super::{EpochArtifacts, EpochBlock, EpochRecord, EpochTransactionIndex};
 use phantom::{PhantomTransaction, recover_phantom};

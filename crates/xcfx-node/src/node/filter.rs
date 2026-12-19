@@ -17,8 +17,8 @@ use crate::{
     PendingTransactionFilter, visit_local_logs,
   },
   runtime::{ChainChange, EpochSelector, NodeRuntime},
-  runtime_transaction::RuntimeTransaction,
 };
+use xcfx_execution::runtime_transaction::RuntimeTransaction;
 
 pub(super) struct Filters {
   entries: HashMap<H128, Filter>,

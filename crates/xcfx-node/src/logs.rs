@@ -10,10 +10,8 @@ use primitives::{
 };
 use thiserror::Error;
 
-use crate::{
-  chain::EpochRecord, fork::ForkReadError, runtime::ChainChange,
-  runtime_transaction::RuntimeTransaction,
-};
+use crate::{chain::EpochRecord, fork::ForkReadError, runtime::ChainChange};
+use xcfx_execution::runtime_transaction::RuntimeTransaction;
 
 /// Normalized input plus the address network retained by Core's wire decoder.
 pub(crate) struct LogFilterInput {

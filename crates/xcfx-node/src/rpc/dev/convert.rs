@@ -6,7 +6,8 @@ use cfx_rpc_cfx_types::RpcAddress;
 use cfx_types::{Address, H256, Space, SpaceMap, U64, U256};
 use serde::Serialize;
 
-use crate::{chain_spec::ChainIds, config::MiningMode, logs::network, node};
+use crate::{config::MiningMode, logs::network, node};
+use xcfx_execution::chain_spec::ChainIds;
 
 use super::super::{client_version, core::convert::address};
 

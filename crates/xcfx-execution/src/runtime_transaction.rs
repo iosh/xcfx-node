@@ -14,7 +14,7 @@ use rlp::{Encodable, RlpStream};
 const IMPERSONATED_TRANSACTION_TAG: &[u8] = b"xcfx-node/impersonated/v1";
 
 /// Root creation address for a successful transaction, using its Space's rules.
-pub(crate) fn created_contract_address(
+pub fn created_contract_address(
   transaction: &Transaction,
   sender: Address,
   status: TransactionStatus,
@@ -61,7 +61,7 @@ pub(crate) fn fake_sign_for_execution(
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct RecoveredTransaction(Arc<SignedTransaction>);
+struct RecoveredTransaction(Arc<SignedTransaction>);
 
 impl RecoveredTransaction {
   fn new(mut transaction: SignedTransaction) -> Self {
@@ -82,7 +82,7 @@ impl RecoveredTransaction {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct ImpersonatedTransaction {
+struct ImpersonatedTransaction {
   transaction: Arc<Transaction>,
   sender: Address,
   hash: H256,
@@ -117,7 +117,7 @@ impl ImpersonatedTransaction {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct SystemTransaction(Arc<SignedTransaction>);
+struct SystemTransaction(Arc<SignedTransaction>);
 
 impl SystemTransaction {
   fn as_ref(&self) -> &SignedTransaction {
@@ -129,138 +129,171 @@ impl SystemTransaction {
   }
 }
 
+/// Provenance of a [`RuntimeTransaction`] inside the local execution runtime.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransactionOrigin {
+  Signed,
+  Impersonated,
+  System,
+}
+
 #[derive(Clone, Debug)]
-pub(crate) enum RuntimeTransaction {
+enum RuntimeTransactionKind {
   Signed(RecoveredTransaction),
   Impersonated(ImpersonatedTransaction),
   System(SystemTransaction),
 }
 
+/// Transaction carried through pool admission, selection, block execution, and persistence.
+#[derive(Clone, Debug)]
+pub struct RuntimeTransaction(RuntimeTransactionKind);
+
 impl RuntimeTransaction {
   /// Wraps a transaction whose signature and sender have been established by the caller.
-  pub(crate) fn from_recovered_signature(transaction: SignedTransaction) -> Self {
-    Self::Signed(RecoveredTransaction::new(transaction))
+  pub fn from_recovered_signature(transaction: SignedTransaction) -> Self {
+    Self(RuntimeTransactionKind::Signed(RecoveredTransaction::new(
+      transaction,
+    )))
   }
 
   /// Wraps a payload after the caller establishes its Runtime admission context.
   /// New submissions must check impersonation authorization; trusted replay may
   /// restore an already-admitted transaction without rechecking current state.
-  pub(crate) fn from_impersonated(transaction: Transaction, sender: Address) -> Self {
-    Self::Impersonated(ImpersonatedTransaction::new(Arc::new(transaction), sender))
+  pub fn from_impersonated(transaction: Transaction, sender: Address) -> Self {
+    Self(RuntimeTransactionKind::Impersonated(
+      ImpersonatedTransaction::new(Arc::new(transaction), sender),
+    ))
   }
 
   /// Wraps a transaction constructed by a controlled system path.
-  pub(crate) fn from_system(transaction: Arc<SignedTransaction>) -> Self {
-    Self::System(SystemTransaction(transaction))
+  pub fn from_system(transaction: Arc<SignedTransaction>) -> Self {
+    Self(RuntimeTransactionKind::System(SystemTransaction(
+      transaction,
+    )))
   }
 
-  pub(crate) fn sender(&self) -> Address {
-    match self {
-      Self::Signed(transaction) => transaction.as_ref().sender,
-      Self::Impersonated(transaction) => transaction.sender(),
-      Self::System(transaction) => transaction.as_ref().sender,
+  pub fn origin(&self) -> TransactionOrigin {
+    match self.0 {
+      RuntimeTransactionKind::Signed(_) => TransactionOrigin::Signed,
+      RuntimeTransactionKind::Impersonated(_) => TransactionOrigin::Impersonated,
+      RuntimeTransactionKind::System(_) => TransactionOrigin::System,
+    }
+  }
+
+  pub fn is_impersonated(&self) -> bool {
+    matches!(self.0, RuntimeTransactionKind::Impersonated(_))
+  }
+
+  pub fn is_system(&self) -> bool {
+    matches!(self.0, RuntimeTransactionKind::System(_))
+  }
+
+  pub fn sender(&self) -> Address {
+    match &self.0 {
+      RuntimeTransactionKind::Signed(transaction) => transaction.as_ref().sender,
+      RuntimeTransactionKind::Impersonated(transaction) => transaction.sender(),
+      RuntimeTransactionKind::System(transaction) => transaction.as_ref().sender,
     }
   }
 
   /// Returns the stable identity hash used by this local Runtime.
   ///
   /// For an impersonated transaction this is not a standard Conflux wire hash.
-  pub(crate) fn hash(&self) -> H256 {
-    match self {
-      Self::Signed(transaction) => transaction.as_ref().hash(),
-      Self::Impersonated(transaction) => transaction.hash(),
-      Self::System(transaction) => transaction.as_ref().hash(),
+  pub fn hash(&self) -> H256 {
+    match &self.0 {
+      RuntimeTransactionKind::Signed(transaction) => transaction.as_ref().hash(),
+      RuntimeTransactionKind::Impersonated(transaction) => transaction.hash(),
+      RuntimeTransactionKind::System(transaction) => transaction.as_ref().hash(),
     }
   }
 
-  pub(crate) fn space(&self) -> Space {
+  pub fn space(&self) -> Space {
     self.transaction().space()
   }
 
-  pub(crate) fn sender_with_space(&self) -> AddressWithSpace {
+  pub fn sender_with_space(&self) -> AddressWithSpace {
     self.sender().with_space(self.space())
   }
 
-  pub(crate) fn nonce(&self) -> &U256 {
+  pub fn nonce(&self) -> &U256 {
     self.transaction().nonce()
   }
 
-  pub(crate) fn gas(&self) -> &U256 {
+  pub fn gas(&self) -> &U256 {
     self.transaction().gas()
   }
 
-  pub(crate) fn gas_price(&self) -> &U256 {
+  pub fn gas_price(&self) -> &U256 {
     self.transaction().gas_price()
   }
 
-  pub(crate) fn value(&self) -> &U256 {
+  pub fn value(&self) -> &U256 {
     self.transaction().value()
   }
 
-  pub(crate) fn storage_limit(&self) -> Option<u64> {
+  pub fn storage_limit(&self) -> Option<u64> {
     self.transaction().storage_limit()
   }
 
   /// Returns the size charged by local block selection.
   ///
   /// Signed/System transactions use their block-body encoding. An impersonated
-  /// transaction uses its canonical local envelope; the temporary fork shape
+  /// transaction uses its canonical local envelope; the temporary signed view
   /// used by validation/execution is a separate adapter detail.
-  pub(crate) fn selection_size(&self) -> usize {
-    match self {
-      Self::Signed(transaction) => transaction.as_ref().rlp_size(),
-      Self::System(transaction) => transaction.as_ref().rlp_size(),
-      Self::Impersonated(transaction) => transaction.selection_size,
+  pub fn selection_size(&self) -> usize {
+    match &self.0 {
+      RuntimeTransactionKind::Signed(transaction) => transaction.as_ref().rlp_size(),
+      RuntimeTransactionKind::System(transaction) => transaction.as_ref().rlp_size(),
+      RuntimeTransactionKind::Impersonated(transaction) => transaction.selection_size,
     }
   }
 
-  pub(crate) fn transaction(&self) -> &Transaction {
-    match self {
-      Self::Signed(transaction) => &transaction.as_ref().unsigned,
-      Self::Impersonated(transaction) => transaction.transaction(),
-      Self::System(transaction) => &transaction.as_ref().unsigned,
+  pub fn transaction(&self) -> &Transaction {
+    match &self.0 {
+      RuntimeTransactionKind::Signed(transaction) => &transaction.as_ref().unsigned,
+      RuntimeTransactionKind::Impersonated(transaction) => transaction.transaction(),
+      RuntimeTransactionKind::System(transaction) => &transaction.as_ref().unsigned,
     }
   }
 
-  /// Returns the fork representation when this transaction has one.
+  /// Returns the signed protocol transaction when this transaction carries one.
   ///
-  /// Impersonated transactions intentionally have no standard fork
-  /// representation.
-  pub(crate) fn fork_transaction(&self) -> Option<&SignedTransaction> {
-    match self {
-      Self::Signed(transaction) => Some(transaction.as_ref()),
-      Self::Impersonated(_) => None,
-      Self::System(transaction) => Some(transaction.as_ref()),
+  /// Impersonated transactions intentionally have no real signature.
+  pub fn signed_transaction(&self) -> Option<&SignedTransaction> {
+    match &self.0 {
+      RuntimeTransactionKind::Signed(transaction) => Some(transaction.as_ref()),
+      RuntimeTransactionKind::Impersonated(_) => None,
+      RuntimeTransactionKind::System(transaction) => Some(transaction.as_ref()),
     }
   }
 
-  /// Consumes a Runtime transaction with its fork representation, if present.
-  pub(crate) fn into_fork_transaction(self) -> Option<Arc<SignedTransaction>> {
-    match self {
-      Self::Signed(transaction) => Some(transaction.into_arc()),
-      Self::Impersonated(_) => None,
-      Self::System(transaction) => Some(transaction.into_arc()),
+  /// Consumes this transaction and returns its signed protocol representation, if present.
+  pub fn into_signed_transaction(self) -> Option<Arc<SignedTransaction>> {
+    match self.0 {
+      RuntimeTransactionKind::Signed(transaction) => Some(transaction.into_arc()),
+      RuntimeTransactionKind::Impersonated(_) => None,
+      RuntimeTransactionKind::System(transaction) => Some(transaction.into_arc()),
     }
   }
 
   /// Returns the wire representation used by read-only transaction queries.
   /// Impersonated signatures are placeholders: these bytes do not preserve the
   /// Runtime hash or authorize the Runtime sender when submitted as a raw transaction.
-  pub(crate) fn query_raw(&self) -> Vec<u8> {
-    match self {
-      Self::Signed(transaction) => transaction
+  pub fn query_raw(&self) -> Vec<u8> {
+    match &self.0 {
+      RuntimeTransactionKind::Signed(transaction) => transaction
         .as_ref()
         .transaction
         .transaction
         .rlp_bytes()
         .to_vec(),
-      Self::System(transaction) => transaction
+      RuntimeTransactionKind::System(transaction) => transaction
         .as_ref()
         .transaction
         .transaction
         .rlp_bytes()
         .to_vec(),
-      Self::Impersonated(transaction) => {
+      RuntimeTransactionKind::Impersonated(transaction) => {
         primitives::transaction::TransactionWithSignatureSerializePart {
           unsigned: transaction.transaction().clone(),
           v: 0,
@@ -273,19 +306,16 @@ impl RuntimeTransaction {
     }
   }
 
-  /// Gives a controlled caller a fork-compatible signed view.
+  /// Gives a controlled caller an executor-compatible signed view.
   ///
   /// For an impersonated transaction the view is constructed on the stack and
   /// cannot escape the callback. It must not be used as a Runtime hash, block
   /// body, query raw bytes, or proof of a real signature.
-  pub(crate) fn with_fork_transaction<T>(
-    &self,
-    callback: impl FnOnce(&SignedTransaction) -> T,
-  ) -> T {
-    match self {
-      Self::Signed(transaction) => callback(transaction.as_ref()),
-      Self::System(transaction) => callback(transaction.as_ref()),
-      Self::Impersonated(transaction) => {
+  pub fn with_signed_transaction<T>(&self, callback: impl FnOnce(&SignedTransaction) -> T) -> T {
+    match &self.0 {
+      RuntimeTransactionKind::Signed(transaction) => callback(transaction.as_ref()),
+      RuntimeTransactionKind::System(transaction) => callback(transaction.as_ref()),
+      RuntimeTransactionKind::Impersonated(transaction) => {
         let signed =
           fake_sign_for_execution(transaction.transaction().clone(), transaction.sender());
         callback(&signed)

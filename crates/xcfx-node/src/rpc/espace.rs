@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use crate::{
   logs::PendingTransactionFilter,
   runtime::{EpochSelector, EspaceBlockSelector, PoolQueryScope, StateSelector},
-  virtual_execution::VirtualExecutionOverrides,
 };
+use xcfx_execution::simulation::SimulationOverrides;
 
 use super::{
   connection::SubscriptionId,
@@ -404,7 +404,7 @@ impl EspaceRequest {
       Self::Call(request, block, state, environment) => {
         let request = request.into();
         let selector = state_selector(block.unwrap_or_default(), true);
-        let overrides = VirtualExecutionOverrides {
+        let overrides = SimulationOverrides {
           state: state.unwrap_or_default().into(),
           environment: environment.unwrap_or_default().into(),
         };
@@ -416,7 +416,7 @@ impl EspaceRequest {
       Self::EstimateGas(request, block, state) => {
         let request = request.into();
         let selector = state_selector(block.unwrap_or_default(), true);
-        let overrides = VirtualExecutionOverrides {
+        let overrides = SimulationOverrides {
           state: state.unwrap_or_default().into(),
           ..Default::default()
         };
@@ -428,7 +428,7 @@ impl EspaceRequest {
       Self::CreateAccessList(request, block, state) => {
         let request = request.into();
         let selector = state_selector(block.unwrap_or_default(), true);
-        let overrides = VirtualExecutionOverrides {
+        let overrides = SimulationOverrides {
           state: state.unwrap_or_default().into(),
           ..Default::default()
         };
@@ -526,7 +526,7 @@ impl EspaceRequest {
         }
         let request = request.into();
         let selector = state_selector(block.unwrap_or_default(), true);
-        let overrides = VirtualExecutionOverrides {
+        let overrides = SimulationOverrides {
           state: state.unwrap_or_default().into(),
           environment: block_overrides.map(Into::into).unwrap_or_default(),
         };

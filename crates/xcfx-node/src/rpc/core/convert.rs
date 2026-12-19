@@ -14,8 +14,8 @@ use crate::{
   block_producer::RuntimeBlock,
   chain::{MinedBlockView, MinedTransactionView, TransactionReceiptView},
   node::{CoreBlock, CoreDebugTransactions, CoreEpochReceipts, CoreReceipt, CoreTransaction},
-  runtime_transaction::{RuntimeTransaction, created_contract_address},
 };
+use xcfx_execution::runtime_transaction::{RuntimeTransaction, created_contract_address};
 
 /// Encodes a Core RPC address using simple CIP-37 format without consulting
 /// upstream's process-global address mode cell.
@@ -174,7 +174,7 @@ pub(in crate::rpc) fn pending_transaction(
   transaction: &RuntimeTransaction,
   network: Network,
 ) -> Transaction {
-  if let Some(signed) = transaction.fork_transaction() {
+  if let Some(signed) = transaction.signed_transaction() {
     let mut value = Transaction::from_signed(signed, None, network)
       .expect("a retained transaction has encodable addresses");
     normalize_transaction(&mut value, network);

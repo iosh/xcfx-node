@@ -1,10 +1,9 @@
 use std::sync::LazyLock;
 
-use crate::chain_spec::ChainSpec;
 use crate::execution::ExecutionCommitment;
 use crate::{
   mpt::indexed_mpt_root, production_environment::PreparedProductionEnvironment,
-  runtime_transaction::RuntimeTransaction, transaction_selector::BlockTransactionSelection,
+  transaction_selector::BlockTransactionSelection,
 };
 use cfx_types::{Address, H256, SpaceMap, U256};
 use cfxcore_pow::{PowComputer, pow_hash_to_quality};
@@ -12,6 +11,7 @@ use primitives::{
   Block, BlockHeader, BlockHeaderBuilder, Cip112TransitionHeight, block::BlockHeight,
   pos::PosBlockId,
 };
+use xcfx_execution::{chain_spec::ChainSpec, runtime_transaction::RuntimeTransaction};
 
 static LOCAL_POW_COMPUTER: LazyLock<PowComputer> = LazyLock::new(|| PowComputer::new(false));
 
@@ -90,7 +90,7 @@ impl RuntimeBlock {
       let body = transactions
         .iter()
         .cloned()
-        .map(RuntimeTransaction::into_fork_transaction)
+        .map(RuntimeTransaction::into_signed_transaction)
         .collect::<Option<Vec<_>>>()
         .ok_or("a standard block contains an impersonated transaction")?;
       BlockRepresentation::Standard(Block::new(header, body))
@@ -209,7 +209,7 @@ pub(crate) fn produce_block(
   let standard_transactions = transactions
     .iter()
     .cloned()
-    .map(RuntimeTransaction::into_fork_transaction)
+    .map(RuntimeTransaction::into_signed_transaction)
     .collect::<Option<Vec<_>>>();
 
   let representation = match standard_transactions {

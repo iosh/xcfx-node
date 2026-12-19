@@ -5,7 +5,6 @@ use cfx_executor::executive::ExecutionError;
 use cfx_rpc_cfx_types::Bytes;
 use cfx_vm_types::Error as VmError;
 use serde_json::json;
-use xcfx_state::balance::BalanceChangeError;
 
 use crate::{
   node::{
@@ -22,8 +21,8 @@ use crate::{
   },
   signing::MessageSigningError,
   state::StateError,
-  virtual_execution::{SimulationFailure, VirtualExecutionError},
 };
+use xcfx_execution::simulation::{SimulationError, SimulationFailure};
 
 pub(super) fn invalid(error: impl std::fmt::Display) -> RpcError {
   RpcError {
@@ -129,7 +128,7 @@ pub(in crate::rpc) fn transaction_error(
 ) -> RpcError {
   match error {
     RuntimeTransactionError::Fork(error) => fork_error(error),
-    RuntimeTransactionError::Simulation(error) => virtual_error(error, network, true),
+    RuntimeTransactionError::Simulation(error) => simulation_error(error, network, true),
     RuntimeTransactionError::State(error) => {
       state_access_error(error, "Transaction state access failed")
     }
@@ -142,17 +141,25 @@ pub(super) fn signing(error: CoreOperationError<MessageSigningError>) -> RpcErro
 }
 
 pub(super) fn call(error: CoreOperationError<RuntimeSimulationError>) -> RpcError {
-  operation(error, |error, network| simulation(error, network, false))
+  operation(error, |error, network| {
+    runtime_simulation(error, network, false)
+  })
 }
 
 pub(super) fn estimate(error: CoreOperationError<RuntimeSimulationError>) -> RpcError {
-  operation(error, |error, network| simulation(error, network, true))
+  operation(error, |error, network| {
+    runtime_simulation(error, network, true)
+  })
 }
 
-fn simulation(error: RuntimeSimulationError, network: Network, estimating: bool) -> RpcError {
+fn runtime_simulation(
+  error: RuntimeSimulationError,
+  network: Network,
+  estimating: bool,
+) -> RpcError {
   match error {
     RuntimeSimulationError::Selection(error) => state_selection_error(error),
-    RuntimeSimulationError::Simulation(error) => virtual_error(error, network, estimating),
+    RuntimeSimulationError::Simulation(error) => simulation_error(error, network, estimating),
   }
 }
 
@@ -164,13 +171,12 @@ fn execution_error(message: String, data: String) -> RpcError {
   }
 }
 
-fn virtual_error(error: VirtualExecutionError, network: Network, estimating: bool) -> RpcError {
+fn simulation_error(error: SimulationError, network: Network, estimating: bool) -> RpcError {
   match error {
-    VirtualExecutionError::State(error)
-    | VirtualExecutionError::Balance(BalanceChangeError::State(error)) => {
+    SimulationError::State(error) => {
       state_access_error(StateError::from(error), "Simulation state access failed")
     }
-    VirtualExecutionError::Execution(failure) => match *failure {
+    SimulationError::Execution(failure) => match *failure {
       SimulationFailure::Execution {
         error: ExecutionError::VmError(VmError::Reverted),
         output,
@@ -226,14 +232,13 @@ fn virtual_error(error: VirtualExecutionError, network: Network, estimating: boo
         error.to_string(),
       ),
     },
-    VirtualExecutionError::Transaction(error) => RpcError {
+    SimulationError::Transaction(error) => RpcError {
       code: -32602,
       message: "Invalid parameters: tx".into(),
       data: Some(json!(error.to_string())),
     },
-    error @ (VirtualExecutionError::InvalidNativeOverrideAddress(_)
-    | VirtualExecutionError::InvalidFees { .. }) => invalid(error),
-    error => processing_error(&error.to_string()),
+    SimulationError::InvalidInput(message) => invalid(message),
+    SimulationError::Limit(message) => processing_error(&message),
   }
 }
 

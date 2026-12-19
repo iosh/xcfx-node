@@ -10,13 +10,13 @@ use serde::{
   de::{Error as _, value::Error},
 };
 
-use crate::{
-  tracing::geth::{CallTracerConfig, GethTracer},
-  transaction_request::{RequestSpace, TransactionRequest},
-  virtual_execution::{
-    VirtualAccountOverride, VirtualEnvironmentOverrides, VirtualExecutionOverrides,
-    VirtualStateOverrides, VirtualStorageOverride,
+use xcfx_execution::{
+  simulation::{
+    AccountOverride, EnvironmentOverrides, SimulationOverrides,
+    StateOverrides as SimulationStateOverrides, StorageOverride,
   },
+  trace::geth::{CallTracerConfig, GethTracer},
+  transaction_request::{RequestSpace, TransactionRequest},
 };
 
 /// The endpoint fixes the Space; omitted fields remain for the operation to resolve.
@@ -73,7 +73,7 @@ impl From<EspaceTransactionRequest> for TransactionRequest {
 
 #[derive(Default, Deserialize)]
 #[serde(try_from = "RpcStateOverride")]
-pub(in crate::rpc) struct StateOverrides(VirtualStateOverrides);
+pub(in crate::rpc) struct StateOverrides(SimulationStateOverrides);
 
 impl TryFrom<RpcStateOverride> for StateOverrides {
   type Error = Error;
@@ -86,17 +86,15 @@ impl TryFrom<RpcStateOverride> for StateOverrides {
       }
       let storage = match (account.state, account.state_diff) {
         (None, None) => None,
-        (Some(storage), None) => Some(VirtualStorageOverride::Replace(
-          storage.into_iter().collect(),
-        )),
-        (None, Some(storage)) => Some(VirtualStorageOverride::Diff(storage.into_iter().collect())),
+        (Some(storage), None) => Some(StorageOverride::Replace(storage.into_iter().collect())),
+        (None, Some(storage)) => Some(StorageOverride::Diff(storage.into_iter().collect())),
         (Some(_), Some(_)) => {
           return Err(Error::custom("state and stateDiff are mutually exclusive"));
         }
       };
       accounts.insert(
         address,
-        VirtualAccountOverride {
+        AccountOverride {
           balance: account.balance,
           nonce: account.nonce.map(|value| value.as_u64()),
           code: account.code.map(|value| value.0),
@@ -104,11 +102,11 @@ impl TryFrom<RpcStateOverride> for StateOverrides {
         },
       );
     }
-    Ok(Self(VirtualStateOverrides::new(accounts)))
+    Ok(Self(SimulationStateOverrides::new(accounts)))
   }
 }
 
-impl From<StateOverrides> for VirtualStateOverrides {
+impl From<StateOverrides> for SimulationStateOverrides {
   fn from(overrides: StateOverrides) -> Self {
     overrides.0
   }
@@ -116,7 +114,7 @@ impl From<StateOverrides> for VirtualStateOverrides {
 
 #[derive(Default, Deserialize)]
 #[serde(try_from = "RpcBlockOverrides")]
-pub(in crate::rpc) struct BlockOverrides(VirtualEnvironmentOverrides);
+pub(in crate::rpc) struct BlockOverrides(EnvironmentOverrides);
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -162,7 +160,7 @@ impl TryFrom<RpcBlockOverrides> for BlockOverrides {
         "base fee, prevRandao and block hashes are not supported",
       ));
     }
-    Ok(Self(VirtualEnvironmentOverrides {
+    Ok(Self(EnvironmentOverrides {
       number: value.number.map(QuantityOrNumber::into_u64),
       difficulty: value.difficulty,
       timestamp: value.time.map(QuantityOrNumber::into_u64),
@@ -172,7 +170,7 @@ impl TryFrom<RpcBlockOverrides> for BlockOverrides {
   }
 }
 
-impl From<BlockOverrides> for VirtualEnvironmentOverrides {
+impl From<BlockOverrides> for EnvironmentOverrides {
   fn from(overrides: BlockOverrides) -> Self {
     overrides.0
   }
@@ -230,7 +228,7 @@ struct RawDebugTraceCallOptions {
 /// Validated `GethDebugTracingCallOptions` for `debug_traceCall`.
 pub(in crate::rpc) struct DebugTraceCallOptions {
   pub(super) tracer: GethTracer,
-  pub(super) overrides: VirtualExecutionOverrides,
+  pub(super) overrides: SimulationOverrides,
 }
 
 impl<'de> Deserialize<'de> for DebugTraceCallOptions {
@@ -238,7 +236,7 @@ impl<'de> Deserialize<'de> for DebugTraceCallOptions {
     let raw = RawDebugTraceCallOptions::deserialize(deserializer)?;
     let tracer =
       parse_geth_tracer(raw.tracer.as_deref(), raw.tracer_config).map_err(D::Error::custom)?;
-    let overrides = VirtualExecutionOverrides {
+    let overrides = SimulationOverrides {
       state: raw.state_overrides.unwrap_or_default().into(),
       environment: raw.block_overrides.map(Into::into).unwrap_or_default(),
     };

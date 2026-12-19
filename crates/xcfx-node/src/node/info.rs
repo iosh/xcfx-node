@@ -4,12 +4,12 @@ use cfx_types::{Address, H256, Space, U256};
 use primitives::{BlockNumber, block::BlockHeight};
 
 use crate::{
-  chain_spec::ChainIds,
   config::MiningMode,
   fork::{ForkBase, NetworkIdentity},
   production_environment::ProductionEnvironment,
   runtime::{ChainInfo, CheckpointInfo, NodeLimits},
 };
+use xcfx_execution::chain_spec::ChainIds;
 
 use super::Node;
 
