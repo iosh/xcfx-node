@@ -36,7 +36,7 @@ impl ForkRpc {
     };
 
     if block.hash != hash {
-      return Err(ForkReadError::Inconsistent("debug block hash"));
+      return Err(ForkReadError::InvalidResponse("debug block hash"));
     }
 
     let Some(epoch) = block.epoch_number else {
@@ -70,7 +70,7 @@ impl ForkRpc {
   ) -> Result<Vec<WrapTransaction>, ForkReadError> {
     let block = self.load_block_at_pivot(height, pivot, hash).await?;
     let BlockTransactions::Full(native) = block.transactions else {
-      return Err(ForkReadError::Unavailable(
+      return Err(ForkReadError::InvalidResponse(
         "debug block Native transactions",
       ));
     };
@@ -83,7 +83,7 @@ impl ForkRpc {
       match transaction {
         WrapTransaction::NativeTransaction(transaction) => {
           if native.next() != Some(transaction) {
-            return Err(ForkReadError::Inconsistent(
+            return Err(ForkReadError::InvalidResponse(
               "debug Native transaction membership",
             ));
           }
@@ -94,17 +94,17 @@ impl ForkRpc {
             || transaction.block_number != Some(height.into())
             || transaction.transaction_index != Some(espace_index)
           {
-            return Err(ForkReadError::Inconsistent(
+            return Err(ForkReadError::InvalidResponse(
               "debug eSpace transaction position",
             ));
           }
 
           if let Some(raw) = &transaction.raw {
             let decoded = TransactionWithSignature::from_raw(&raw.0)
-              .map_err(|_| ForkReadError::Inconsistent("debug eSpace transaction encoding"))?;
+              .map_err(|_| ForkReadError::InvalidResponse("debug eSpace transaction encoding"))?;
 
             if decoded.hash() != transaction.hash || decoded.space() != Space::Ethereum {
-              return Err(ForkReadError::Inconsistent(
+              return Err(ForkReadError::InvalidResponse(
                 "debug eSpace transaction identity",
               ));
             }
@@ -116,7 +116,7 @@ impl ForkRpc {
     }
 
     if native.next().is_some() {
-      return Err(ForkReadError::Inconsistent(
+      return Err(ForkReadError::InvalidResponse(
         "incomplete debug Native transactions",
       ));
     }

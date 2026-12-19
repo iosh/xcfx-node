@@ -1,8 +1,7 @@
 //! Unified state access errors across local MPT and remote Fork backends.
 
 use thiserror::Error;
-
-use crate::fork::ForkReadError;
+use xcfx_fork::service::ForkReadError;
 
 /// State access failures across both local MPT and remote Fork backends.
 ///
@@ -41,7 +40,7 @@ impl From<cfx_statedb::Error> for StateError {
 mod tests {
   use std::io;
 
-  use crate::fork::ForkReadError;
+  use xcfx_fork::service::ForkReadError;
 
   use super::StateError;
 

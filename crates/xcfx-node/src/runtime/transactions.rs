@@ -8,7 +8,6 @@ use thiserror::Error;
 
 use crate::{
   chain::ChainHistory,
-  fork::ForkReadError,
   state::{StateError, state_version::StateVersion},
 };
 use xcfx_execution::{
@@ -20,6 +19,7 @@ use xcfx_execution::{
   },
   transaction_validation::{TransactionValidationContext, decode_and_validate_raw_transaction},
 };
+use xcfx_fork::service::ForkReadError;
 
 use super::{NodeRuntime, open_state_version};
 

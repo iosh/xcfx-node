@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize, de::Error};
 use crate::{
   block_producer::{RuntimeBlock, local_header_digest},
   chain::EpochArtifacts,
-  execution::{DeferredStateValidity, ExecutionCommitment},
+  execution::DeferredStateValidity,
   production_environment::{ProductionEnvironment, RestoredProductionEnvironment},
   rewards::BlockReward,
   runtime::{EpochPosition, EpochPositionSource, EpochPositions},
@@ -26,6 +26,7 @@ use xcfx_execution::{
   chain_spec::{ChainIds, ChainSpec},
   runtime_transaction::{RuntimeTransaction, TransactionOrigin},
 };
+use xcfx_fork::base::ExecutionCommitment;
 
 use super::{
   StateDumpError, StateLoadError,

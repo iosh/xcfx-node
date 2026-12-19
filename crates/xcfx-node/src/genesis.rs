@@ -41,7 +41,7 @@ use rustc_hex::FromHex;
 use thiserror::Error;
 
 use crate::{
-  execution::{ExecutionCommitment, compute_epoch_receipts_root},
+  execution::compute_epoch_receipts_root,
   mpt::indexed_mpt_root,
   pos::{
     CommittedPosState, GENESIS_POS_REFERENCE, GenesisPosDefinition, bootstrap_genesis_pos_state,
@@ -51,6 +51,7 @@ use crate::{
     state_version::{CommittedStateVersion, StateCandidate, StateVersion},
   },
 };
+use xcfx_fork::base::ExecutionCommitment;
 
 const GENESIS_CONTRACT_NAMES: [&str; 7] = [
   "CREATE2FACTORY",

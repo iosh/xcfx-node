@@ -35,15 +35,7 @@ use xcfx_execution::{
   runtime_transaction::RuntimeTransaction,
   trace::{ExecutionTrace, TraceCollector},
 };
-
-/// Known Header summaries for one execution position.
-/// The state root is absent when no real commitment is available.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ExecutionCommitment {
-  pub(crate) state_root: Option<H256>,
-  pub(crate) receipts_root: H256,
-  pub(crate) logs_bloom_hash: H256,
-}
+use xcfx_fork::base::ExecutionCommitment;
 
 /// State-vote validity within the controlled, blame-zero local graph.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

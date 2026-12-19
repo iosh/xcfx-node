@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use cfx_types::{Address, AddressWithSpace, U256};
 
-use crate::execution::ExecutionCommitment;
-
-use super::{StateValue, rpc::StateKey};
+use crate::{
+  base::ExecutionCommitment,
+  state::{StateKey, StateValue},
+};
 
 /// Retention limits for remote state and execution commitments.
 #[derive(Clone, Copy, Debug)]
@@ -167,12 +168,12 @@ impl LruList {
 }
 
 /// Successful reads at one immutable Fork origin.
-#[derive(Clone, Default)]
-pub(crate) struct ForkReadCacheSnapshot {
-  pub(crate) balances: BTreeMap<AddressWithSpace, U256>,
-  pub(crate) state_values: BTreeMap<StateKey, Option<StateValue>>,
-  pub(crate) storage_points_initializations: BTreeMap<Address, bool>,
-  pub(crate) commitments: BTreeMap<u64, ExecutionCommitment>,
+#[derive(Clone, Debug, Default)]
+pub struct ForkReadCacheSnapshot {
+  pub balances: BTreeMap<AddressWithSpace, U256>,
+  pub state_values: BTreeMap<StateKey, Option<StateValue>>,
+  pub storage_points_initializations: BTreeMap<Address, bool>,
+  pub commitments: BTreeMap<u64, ExecutionCommitment>,
 }
 
 pub(super) struct ForkCache {

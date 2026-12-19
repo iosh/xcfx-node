@@ -21,10 +21,7 @@ use espace::EspaceProjection;
 
 use crate::{
   block_producer::{BlockParent, RuntimeBlock},
-  execution::{
-    DeferredStateValidity, ExecutedBlock, ExecutedEpoch, ExecutedEpochParts, ExecutionCommitment,
-  },
-  fork::{ForkBase, ForkClient, ForkReadError},
+  execution::{DeferredStateValidity, ExecutedBlock, ExecutedEpoch, ExecutedEpochParts},
   genesis::ExecutedGenesisWithPos,
   pos::{PosContext, PosEnvInput},
   rewards::SettledEpochReward,
@@ -34,6 +31,10 @@ use crate::{
   },
 };
 use xcfx_execution::runtime_transaction::RuntimeTransaction;
+use xcfx_fork::{
+  base::{ExecutionCommitment, ForkBase},
+  service::{ForkClient, ForkReadError},
+};
 use xcfx_state::balance::BalanceChangeError;
 
 /// Blocks, receipts, and execution commitments retained for one local epoch.

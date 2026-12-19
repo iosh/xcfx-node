@@ -17,8 +17,11 @@ use primitives::{
 
 use crate::{
   chain::EpochHistoryView,
-  fork::{ForkReadError, HistoryBlockId},
-  logs::{LogFilterInput, LogIndexScope, LogQueryError, network, visit_local_logs},
+  logs::{LogFilterInput, LogIndexScope, LogQueryError, visit_local_logs},
+};
+use xcfx_fork::{
+  base::network,
+  service::{ForkReadError, HistoryBlockId},
 };
 
 use super::{EpochSelector, NodeRuntime};
@@ -100,32 +103,30 @@ impl NodeRuntime {
         last,
       } => {
         for epoch in from_epoch..=to_epoch {
-          let selected =
-            if epoch == from_epoch || epoch == to_epoch {
-              let hashes = self.log_block_hashes(epoch)?;
-              let start =
-                if epoch == from_epoch {
-                  hashes.iter().position(|hash| *hash == first).ok_or(
-                    ForkReadError::Inconsistent("log range start block membership"),
-                  )?
-                } else {
-                  0
-                };
-              let end =
-                if epoch == to_epoch {
-                  hashes.iter().position(|hash| *hash == last).ok_or(
-                    ForkReadError::Inconsistent("log range end block membership"),
-                  )? + 1
-                } else {
-                  hashes.len()
-                };
-              if start > end {
-                return Err(ForkReadError::Inconsistent("log block range order").into());
-              }
-              Some(hashes[start..end].iter().copied().collect::<HashSet<_>>())
+          let selected = if epoch == from_epoch || epoch == to_epoch {
+            let hashes = self.log_block_hashes(epoch)?;
+            let start = if epoch == from_epoch {
+              hashes.iter().position(|hash| *hash == first).ok_or(
+                ForkReadError::InvalidResponse("log range start block membership"),
+              )?
             } else {
-              None
+              0
             };
+            let end =
+              if epoch == to_epoch {
+                hashes.iter().position(|hash| *hash == last).ok_or(
+                  ForkReadError::InvalidResponse("log range end block membership"),
+                )? + 1
+              } else {
+                hashes.len()
+              };
+            if start > end {
+              return Err(ForkReadError::InvalidResponse("log block range order").into());
+            }
+            Some(hashes[start..end].iter().copied().collect::<HashSet<_>>())
+          } else {
+            None
+          };
           logs.extend(
             self
               .read_epoch_logs(epoch, filter, LogIndexScope::Block)?
@@ -177,7 +178,7 @@ impl NodeRuntime {
         Space::Native => {
           // The Fork boundary returns all Native logs in epoch execution order.
           // Derive polling positions before applying this consumer's predicates.
-          let source_network = network(client.base().network.chain_ids.network_id);
+          let source_network = network(client.base().network.network_id);
           for (epoch_log_index, log) in client.core_logs(epoch_height)?.iter().enumerate() {
             let mut log = core_log(log, source_network)?;
             if matches!(index_scope, LogIndexScope::Epoch) {
@@ -350,7 +351,7 @@ impl NodeRuntime {
     {
       let epoch = block
         .epoch_number
-        .ok_or(ForkReadError::Unavailable("numbered block epoch"))?;
+        .ok_or(ForkReadError::InvalidResponse("numbered block epoch"))?;
       return Ok((quantity_u64(epoch)?, block.hash));
     }
     Err(FilterError::Custom(format!("unknown block number {number}")).into())
@@ -359,14 +360,15 @@ impl NodeRuntime {
 
 fn quantity_u64(value: U256) -> Result<u64, ForkReadError> {
   if value > U256::from(u64::MAX) {
-    return Err(ForkReadError::Inconsistent("log quantity range"));
+    return Err(ForkReadError::InvalidResponse("log quantity range"));
   }
   Ok(value.as_u64())
 }
 
 fn index(value: Option<U256>) -> Result<usize, ForkReadError> {
-  let value = value.ok_or(ForkReadError::Unavailable("log position"))?;
-  usize::try_from(quantity_u64(value)?).map_err(|_| ForkReadError::Inconsistent("log index range"))
+  let value = value.ok_or(ForkReadError::InvalidResponse("log position"))?;
+  usize::try_from(quantity_u64(value)?)
+    .map_err(|_| ForkReadError::InvalidResponse("log index range"))
 }
 
 // Validate the remote encoding against the fixed source identity. RPC output
@@ -374,7 +376,7 @@ fn index(value: Option<U256>) -> Result<usize, ForkReadError> {
 fn core_log(log: &CoreLog, source_network: Network) -> Result<LocalizedLogEntry, ForkReadError> {
   if log.address.network != source_network || log.space.is_some_and(|space| space != Space::Native)
   {
-    return Err(ForkReadError::Inconsistent(
+    return Err(ForkReadError::InvalidResponse(
       "Core log address network or space",
     ));
   }
@@ -387,16 +389,16 @@ fn core_log(log: &CoreLog, source_network: Network) -> Result<LocalizedLogEntry,
     },
     block_hash: log
       .block_hash
-      .ok_or(ForkReadError::Unavailable("log block hash"))?,
+      .ok_or(ForkReadError::InvalidResponse("log block hash"))?,
     epoch_number: quantity_u64(
       log
         .epoch_number
-        .ok_or(ForkReadError::Unavailable("log epoch"))?,
+        .ok_or(ForkReadError::InvalidResponse("log epoch"))?,
     )?,
     block_timestamp: log.block_timestamp.map(quantity_u64).transpose()?,
     transaction_hash: log
       .transaction_hash
-      .ok_or(ForkReadError::Unavailable("log transaction hash"))?,
+      .ok_or(ForkReadError::InvalidResponse("log transaction hash"))?,
     transaction_index: index(log.transaction_index)?,
     log_index: index(log.log_index)?,
     transaction_log_index: index(log.transaction_log_index)?,

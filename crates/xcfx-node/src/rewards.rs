@@ -5,6 +5,7 @@ mod allocation;
 use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, H256, U256, U512};
 use cfx_vm_types::Spec;
 use thiserror::Error;
+use xcfx_fork::base::REWARD_EPOCH_DELAY;
 use xcfx_state::State;
 
 use crate::{
@@ -13,7 +14,6 @@ use crate::{
   execution::{DeferredStateValidity, EpochExecutionError},
 };
 
-pub(crate) const REWARD_EPOCH_DELAY: u64 = 12;
 const ANTICONE_PENALTY_WINDOW: u64 = 10;
 
 #[derive(Debug, Error)]

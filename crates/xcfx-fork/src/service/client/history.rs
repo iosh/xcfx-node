@@ -1,47 +1,47 @@
-//! Synchronous access to the fork's remote state and history.
+//! Historical prefix queries exposed through `ForkClient`.
 
 use std::{num::NonZeroU64, sync::Arc};
 
 use cfx_rpc_cfx_types::{
-  Block, Log as CoreLog, Receipt as CoreReceipt, Transaction as CoreTransaction,
+  Block, Log as CoreLog, Receipt as CoreReceipt, RewardInfo, Transaction as CoreTransaction,
 };
 use cfx_rpc_eth_types::{
   Log as EthereumLog, Receipt as EthereumReceipt, Transaction as EthereumTransaction,
+  WrapTransaction,
 };
-use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, H256, Space, U256};
-use primitives::{StorageKeyWithSpace, block::BlockHeight};
-use tokio::sync::{mpsc, oneshot, watch};
+use cfx_types::{Address, AddressSpaceUtil, H256, Space, U256};
+use primitives::block::BlockHeight;
+use tokio::sync::oneshot;
 
 use crate::{
-  execution::ExecutionCommitment,
   fee_history::{FeeHistoryRange, RewardPercentiles},
   native_state,
   rpc_client::EthereumBlock,
+  service::{
+    ForkReadError,
+    history::{CoreStateQuery, EspaceStateQuery, HistoryBlockId, HistoryQuery, HistoryResult},
+  },
 };
 
-use super::{
-  CoreStateQuery, EspaceStateQuery, ForkBase, ForkEpochReceipts, ForkReadError, HistoryBlockId,
-  HistoryQuery, HistoryResult, StateValue, rpc::StateKey,
-};
-
-pub(super) type Reply<T> = oneshot::Sender<Result<T, ForkReadError>>;
-
-/// Reads from one fixed remote base through a shared service.
-///
-/// Calls block the current thread. Use a blocking execution thread, such as
-/// `spawn_blocking`, while the Tokio runtime serving requests remains active.
-#[derive(Clone)]
-pub(crate) struct ForkClient {
-  base: Arc<ForkBase>,
-  requests: mpsc::Sender<ReadRequest>,
-  stopping: watch::Receiver<bool>,
-}
+use super::{ForkClient, ReadRequest};
 
 impl ForkClient {
-  pub(crate) fn core_block_rewards(
+  /// Reads history only from the fixed remote prefix.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if a requested pivot assumption fails, required remote data
+  /// is unavailable or inconsistent, or the read service cannot complete the request.
+  fn history(&self, query: HistoryQuery) -> Result<HistoryResult, ForkReadError> {
+    let (reply, response) = oneshot::channel();
+    self.send(ReadRequest::History { query, reply })?;
+    self.receive(response)
+  }
+
+  pub fn core_block_rewards(
     &self,
     epoch_height: BlockHeight,
-  ) -> Result<Arc<[cfx_rpc_cfx_types::RewardInfo]>, ForkReadError> {
+  ) -> Result<Arc<[RewardInfo]>, ForkReadError> {
     let HistoryResult::CoreBlockRewards(rewards) =
       self.history(HistoryQuery::CoreBlockRewards { epoch_height })?
     else {
@@ -50,7 +50,7 @@ impl ForkClient {
     Ok(rewards)
   }
 
-  pub(crate) fn core_admin_at(
+  pub fn core_admin_at(
     &self,
     address: Address,
     epoch_height: BlockHeight,
@@ -66,7 +66,7 @@ impl ForkClient {
     Ok(admin)
   }
 
-  pub(crate) fn core_sponsor_info_at(
+  pub fn core_sponsor_info_at(
     &self,
     address: Address,
     epoch_height: BlockHeight,
@@ -82,7 +82,7 @@ impl ForkClient {
     Ok(Arc::unwrap_or_clone(sponsor))
   }
 
-  pub(crate) fn core_staking_balance_at(
+  pub fn core_staking_balance_at(
     &self,
     address: Address,
     epoch_height: BlockHeight,
@@ -98,7 +98,7 @@ impl ForkClient {
     Ok(balance)
   }
 
-  pub(crate) fn core_deposit_list_at(
+  pub fn core_deposit_list_at(
     &self,
     address: Address,
     epoch_height: BlockHeight,
@@ -114,7 +114,7 @@ impl ForkClient {
     Ok(Arc::unwrap_or_clone(deposits))
   }
 
-  pub(crate) fn core_vote_list_at(
+  pub fn core_vote_list_at(
     &self,
     address: Address,
     epoch_height: BlockHeight,
@@ -130,7 +130,7 @@ impl ForkClient {
     Ok(Arc::unwrap_or_clone(votes))
   }
 
-  pub(crate) fn core_collateral_for_storage_at(
+  pub fn core_collateral_for_storage_at(
     &self,
     address: Address,
     epoch_height: BlockHeight,
@@ -146,7 +146,7 @@ impl ForkClient {
     Ok(collateral)
   }
 
-  pub(crate) fn core_account_at(
+  pub fn core_account_at(
     &self,
     address: Address,
     epoch_height: BlockHeight,
@@ -162,10 +162,7 @@ impl ForkClient {
     Ok(Arc::unwrap_or_clone(account))
   }
 
-  pub(crate) fn core_interest_rate_at(
-    &self,
-    epoch_height: BlockHeight,
-  ) -> Result<U256, ForkReadError> {
+  pub fn core_interest_rate_at(&self, epoch_height: BlockHeight) -> Result<U256, ForkReadError> {
     let HistoryResult::CoreQuantity(rate) = self.history(HistoryQuery::CoreState {
       epoch_height,
       query: CoreStateQuery::InterestRate,
@@ -177,7 +174,7 @@ impl ForkClient {
     Ok(rate)
   }
 
-  pub(crate) fn core_accumulated_interest_rate_at(
+  pub fn core_accumulated_interest_rate_at(
     &self,
     epoch_height: BlockHeight,
   ) -> Result<U256, ForkReadError> {
@@ -192,7 +189,7 @@ impl ForkClient {
     Ok(rate)
   }
 
-  pub(crate) fn core_pos_economics_at(
+  pub fn core_pos_economics_at(
     &self,
     epoch_height: BlockHeight,
   ) -> Result<native_state::PosEconomics, ForkReadError> {
@@ -207,7 +204,7 @@ impl ForkClient {
     Ok(Arc::unwrap_or_clone(economics))
   }
 
-  pub(crate) fn core_supply_info_at(
+  pub fn core_supply_info_at(
     &self,
     epoch_height: BlockHeight,
   ) -> Result<native_state::TokenSupplyInfo, ForkReadError> {
@@ -222,7 +219,7 @@ impl ForkClient {
     Ok(Arc::unwrap_or_clone(supply))
   }
 
-  pub(crate) fn core_collateral_info_at(
+  pub fn core_collateral_info_at(
     &self,
     epoch_height: BlockHeight,
   ) -> Result<native_state::StorageCollateralInfo, ForkReadError> {
@@ -237,7 +234,7 @@ impl ForkClient {
     Ok(Arc::unwrap_or_clone(collateral))
   }
 
-  pub(crate) fn core_fee_burnt_at(&self, epoch_height: BlockHeight) -> Result<U256, ForkReadError> {
+  pub fn core_fee_burnt_at(&self, epoch_height: BlockHeight) -> Result<U256, ForkReadError> {
     let HistoryResult::CoreQuantity(fees) = self.history(HistoryQuery::CoreState {
       epoch_height,
       query: CoreStateQuery::FeeBurnt,
@@ -249,7 +246,7 @@ impl ForkClient {
     Ok(fees)
   }
 
-  pub(crate) fn core_vote_params_at(
+  pub fn core_vote_params_at(
     &self,
     epoch_height: BlockHeight,
   ) -> Result<native_state::VoteParams, ForkReadError> {
@@ -264,7 +261,7 @@ impl ForkClient {
     Ok(Arc::unwrap_or_clone(params))
   }
 
-  pub(crate) fn core_check_balance_at(
+  pub fn core_check_balance_at(
     &self,
     request: native_state::BalanceCheckRequest,
     epoch_height: BlockHeight,
@@ -280,10 +277,10 @@ impl ForkClient {
     Ok(check)
   }
 
-  pub(crate) fn core_debug_epoch(
+  pub fn core_debug_epoch(
     &self,
     epoch_height: BlockHeight,
-  ) -> Result<Arc<[cfx_rpc_eth_types::WrapTransaction]>, ForkReadError> {
+  ) -> Result<Arc<[WrapTransaction]>, ForkReadError> {
     let HistoryResult::CoreDebugTransactions(transactions) =
       self.history(HistoryQuery::CoreDebugEpoch { epoch_height })?
     else {
@@ -293,10 +290,10 @@ impl ForkClient {
     Ok(transactions.expect("a successful debug epoch read returns its transaction list"))
   }
 
-  pub(crate) fn core_debug_block(
+  pub fn core_debug_block(
     &self,
     hash: H256,
-  ) -> Result<Option<Arc<[cfx_rpc_eth_types::WrapTransaction]>>, ForkReadError> {
+  ) -> Result<Option<Arc<[WrapTransaction]>>, ForkReadError> {
     let HistoryResult::CoreDebugTransactions(transactions) =
       self.history(HistoryQuery::CoreDebugBlock { hash })?
     else {
@@ -306,7 +303,7 @@ impl ForkClient {
     Ok(transactions)
   }
 
-  pub(crate) fn core_fee_history(
+  pub fn core_fee_history(
     &self,
     block_count: NonZeroU64,
     newest_height: BlockHeight,
@@ -324,60 +321,7 @@ impl ForkClient {
     Ok(history)
   }
 
-  pub(super) fn new(
-    base: Arc<ForkBase>,
-    requests: mpsc::Sender<ReadRequest>,
-    stopping: watch::Receiver<bool>,
-  ) -> Self {
-    Self {
-      base,
-      requests,
-      stopping,
-    }
-  }
-
-  pub(crate) fn base(&self) -> &ForkBase {
-    &self.base
-  }
-
-  pub(crate) fn balance(&self, address: &AddressWithSpace) -> Result<U256, ForkReadError> {
-    let (reply, response) = oneshot::channel();
-    self.send(ReadRequest::Balance {
-      address: *address,
-      reply,
-    })?;
-    self.receive(response)
-  }
-
-  pub(crate) fn state_value(
-    &self,
-    key: StorageKeyWithSpace<'_>,
-  ) -> Result<Option<StateValue>, ForkReadError> {
-    let key = StateKey::try_from(key)?;
-    let (reply, response) = oneshot::channel();
-    self.send(ReadRequest::StateValue { key, reply })?;
-    self.receive(response)
-  }
-
-  pub(crate) fn storage_points_initialized(
-    &self,
-    address: &Address,
-  ) -> Result<bool, ForkReadError> {
-    let (reply, response) = oneshot::channel();
-    self.send(ReadRequest::StoragePointsInitialization {
-      address: *address,
-      reply,
-    })?;
-    self.receive(response)
-  }
-
-  pub(crate) fn block_hashes(&self, epoch: BlockHeight) -> Result<Arc<[H256]>, ForkReadError> {
-    let (reply, response) = oneshot::channel();
-    self.send(ReadRequest::BlockHashes { epoch, reply })?;
-    self.receive(response)
-  }
-
-  pub(crate) fn skipped_block_hashes(
+  pub fn skipped_block_hashes(
     &self,
     epoch_height: BlockHeight,
   ) -> Result<Arc<[H256]>, ForkReadError> {
@@ -389,48 +333,7 @@ impl ForkClient {
     Ok(hashes)
   }
 
-  pub(crate) fn receipts(
-    &self,
-    epoch: BlockHeight,
-    include_espace: bool,
-  ) -> Result<Arc<ForkEpochReceipts>, ForkReadError> {
-    let (reply, response) = oneshot::channel();
-    self.send(ReadRequest::Receipts {
-      epoch,
-      include_espace,
-      reply,
-    })?;
-    self.receive(response)
-  }
-
-  pub(crate) fn cache_snapshot(&self) -> Result<super::ForkReadCacheSnapshot, ForkReadError> {
-    let (reply, response) = oneshot::channel();
-    self.send(ReadRequest::CacheSnapshot { reply })?;
-    self.receive(response)
-  }
-
-  pub(crate) fn commitment(
-    &self,
-    epoch: BlockHeight,
-  ) -> Result<ExecutionCommitment, ForkReadError> {
-    let (reply, response) = oneshot::channel();
-    self.send(ReadRequest::Commitment { epoch, reply })?;
-    self.receive(response)
-  }
-
-  /// Reads history only from the fixed remote prefix.
-  ///
-  /// # Errors
-  ///
-  /// Returns an error if a requested pivot assumption fails, required remote data
-  /// is unavailable or inconsistent, or the read service cannot complete the request.
-  fn history(&self, query: HistoryQuery) -> Result<HistoryResult, ForkReadError> {
-    let (reply, response) = oneshot::channel();
-    self.send(ReadRequest::History { query, reply })?;
-    self.receive(response)
-  }
-
-  pub(crate) fn core_block(
+  pub fn core_block(
     &self,
     selector: HistoryBlockId,
     full_transactions: bool,
@@ -446,7 +349,7 @@ impl ForkClient {
     Ok(block)
   }
 
-  pub(crate) fn core_block_with_pivot(
+  pub fn core_block_with_pivot(
     &self,
     hash: H256,
     pivot: H256,
@@ -464,7 +367,7 @@ impl ForkClient {
     Ok(block)
   }
 
-  pub(crate) fn core_transaction_by_hash(
+  pub fn core_transaction_by_hash(
     &self,
     hash: H256,
   ) -> Result<Option<Arc<CoreTransaction>>, ForkReadError> {
@@ -478,7 +381,7 @@ impl ForkClient {
     Ok(transaction)
   }
 
-  pub(crate) fn core_receipt_by_hash(
+  pub fn core_receipt_by_hash(
     &self,
     hash: H256,
   ) -> Result<Option<Arc<CoreReceipt>>, ForkReadError> {
@@ -492,10 +395,7 @@ impl ForkClient {
     Ok(receipt)
   }
 
-  pub(crate) fn core_logs(
-    &self,
-    epoch_height: BlockHeight,
-  ) -> Result<Arc<[CoreLog]>, ForkReadError> {
+  pub fn core_logs(&self, epoch_height: BlockHeight) -> Result<Arc<[CoreLog]>, ForkReadError> {
     let HistoryResult::CoreLogs(logs) = self.history(HistoryQuery::Logs {
       space: Space::Native,
       epoch_height,
@@ -506,7 +406,7 @@ impl ForkClient {
     Ok(logs)
   }
 
-  pub(crate) fn espace_logs(
+  pub fn espace_logs(
     &self,
     epoch_height: BlockHeight,
   ) -> Result<Arc<[EthereumLog]>, ForkReadError> {
@@ -521,7 +421,7 @@ impl ForkClient {
   }
 
   /// Reads a historical eSpace block checked against its Core pivot.
-  pub(crate) fn espace_block(
+  pub fn espace_block(
     &self,
     selector: HistoryBlockId,
     full_transactions: bool,
@@ -538,7 +438,7 @@ impl ForkClient {
   }
 
   /// Reads one contiguous remote fee-history segment without its next-block price.
-  pub(crate) fn espace_fee_history(
+  pub fn espace_fee_history(
     &self,
     block_count: NonZeroU64,
     newest_height: BlockHeight,
@@ -557,7 +457,7 @@ impl ForkClient {
   }
 
   /// Reads a mined transaction from the fixed prefix, excluding remote pending entries.
-  pub(crate) fn espace_transaction_by_hash(
+  pub fn espace_transaction_by_hash(
     &self,
     hash: H256,
   ) -> Result<Option<Arc<EthereumTransaction>>, ForkReadError> {
@@ -573,7 +473,7 @@ impl ForkClient {
   }
 
   /// Resolves the block's hash list before reading and checking one transaction.
-  pub(crate) fn espace_transaction_by_block_and_index(
+  pub fn espace_transaction_by_block_and_index(
     &self,
     selector: HistoryBlockId,
     index: usize,
@@ -587,10 +487,7 @@ impl ForkClient {
   }
 
   /// Reads a historical receipt with its block membership checked.
-  pub(crate) fn espace_receipt(
-    &self,
-    hash: H256,
-  ) -> Result<Option<Arc<EthereumReceipt>>, ForkReadError> {
+  pub fn espace_receipt(&self, hash: H256) -> Result<Option<Arc<EthereumReceipt>>, ForkReadError> {
     let HistoryResult::EthereumReceipt(receipt) = self.history(HistoryQuery::Receipt {
       space: Space::Ethereum,
       hash,
@@ -602,7 +499,7 @@ impl ForkClient {
   }
 
   /// Reads all receipts checked against the selected block's transaction sequence.
-  pub(crate) fn espace_block_receipts(
+  pub fn espace_block_receipts(
     &self,
     selector: HistoryBlockId,
   ) -> Result<Option<Arc<[EthereumReceipt]>>, ForkReadError> {
@@ -614,7 +511,7 @@ impl ForkClient {
     Ok(receipts)
   }
 
-  pub(crate) fn history_epoch_by_hash(
+  pub fn history_epoch_by_hash(
     &self,
     hash: H256,
     require_pivot: bool,
@@ -630,7 +527,7 @@ impl ForkClient {
   }
 
   /// Reads a Core balance without reconstructing unrelated account metadata.
-  pub(crate) fn core_balance_at(
+  pub fn core_balance_at(
     &self,
     address: Address,
     epoch_height: BlockHeight,
@@ -648,7 +545,7 @@ impl ForkClient {
     Ok(value)
   }
 
-  pub(crate) fn core_nonce_at(
+  pub fn core_nonce_at(
     &self,
     address: Address,
     epoch_height: BlockHeight,
@@ -663,7 +560,7 @@ impl ForkClient {
     Ok(value)
   }
 
-  pub(crate) fn core_code_at(
+  pub fn core_code_at(
     &self,
     address: Address,
     epoch_height: BlockHeight,
@@ -679,7 +576,7 @@ impl ForkClient {
   }
 
   /// Preserves the Core RPC distinction between an absent slot and a stored word.
-  pub(crate) fn core_storage_at(
+  pub fn core_storage_at(
     &self,
     address: Address,
     position: H256,
@@ -695,7 +592,7 @@ impl ForkClient {
     Ok(value)
   }
 
-  pub(crate) fn espace_balance_at(
+  pub fn espace_balance_at(
     &self,
     address: Address,
     epoch_height: BlockHeight,
@@ -710,7 +607,7 @@ impl ForkClient {
     Ok(value)
   }
 
-  pub(crate) fn espace_nonce_at(
+  pub fn espace_nonce_at(
     &self,
     address: Address,
     epoch_height: BlockHeight,
@@ -725,7 +622,7 @@ impl ForkClient {
     Ok(value)
   }
 
-  pub(crate) fn espace_code_at(
+  pub fn espace_code_at(
     &self,
     address: Address,
     epoch_height: BlockHeight,
@@ -740,7 +637,7 @@ impl ForkClient {
     Ok(value)
   }
 
-  pub(crate) fn espace_storage_at(
+  pub fn espace_storage_at(
     &self,
     address: Address,
     position: H256,
@@ -755,66 +652,4 @@ impl ForkClient {
     };
     Ok(value)
   }
-
-  fn send(&self, request: ReadRequest) -> Result<(), ForkReadError> {
-    if *self.stopping.borrow() {
-      return Err(ForkReadError::Closed);
-    }
-    self
-      .requests
-      .blocking_send(request)
-      .map_err(|_| self.disconnected_error())
-  }
-
-  fn receive<T>(
-    &self,
-    response: oneshot::Receiver<Result<T, ForkReadError>>,
-  ) -> Result<T, ForkReadError> {
-    response
-      .blocking_recv()
-      .map_err(|_| self.disconnected_error())?
-  }
-
-  fn disconnected_error(&self) -> ForkReadError {
-    if *self.stopping.borrow() {
-      ForkReadError::Closed
-    } else {
-      ForkReadError::ServiceStopped
-    }
-  }
-}
-
-pub(super) enum ReadRequest {
-  CacheSnapshot {
-    reply: Reply<super::ForkReadCacheSnapshot>,
-  },
-  History {
-    query: HistoryQuery,
-    reply: Reply<HistoryResult>,
-  },
-  Balance {
-    address: AddressWithSpace,
-    reply: Reply<U256>,
-  },
-  StateValue {
-    key: StateKey,
-    reply: Reply<Option<StateValue>>,
-  },
-  StoragePointsInitialization {
-    address: Address,
-    reply: Reply<bool>,
-  },
-  BlockHashes {
-    epoch: BlockHeight,
-    reply: Reply<Arc<[H256]>>,
-  },
-  Receipts {
-    epoch: BlockHeight,
-    include_espace: bool,
-    reply: Reply<Arc<ForkEpochReceipts>>,
-  },
-  Commitment {
-    epoch: BlockHeight,
-    reply: Reply<ExecutionCommitment>,
-  },
 }

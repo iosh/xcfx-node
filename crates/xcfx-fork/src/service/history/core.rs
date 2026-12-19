@@ -11,6 +11,8 @@ use cfx_rpc_cfx_types::{
 use cfx_types::{H256, Space, U256};
 use primitives::{TransactionStatus, block::BlockHeight};
 
+use crate::base::network;
+
 use super::{ForkReadError, ForkRpc, HistoryBlockId};
 
 // The Core RPC filter accepts at most 128 block hashes.
@@ -24,17 +26,17 @@ impl ForkRpc {
     let pivot = self.load_historical_pivot(epoch_height).await?;
     let hashes = self.load_block_hashes(epoch_height, pivot.hash).await?;
     let members: HashSet<_> = hashes.into_iter().collect();
-    let expected_network = crate::logs::network(self.base.network.chain_ids.network_id);
+    let expected_network = network(self.base.network.network_id);
     let results = self.rpc.cfx_get_block_reward_info(epoch_height).await?;
     let mut seen = HashSet::new();
     for reward in &results {
       if !members.contains(&reward.block_hash) || !seen.insert(reward.block_hash) {
-        return Err(ForkReadError::Inconsistent(
+        return Err(ForkReadError::InvalidResponse(
           "historical reward block membership",
         ));
       }
       if reward.author.network != expected_network {
-        return Err(ForkReadError::Inconsistent(
+        return Err(ForkReadError::InvalidResponse(
           "historical reward author network",
         ));
       }
@@ -43,7 +45,7 @@ impl ForkRpc {
         .checked_add(reward.tx_fee)
         .is_none_or(|minimum| reward.total_reward < minimum)
       {
-        return Err(ForkReadError::Inconsistent("historical reward amounts"));
+        return Err(ForkReadError::InvalidResponse("historical reward amounts"));
       }
     }
     Ok(results)
@@ -61,7 +63,7 @@ impl ForkRpc {
       .await?;
     let mut known: HashSet<_> = ordered.into_iter().collect();
     if skipped.iter().any(|hash| !known.insert(*hash)) {
-      return Err(ForkReadError::Inconsistent("skipped epoch block set"));
+      return Err(ForkReadError::InvalidResponse("skipped epoch block set"));
     }
     Ok(skipped.into())
   }
@@ -90,7 +92,7 @@ impl ForkRpc {
       return Err(ForkReadError::PivotAssumption);
     };
     if metadata.hash != hash {
-      return Err(ForkReadError::Inconsistent("historical block hash"));
+      return Err(ForkReadError::InvalidResponse("historical block hash"));
     }
     if metadata.epoch_number != Some(epoch_height.into()) {
       return Err(ForkReadError::PivotAssumption);
@@ -107,7 +109,7 @@ impl ForkRpc {
       return Ok(None);
     };
     if transaction.hash != hash {
-      return Err(ForkReadError::Inconsistent("transaction hash"));
+      return Err(ForkReadError::InvalidResponse("transaction hash"));
     }
 
     // The same hash can occur in multiple blocks, including skipped copies.
@@ -117,7 +119,7 @@ impl ForkRpc {
         (None, None) => return Ok(None),
         (Some(block_hash), Some(index)) => (block_hash, index),
         _ => {
-          return Err(ForkReadError::Inconsistent(
+          return Err(ForkReadError::InvalidResponse(
             "incomplete transaction position",
           ));
         }
@@ -126,29 +128,31 @@ impl ForkRpc {
       .rpc
       .cfx_get_block_by_hash(block_hash)
       .await?
-      .ok_or(ForkReadError::Unavailable("transaction block"))?;
+      .ok_or(ForkReadError::InvalidResponse("transaction block"))?;
     if metadata.hash != block_hash {
-      return Err(ForkReadError::Inconsistent("transaction block hash"));
+      return Err(ForkReadError::InvalidResponse("transaction block hash"));
     }
 
     let Some(block) = self.load_core_block_from_metadata(metadata).await? else {
       return Ok(None);
     };
     let BlockTransactions::Full(transactions) = block.transactions else {
-      return Err(ForkReadError::Unavailable("full block transactions"));
+      return Err(ForkReadError::InvalidResponse("full block transactions"));
     };
     // Core RPC indexes include skipped Native transactions and exclude eSpace.
     let index = usize::try_from(transaction_index.as_u64())
-      .map_err(|_| ForkReadError::OutOfRange("transaction index"))?;
+      .map_err(|_| ForkReadError::InvalidResponse("transaction index"))?;
     let transaction = transactions
       .into_iter()
       .nth(index)
-      .ok_or(ForkReadError::Inconsistent("transaction index"))?;
+      .ok_or(ForkReadError::InvalidResponse("transaction index"))?;
     if transaction.hash != hash
       || transaction.block_hash != Some(block_hash)
       || transaction.transaction_index != Some(transaction_index)
     {
-      return Err(ForkReadError::Inconsistent("transaction block membership"));
+      return Err(ForkReadError::InvalidResponse(
+        "transaction block membership",
+      ));
     }
     Ok(Some(transaction))
   }
@@ -161,11 +165,11 @@ impl ForkRpc {
       return Ok(None);
     };
     if receipt.transaction_hash != hash {
-      return Err(ForkReadError::Inconsistent("receipt transaction hash"));
+      return Err(ForkReadError::InvalidResponse("receipt transaction hash"));
     }
     let epoch = receipt
       .epoch_number
-      .ok_or(ForkReadError::Unavailable("receipt epoch"))?;
+      .ok_or(ForkReadError::InvalidResponse("receipt epoch"))?;
     if epoch > self.base.epoch_height.into() {
       return Ok(None);
     }
@@ -186,19 +190,23 @@ impl ForkRpc {
       .into_iter()
       .zip(receipts.receipts)
       .find(|(hash, _)| *hash == block_hash)
-      .ok_or(ForkReadError::Inconsistent("receipt block membership"))?;
+      .ok_or(ForkReadError::InvalidResponse("receipt block membership"))?;
     let index = usize::try_from(transaction_index.as_u64())
-      .map_err(|_| ForkReadError::OutOfRange("receipt transaction index"))?;
+      .map_err(|_| ForkReadError::InvalidResponse("receipt transaction index"))?;
     let receipt = block_receipts
       .into_iter()
       .nth(index)
-      .ok_or(ForkReadError::Inconsistent("receipt transaction index"))?;
+      .ok_or(ForkReadError::InvalidResponse("receipt transaction index"))?;
     if receipt.transaction_hash != hash || receipt.index != transaction_index {
-      return Err(ForkReadError::Inconsistent("receipt transaction identity"));
+      return Err(ForkReadError::InvalidResponse(
+        "receipt transaction identity",
+      ));
     }
     // A transaction receipt must describe execution, not a skipped occurrence.
     if receipt.outcome_status == TransactionStatus::Skipped.in_space(Space::Native).into() {
-      return Err(ForkReadError::Inconsistent("skipped transaction receipt"));
+      return Err(ForkReadError::InvalidResponse(
+        "skipped transaction receipt",
+      ));
     }
     Ok(Some(receipt))
   }
@@ -214,15 +222,15 @@ impl ForkRpc {
       let mut previous: Option<(usize, U256)> = None;
       for log in self.rpc.cfx_get_logs(chunk.to_vec()).await? {
         if log.epoch_number != Some(epoch_height.into()) {
-          return Err(ForkReadError::Inconsistent("Core log position"));
+          return Err(ForkReadError::InvalidResponse("Core log position"));
         }
         let block_index = log
           .block_hash
           .and_then(|hash| chunk.iter().position(|expected| *expected == hash))
-          .ok_or(ForkReadError::Inconsistent("Core log position"))?;
+          .ok_or(ForkReadError::InvalidResponse("Core log position"))?;
         let log_index = log
           .log_index
-          .ok_or(ForkReadError::Unavailable("Core log index"))?;
+          .ok_or(ForkReadError::InvalidResponse("Core log index"))?;
         // This request has no address or topic predicate. Every nonempty block
         // starts at zero, and its logs must be consecutive and in execution order.
         let expected_index = match previous {
@@ -231,7 +239,7 @@ impl ForkRpc {
           _ => Some(U256::zero()),
         };
         if expected_index != Some(log_index) {
-          return Err(ForkReadError::Inconsistent("Core log order"));
+          return Err(ForkReadError::InvalidResponse("Core log order"));
         }
         previous = Some((block_index, log_index));
         logs.push(log);
@@ -251,7 +259,9 @@ impl ForkRpc {
           .load_block_at_pivot(epoch_height, pivot.hash, pivot.hash)
           .await?;
         if block.block_number != pivot.block_number {
-          return Err(ForkReadError::Inconsistent("historical pivot block number"));
+          return Err(ForkReadError::InvalidResponse(
+            "historical pivot block number",
+          ));
         }
         Ok(Some(block))
       }
@@ -264,17 +274,17 @@ impl ForkRpc {
           return Ok(None);
         };
         if metadata.block_number != Some(number.into()) {
-          return Err(ForkReadError::Inconsistent("historical block number"));
+          return Err(ForkReadError::InvalidResponse("historical block number"));
         }
         if metadata.epoch_number.is_none() {
-          return Err(ForkReadError::Unavailable("numbered block epoch"));
+          return Err(ForkReadError::InvalidResponse("numbered block epoch"));
         }
         let block = self.load_core_block_from_metadata(metadata).await?;
         if block
           .as_ref()
           .is_some_and(|block| block.block_number != Some(number.into()))
         {
-          return Err(ForkReadError::Inconsistent(
+          return Err(ForkReadError::InvalidResponse(
             "historical block number changed",
           ));
         }
@@ -285,7 +295,7 @@ impl ForkRpc {
           return Ok(None);
         };
         if metadata.hash != hash {
-          return Err(ForkReadError::Inconsistent("historical block hash"));
+          return Err(ForkReadError::InvalidResponse("historical block hash"));
         }
         self.load_core_block_from_metadata(metadata).await
       }
@@ -315,7 +325,7 @@ impl ForkRpc {
       .block_number
       .is_some_and(|number| number > self.base.pivot_block_number.into())
     {
-      return Err(ForkReadError::Inconsistent(
+      return Err(ForkReadError::InvalidResponse(
         "historical block number exceeds fork base",
       ));
     }
@@ -327,7 +337,7 @@ fn project_block_transactions(mut block: Block, full: bool) -> Result<Block, For
   // Pivot-assumption reads return full transactions. Validate the response
   // before projecting it to hashes for metadata-only callers.
   let BlockTransactions::Full(transactions) = &block.transactions else {
-    return Err(ForkReadError::Unavailable("full block transactions"));
+    return Err(ForkReadError::InvalidResponse("full block transactions"));
   };
   if !full {
     block.transactions = BlockTransactions::Hashes(

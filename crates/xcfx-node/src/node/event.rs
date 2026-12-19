@@ -4,13 +4,13 @@ use std::sync::Arc;
 
 use crate::{
   block_producer::RuntimeBlock,
-  fork::HiddenWhitelistRead,
   logs::{LogFilterInput, LogQueryError},
   runtime::{ChainChange, RuntimeCommitOutcome},
 };
 use cfx_addr::Network;
 use primitives::filter::LogFilterParams;
 use xcfx_execution::runtime_transaction::RuntimeTransaction;
+use xcfx_fork::service::HiddenWhitelistRead;
 
 use super::{CallId, MiningCause, MiningError};
 

@@ -1,6 +1,5 @@
 use std::sync::LazyLock;
 
-use crate::execution::ExecutionCommitment;
 use crate::{
   mpt::indexed_mpt_root, production_environment::PreparedProductionEnvironment,
   transaction_selector::BlockTransactionSelection,
@@ -12,6 +11,7 @@ use primitives::{
   pos::PosBlockId,
 };
 use xcfx_execution::{chain_spec::ChainSpec, runtime_transaction::RuntimeTransaction};
+use xcfx_fork::base::ExecutionCommitment;
 
 static LOCAL_POW_COMPUTER: LazyLock<PowComputer> = LazyLock::new(|| PowComputer::new(false));
 

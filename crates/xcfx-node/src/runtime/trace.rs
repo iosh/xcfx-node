@@ -355,7 +355,7 @@ impl NodeRuntime {
     epoch_hash: H256,
     replayed: Vec<ReplayedTrace>,
   ) -> Vec<CoreLocalizedTrace> {
-    let network = crate::logs::network(self.network_id());
+    let network = xcfx_fork::base::network(self.network_id());
     let mut traces = Vec::new();
     for entry in replayed {
       traces.extend(core_localized_traces(

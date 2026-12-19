@@ -1,11 +1,11 @@
 //! Shared lifecycle, cancellation, and state-query error mappings.
 
 use crate::{
-  fork::ForkReadError,
   node::{NodeError, RequestError},
   runtime::{BlockPreparationError, FeeQueryError, StateQueryError, StateSelectionError},
   state::StateError,
 };
+use xcfx_fork::service::ForkReadError;
 
 use super::protocol::RpcError;
 

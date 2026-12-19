@@ -10,6 +10,7 @@ repository.workspace = true
 
 [dependencies]
 xcfx-execution.workspace = true
+xcfx-fork.workspace = true
 xcfx-state.workspace = true
 
 cfx-addr.workspace = true
@@ -32,10 +33,7 @@ primitives.workspace = true
 solidity-abi.workspace = true
 
 alloy-dyn-abi.workspace = true
-alloy-provider.workspace = true
-alloy-rpc-client.workspace = true
 alloy-rpc-types-eth.workspace = true
-alloy-transport.workspace = true
 anstream.workspace = true
 anstyle.workspace = true
 axum.workspace = true
@@ -60,7 +58,6 @@ tower-http.workspace = true
 tracing-appender.workspace = true
 
 [dev-dependencies]
-alloy-json-rpc = { version = "2.4.1", default-features = false }
 hex-literal.workspace = true
 rand = "0.8"
-tower-service = "0.3"
+xcfx-fork = { path = "../xcfx-fork", features = ["test-support"] }

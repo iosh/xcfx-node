@@ -6,13 +6,13 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
-  fee_history::{FeeHistory, RewardPercentiles},
   rpc::{
     error::fee_query_error as query_error,
     operation::{Operation, RpcResult},
   },
   runtime::FeeQueryError,
 };
+use xcfx_fork::fee_history::{FeeHistory, RewardPercentiles};
 
 use super::{block_selector, error::invalid_params};
 

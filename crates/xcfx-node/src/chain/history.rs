@@ -11,7 +11,7 @@ use cfx_types::{Address, H256, U256};
 use imbl::OrdMap;
 use primitives::{BlockNumber, block::BlockHeight};
 
-use crate::{execution::ExecutionCommitment, fork::ForkReadError};
+use xcfx_fork::{base::ExecutionCommitment, service::ForkReadError};
 
 use super::{
   BlockIndex, EpochExecutionView, EpochHistoryView, EpochRecord, EpochSource,

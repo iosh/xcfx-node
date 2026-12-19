@@ -9,8 +9,7 @@ use thiserror::Error;
 use crate::{
   block_producer::{RuntimeBlock, produce_block},
   chain::ChainHistory,
-  execution::{EpochExecutionError, ExecutionCommitment},
-  fork::ForkReadError,
+  execution::EpochExecutionError,
   production_environment::{
     BlockTimestamp, PreparedProductionEnvironment, ProductionEnvironment, ProductionTimeError,
   },
@@ -26,6 +25,7 @@ use xcfx_execution::{
   chain_spec::ChainSpec, runtime_transaction::RuntimeTransaction,
   transaction_validation::TransactionValidationContext,
 };
+use xcfx_fork::{base::ExecutionCommitment, service::ForkReadError};
 
 use super::{
   NodeRuntime, RuntimeCommitOutcome, open_state_version, pool::prepare_pool_transactions,

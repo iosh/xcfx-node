@@ -1,7 +1,18 @@
-use super::*;
-use crate::fork::tests::MockFork;
+use std::sync::{Arc, atomic::Ordering};
+
+use crate::{
+  node::source_chain_ids,
+  state::execution_tests::{initialized_parent, reference},
+};
+use cfx_addr::Network;
 use cfx_executor::{
-  execution_state::ExecutionState, internal_contract::storage_point_prop, substate::Substate,
+  execution_state::ExecutionState,
+  executive::{
+    ChargeCollateral, ExecutionError, ExecutionOutcome, ExecutiveContext, TransactOptions,
+    TransactSettings,
+  },
+  internal_contract::{epoch_hash_slot, storage_point_prop},
+  substate::Substate,
 };
 use cfx_parameters::{
   consensus::ONE_CFX_IN_DRIP,
@@ -9,13 +20,22 @@ use cfx_parameters::{
     SPONSOR_WHITELIST_CONTROL_CONTRACT_ADDRESS, SYSTEM_STORAGE_ADDRESS,
   },
 };
-use primitives::account::StoragePoints;
-use std::sync::atomic::Ordering;
+use cfx_rpc_cfx_types::RpcAddress;
+use cfx_statedb::global_params::{GlobalParamKey, TOTAL_GLOBAL_PARAMS, TotalIssued, TotalStorage};
+use cfx_types::{Address, AddressSpaceUtil, H256, U256};
+use cfx_vm_types::{Env, Error as VmError};
+use keccak_hash::keccak;
+use primitives::{StorageKey, account::StoragePoints, storage::STORAGE_LAYOUT_REGULAR_V0};
 use xcfx_execution::chain_spec::{ChainIds, ChainSpec};
+use xcfx_fork::{
+  service::{ForkReadError, InitializationProbe},
+  state::{ForkStateCandidate, ForkStateVersion, StateValue},
+  test_support::{MockFork, base},
+};
 use xcfx_state::{
   State,
-  account::{SponsorInfo, StoragePointsState},
-  database::StorageOwner,
+  account::{Account, SponsorInfo, StoragePointsState},
+  database::{Database, StorageEntry, StorageOwner},
 };
 
 type RemoteValue = (Vec<u8>, Option<StateValue>);
@@ -255,7 +275,7 @@ fn ambiguous_empty_account_deletion_resolves_only_at_writeback() {
   for initialized in [
     Ok(false),
     Ok(true),
-    Err(ForkReadError::Unavailable("injected deletion failure")),
+    Err(ForkReadError::InvalidResponse("injected deletion failure")),
   ] {
     let mut account = Account::new_empty(&Address::from([0x80; 20]).with_native_space());
     account.balance = U256::one();
@@ -757,4 +777,206 @@ fn committed_new_contract_keeps_unwritten_storage_local() {
       .unwrap()
       .is_none()
   );
+}
+
+struct ProbeFixture {
+  balance: u64,
+  collateral: u64,
+  builtin_balance: u64,
+  ratio: U256,
+}
+
+impl ProbeFixture {
+  fn account(&self) -> Account {
+    let mut account = Account::new_empty(&Address::from([0x80; 20]).with_native_space());
+    account.code_hash = keccak([0x00]);
+    account.collateral_for_storage = self.collateral.into();
+    account.sponsor_info.sponsor_for_collateral = Address::from([0x11; 20]);
+    account.sponsor_info.sponsor_balance_for_collateral = self.balance.into();
+    account.sponsor_info.storage_points = StoragePointsState::Unknown;
+    account
+  }
+
+  fn probe(&self) -> InitializationProbe {
+    InitializationProbe::new(
+      &base(),
+      &self.account(),
+      self.ratio,
+      self.builtin_balance.into(),
+    )
+    .unwrap()
+  }
+
+  fn execute(
+    &self,
+    probe: &InitializationProbe,
+    initialized: bool,
+    epoch_height: u64,
+    pivot_hash: H256,
+  ) -> ExecutionOutcome {
+    let base = base();
+    let chain = ChainSpec::new(source_chain_ids(base.network));
+    let parent = initialized_parent(&chain);
+    let root_before = parent.root_with_aux_info();
+    let (mut state, committed) = reference(&parent);
+    let account = self.account();
+    let target = account.address();
+    let sponsor = account.sponsor_info.sponsor_for_collateral;
+    let sender = Address::from([0x12; 20]);
+    let funds = U256::from(ONE_CFX_IN_DRIP) * U256::from(100);
+    state.add_total_issued(funds);
+    state
+      .add_balance(&sender.with_native_space(), &funds)
+      .unwrap();
+    state
+      .new_contract_with_admin(
+        target,
+        &sponsor,
+        U256::zero(),
+        Some(STORAGE_LAYOUT_REGULAR_V0),
+        initialized,
+      )
+      .unwrap();
+    state
+      .init_code(target, vec![0x00], sponsor, H256::zero())
+      .unwrap();
+    state
+      .set_sponsor_for_collateral(
+        &target.address,
+        &sponsor,
+        &(U256::from(self.balance) + U256::from(self.collateral)),
+        false,
+      )
+      .unwrap();
+    state
+      .add_collateral_for_storage(&target.address, &self.collateral.into())
+      .unwrap();
+    state
+      .add_balance(
+        &SPONSOR_WHITELIST_CONTROL_CONTRACT_ADDRESS.with_native_space(),
+        &self.builtin_balance.into(),
+      )
+      .unwrap();
+    state
+      .set_system_storage(storage_point_prop().to_vec(), self.ratio)
+      .unwrap();
+    state
+      .set_system_storage(
+        epoch_hash_slot(base.epoch_height).to_vec(),
+        U256::from_big_endian(pivot_hash.as_bytes()),
+      )
+      .unwrap();
+    let saved = state.save();
+    let sponsor_before = state.sponsor_info(&target.address).unwrap();
+    // Reading after save populates the transaction cache again.
+    state.commit_cache(false);
+    let mut request = probe.request().clone();
+    request.from =
+      Some(RpcAddress::try_from_h160(sender, Network::Id(base.network.network_id)).unwrap());
+    let gas = U256::from(2_000_000);
+    request.gas = Some(gas);
+    let tx = request
+      .sign_call(base.epoch_height, base.network.chain_id, Some(gas))
+      .unwrap();
+    let env = Env {
+      number: base.pivot_block_number + 1,
+      epoch_height,
+      chain_id: chain.machine().params().chain_id_map(epoch_height),
+      gas_limit: gas,
+      transaction_hash: tx.hash(),
+      ..Default::default()
+    };
+    let spec = chain.machine().spec(env.number, epoch_height);
+    let outcome = ExecutiveContext::new(&mut state, &env, chain.machine(), &spec)
+      .transact(
+        &tx,
+        TransactOptions {
+          observer: (),
+          settings: TransactSettings {
+            charge_collateral: ChargeCollateral::EstimateSender,
+            charge_gas: false,
+            check_base_price: false,
+            check_epoch_bound: false,
+            ..TransactSettings::all_checks()
+          },
+        },
+      )
+      .unwrap();
+    state.restore(saved);
+    assert_eq!(state.sponsor_info(&target.address).unwrap(), sponsor_before);
+    assert_eq!(
+      state.token_collateral_for_storage(&target.address).unwrap(),
+      self.collateral.into()
+    );
+    assert_eq!(state.total_issued_tokens(), funds);
+    assert!(committed.lock().unwrap().is_none());
+    assert_eq!(parent.root_with_aux_info(), root_before);
+    outcome
+  }
+}
+
+#[test]
+fn probe_distinguishes_known_flags_in_the_conflux_vm() {
+  let unit = U256::from(ONE_CFX_IN_DRIP);
+  // Small drips exercise rounding; the third and last cases spend the
+  // builtin's existing balance without sending any additional value.
+  for (balance, collateral, builtin_balance, ratio) in [
+    (0, 0, 0, unit),
+    (7, 11, 0, unit),
+    (7, 11, 100, unit),
+    (4, 3, 0, unit / 2),
+    (0, 0, 0, U256::one()),
+    (4, 1, 50, unit * 2),
+  ] {
+    let fixture = ProbeFixture {
+      balance,
+      collateral,
+      builtin_balance,
+      ratio,
+    };
+    let probe = fixture.probe();
+    for initialized in [false, true] {
+      let result = fixture.execute(
+        &probe,
+        initialized,
+        base().epoch_height + 1,
+        base().pivot_hash,
+      );
+      let ExecutionOutcome::Finished(executed) = result else {
+        panic!(
+          "probe did not finish for initialized={initialized}, B={balance}, C={collateral}, P={builtin_balance}, R={ratio}: {result:?}"
+        );
+      };
+      assert_eq!(probe.decode(&executed.output).unwrap(), initialized);
+    }
+  }
+}
+
+#[test]
+fn probe_reverts_when_the_simulated_epoch_or_pivot_is_wrong() {
+  let fixture = ProbeFixture {
+    balance: 7,
+    collateral: 11,
+    builtin_balance: 0,
+    ratio: ONE_CFX_IN_DRIP.into(),
+  };
+  let probe = fixture.probe();
+  for (epoch, pivot, reason) in [
+    (
+      base().epoch_height + 2,
+      base().pivot_hash,
+      b"EPOCH".as_slice(),
+    ),
+    (base().epoch_height + 1, H256::zero(), b"PIVOT".as_slice()),
+  ] {
+    let result = fixture.execute(&probe, false, epoch, pivot);
+    let ExecutionOutcome::ExecutionErrorBumpNonce(
+      ExecutionError::VmError(VmError::Reverted),
+      executed,
+    ) = result
+    else {
+      panic!("a mismatched base must revert: {result:?}");
+    };
+    assert_eq!(executed.output, reason);
+  }
 }

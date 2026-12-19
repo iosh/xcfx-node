@@ -6,13 +6,13 @@ use cfx_types::{H256, Space};
 use thiserror::Error;
 
 use crate::{
-  logs::network,
   node::{MiningCause, NodeEvent, RequestError},
   runtime::{
     BlockRegistration, BlockTransactionInput, BranchBlockRequest, ChainChange, ReorgError,
   },
 };
 use xcfx_execution::transaction_request::TransactionRequest;
+use xcfx_fork::base::network;
 
 use super::{NodeCall, core::NativeTransactionRequest};
 

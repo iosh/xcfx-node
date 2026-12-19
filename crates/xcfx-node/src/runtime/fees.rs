@@ -8,10 +8,10 @@ use cfx_parameters::block::espace_block_gas_limit_of_enabled_block;
 use cfx_types::{Space, U256, U512};
 use thiserror::Error;
 
-use crate::{
-  chain::EspaceBlockView,
+use crate::chain::EspaceBlockView;
+use xcfx_fork::{
   fee_history::{FeeHistory, FeeHistoryBlock, FeeHistoryRange, RewardPercentiles},
-  fork::{ForkReadError, HistoryBlockId},
+  service::{ForkReadError, HistoryBlockId},
 };
 
 use super::{

@@ -10,8 +10,9 @@ use primitives::{
 };
 use thiserror::Error;
 
-use crate::{chain::EpochRecord, fork::ForkReadError, runtime::ChainChange};
+use crate::{chain::EpochRecord, runtime::ChainChange};
 use xcfx_execution::runtime_transaction::RuntimeTransaction;
+use xcfx_fork::service::ForkReadError;
 
 /// Normalized input plus the address network retained by Core's wire decoder.
 pub(crate) struct LogFilterInput {
@@ -50,14 +51,6 @@ pub(crate) enum LogQueryError {
   Network { expected: Network, actual: Network },
   #[error("Filter not found")]
   FilterNotFound,
-}
-
-pub(crate) fn network(id: u64) -> Network {
-  match id {
-    1 => Network::Test,
-    1029 => Network::Main,
-    id => Network::Id(id),
-  }
 }
 
 /// Core queries count within each original block; incremental reports count

@@ -6,8 +6,9 @@ use cfx_rpc_cfx_types::RpcAddress;
 use cfx_types::{Address, H256, Space, SpaceMap, U64, U256};
 use serde::Serialize;
 
-use crate::{config::MiningMode, logs::network, node};
+use crate::{config::MiningMode, node};
 use xcfx_execution::chain_spec::ChainIds;
+use xcfx_fork::base::network;
 
 use super::super::{client_version, core::convert::address};
 
@@ -165,9 +166,9 @@ pub(super) fn node_info(info: node::NodeInfo) -> NodeInfo {
       pool_transactions: info.chain.pool_transactions().into(),
     },
     fork: info.fork.map(|fork| ForkInfo {
-      network_id: fork.network.chain_ids.network_id.into(),
-      chain_ids: chain_ids(&fork.network.chain_ids),
-      genesis_hash: fork.network.genesis_hash,
+      network_id: fork.chain_ids.network_id.into(),
+      chain_ids: chain_ids(&fork.chain_ids),
+      genesis_hash: fork.genesis_hash,
       epoch_number: fork.epoch_height.into(),
       pivot_hash: fork.pivot_hash,
       core_block_number: fork.core_block_number.into(),
@@ -236,7 +237,7 @@ pub(super) fn metadata(info: node::NodeMetadata, space: Space) -> Metadata {
     ),
     latest_block_hash: info.chain.best_hash(),
     forked_network: info.fork.map(|fork| ForkedNetwork {
-      chain_id: chain_id(&fork.network.chain_ids, space),
+      chain_id: chain_id(&fork.chain_ids, space),
       fork_block_number: block_number(space, fork.epoch_height, fork.core_block_number),
       fork_block_hash: fork.pivot_hash,
     }),

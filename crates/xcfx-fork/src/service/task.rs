@@ -1,4 +1,4 @@
-//! Coalesces remote reads and owns their cache, waiters, and RPC tasks.
+//! Background fork read service owning cache, in-flight coalescing, and RPC tasks.
 
 use std::{
   collections::{HashMap, hash_map::Entry},
@@ -14,36 +14,40 @@ use tokio::{
   task::{JoinError, JoinHandle, JoinSet},
 };
 
-use crate::execution::ExecutionCommitment;
+use crate::{
+  base::{ExecutionCommitment, ForkBase},
+  state::{StateKey, StateValue},
+};
 
 use super::{
-  ForkBase, ForkEpochReceipts, ForkReadCacheSnapshot, ForkReadError, HistoryQuery, HistoryResult,
-  StateValue,
-  cache::{ForkCache, ForkCacheConfig},
+  ForkEpochReceipts, ForkReadError,
+  cache::{ForkCache, ForkCacheConfig, ForkReadCacheSnapshot},
   client::{ForkClient, ReadRequest, Reply},
-  rpc::{ForkRpc, StateKey},
+  history::{HistoryQuery, HistoryResult},
+  rpc::ForkRpc,
 };
 
 // Saturation makes callers wait; these bounds do not limit cumulative reads.
 const READ_QUEUE_CAPACITY: usize = 64;
 const MAX_PENDING_READERS: usize = 64;
 
-pub(crate) struct HiddenWhitelistRead {
-  pub(crate) epoch: BlockHeight,
-  pub(crate) contract: Address,
-  pub(crate) user: Address,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HiddenWhitelistRead {
+  pub epoch: BlockHeight,
+  pub contract: Address,
+  pub user: Address,
 }
 
-pub(crate) type HiddenWhitelistReadCallback = Box<dyn Fn(HiddenWhitelistRead) + Send>;
+pub type HiddenWhitelistReadCallback = Box<dyn Fn(HiddenWhitelistRead) + Send>;
 
 /// Owns service shutdown. Cloned clients cannot stop the service.
-pub(crate) struct ForkReadTask {
+pub struct ForkReadTask {
   stop: watch::Sender<bool>,
   task: Option<JoinHandle<Result<(), JoinError>>>,
 }
 
 impl ForkReadTask {
-  pub(crate) fn spawn(
+  pub fn spawn(
     rpc: ForkRpc,
     io: &Handle,
     config: ForkCacheConfig,
@@ -60,7 +64,7 @@ impl ForkReadTask {
     )
   }
 
-  pub(crate) fn spawn_with_cache(
+  pub fn spawn_with_cache(
     base: Arc<ForkBase>,
     rpc: Option<ForkRpc>,
     io: &Handle,
@@ -90,16 +94,16 @@ impl ForkReadTask {
     )
   }
 
-  pub(crate) fn is_finished(&self) -> bool {
+  pub fn is_finished(&self) -> bool {
     self.task.as_ref().is_none_or(JoinHandle::is_finished)
   }
 
-  pub(crate) fn request_stop(&self) {
+  pub fn request_stop(&self) {
     self.stop.send_replace(true);
   }
 
   /// Retains the join handle if this wait is cancelled.
-  pub(crate) async fn close(&mut self) -> Result<(), JoinError> {
+  pub async fn close(&mut self) -> Result<(), JoinError> {
     self.request_stop();
     let Some(task) = self.task.as_mut() else {
       return Ok(());
@@ -523,7 +527,7 @@ fn reply_to_waiters<K: Eq + Hash, T: Clone>(
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::fork::tests::{pivot, rpc};
+  use crate::service::tests::{pivot, rpc};
   use alloy_transport::mock::Asserter;
   use cfx_rpc_cfx_types::RpcAddress;
   use tokio::sync::oneshot;

@@ -5,11 +5,11 @@ use primitives::{BlockNumber, block::BlockHeight};
 
 use crate::{
   config::MiningMode,
-  fork::{ForkBase, NetworkIdentity},
   production_environment::ProductionEnvironment,
   runtime::{ChainInfo, CheckpointInfo, NodeLimits},
 };
 use xcfx_execution::chain_spec::ChainIds;
+use xcfx_fork::base::ForkBase;
 
 use super::Node;
 
@@ -151,7 +151,8 @@ pub(crate) struct NodeMetadata {
 
 /// The fixed remote baseline and its source identity, without endpoint credentials.
 pub struct ForkInfo {
-  pub(crate) network: NetworkIdentity,
+  pub(crate) chain_ids: ChainIds,
+  pub(crate) genesis_hash: H256,
   pub(crate) epoch_height: BlockHeight,
   pub(crate) pivot_hash: H256,
   pub(crate) core_block_number: BlockNumber,
@@ -160,12 +161,12 @@ pub struct ForkInfo {
 impl ForkInfo {
   /// Source identifiers before any local overrides.
   pub fn chain_ids(&self) -> &ChainIds {
-    &self.network.chain_ids
+    &self.chain_ids
   }
 
   /// Genesis hash identifying the source network.
   pub fn genesis_hash(&self) -> H256 {
-    self.network.genesis_hash
+    self.genesis_hash
   }
 
   /// Epoch height of the fixed remote baseline.
@@ -187,7 +188,8 @@ impl ForkInfo {
 impl From<&ForkBase> for ForkInfo {
   fn from(base: &ForkBase) -> Self {
     Self {
-      network: base.network,
+      chain_ids: super::source_chain_ids(base.network),
+      genesis_hash: base.network.genesis_hash,
       epoch_height: base.epoch_height,
       pivot_hash: base.pivot_hash,
       core_block_number: base.pivot_block_number,

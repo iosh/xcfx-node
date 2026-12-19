@@ -3,7 +3,6 @@ use cfx_rpc_cfx_types::{RpcAddress, address::UnexpectedRpcAddressNetwork};
 use cfx_types::{AddressSpaceUtil, H256, U256};
 
 use crate::{
-  logs::network,
   runtime::{
     AccountPoolTransactions, CorePoolStatus, PoolAccountInfo, PoolContent, PoolQueryScope,
     PoolTransactionInfo,
@@ -11,6 +10,7 @@ use crate::{
   state::{StateError, StateResult},
 };
 use xcfx_execution::runtime_transaction::RuntimeTransaction;
+use xcfx_fork::base::network;
 
 use super::{CoreStateQueryError, NodeCall};
 

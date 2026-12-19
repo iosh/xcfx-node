@@ -12,11 +12,11 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::{
-  native_state,
   node::CoreStateQueryError,
   rpc::{error::state_error, operation::RpcResult},
   runtime::StateQueryError,
 };
+use xcfx_fork::native_state;
 
 use super::{convert, error};
 

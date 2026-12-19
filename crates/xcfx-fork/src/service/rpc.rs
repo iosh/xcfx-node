@@ -1,13 +1,7 @@
 //! Conflux RPC reads and complete execution records at a fixed fork base.
 
-use xcfx_state::account::Account;
-use xcfx_state::account::{SponsorInfo, StoragePointsState};
-
 use std::{collections::HashSet, num::NonZeroU64, sync::Arc};
 
-use alloy_provider::Provider;
-use alloy_rpc_types_eth::BlockId;
-use cfx_addr::Network;
 use cfx_parameters::{
   consensus::DEFERRED_STATE_EPOCH_COUNT,
   internal_contract_addresses::{
@@ -16,28 +10,34 @@ use cfx_parameters::{
   staking::DRIPS_PER_STORAGE_COLLATERAL_UNIT,
 };
 use cfx_rpc_cfx_types::{Block, EpochNumber, RpcAddress, TransactionRequest};
+use cfx_rpc_eth_types::BlockId as EthereumBlockId;
 use cfx_statedb::global_params::*;
 use cfx_types::{Address, AddressSpaceUtil, AddressUtil, AddressWithSpace, H256, Space, U256};
 use keccak_hash::{KECCAK_EMPTY, keccak};
-use primitives::{
-  DepositList, StorageKey, StorageKeyWithSpace, VoteStakeList, account::StoragePoints,
+use primitives::{DepositList, VoteStakeList, account::StoragePoints};
+use xcfx_state::{
+  account::{Account, SponsorInfo, StoragePointsState},
+  database::{CodeEntry, StorageEntry},
 };
-use xcfx_state::database::{CodeEntry, StorageEntry};
 
-use crate::{execution::ExecutionCommitment, rpc_client::ConfluxRpcClient};
+use crate::{
+  base::{ExecutionCommitment, ForkBase, ForkEpoch, ForkLoadError, load_fork_base, network},
+  rpc_client::ConfluxRpcClient,
+  state::{StateKey, StateValue},
+};
 
 use super::{
-  ForkBase, ForkEpoch, ForkEpochReceipts, ForkLoadError, ForkReadError, StateValue, load_fork_base,
+  ForkEpochReceipts, ForkReadError,
   storage_points::{InitializationProbe, address_word, calldata},
 };
 
-pub(crate) struct ForkRpc {
+pub struct ForkRpc {
   pub(super) base: Arc<ForkBase>,
   pub(super) rpc: ConfluxRpcClient,
 }
 
 impl ForkRpc {
-  pub(crate) async fn connect(
+  pub async fn connect(
     rpc: ConfluxRpcClient,
     epoch: ForkEpoch,
     era_epoch_count: Option<NonZeroU64>,
@@ -49,8 +49,13 @@ impl ForkRpc {
     })
   }
 
-  pub(crate) fn base(&self) -> &ForkBase {
+  pub fn base(&self) -> &ForkBase {
     &self.base
+  }
+
+  #[cfg(test)]
+  pub(super) fn from_parts(base: Arc<ForkBase>, rpc: ConfluxRpcClient) -> Self {
+    Self { base, rpc }
   }
 
   pub(super) async fn balance(&self, address: AddressWithSpace) -> Result<U256, ForkReadError> {
@@ -66,15 +71,12 @@ impl ForkRpc {
         self.validate_base().await?;
         Ok(value)
       }
-      Space::Ethereum => {
-        let value = self
+      Space::Ethereum => Ok(
+        self
           .rpc
-          .espace()
-          .get_balance(address.address.0.into())
-          .block_id(self.espace_block())
-          .await?;
-        Ok(U256::from_big_endian(&value.to_be_bytes::<32>()))
-      }
+          .eth_get_balance(address.address, self.espace_block())
+          .await?,
+      ),
     }
   }
 
@@ -213,16 +215,16 @@ impl ForkRpc {
       .await?
       .into_vec();
     if output.len() != 32 || output[..31].iter().any(|byte| *byte != 0) || output[31] > 1 {
-      return Err(ForkReadError::Inconsistent("sponsor whitelist ABI result"));
+      return Err(ForkReadError::InvalidResponse(
+        "sponsor whitelist ABI result",
+      ));
     }
     Ok(output[31] == 1)
   }
 
   /// Required initial state, read before the service starts and retained by the
   /// initial state version. Numeric RPCs must stay on the same fixed pivot.
-  pub(crate) async fn global_parameters(
-    &self,
-  ) -> Result<[U256; TOTAL_GLOBAL_PARAMS], ForkReadError> {
+  pub async fn global_parameters(&self) -> Result<[U256; TOTAL_GLOBAL_PARAMS], ForkReadError> {
     self.validate_base().await?;
     let interest = self.rpc.cfx_get_interest_rate(self.epoch()).await?;
     let accumulated = self
@@ -235,7 +237,7 @@ impl ForkRpc {
     let burnt = self.rpc.cfx_get_fee_burnt(self.epoch()).await?;
     let collateral = self.rpc.cfx_get_collateral_info(self.epoch()).await?;
     if collateral.total_storage_tokens != supply.total_collateral {
-      return Err(ForkReadError::Inconsistent("global storage collateral"));
+      return Err(ForkReadError::InvalidResponse("global storage collateral"));
     }
     let mut values = [U256::zero(); TOTAL_GLOBAL_PARAMS];
     values[InterestRate::ID] = interest;
@@ -283,7 +285,7 @@ impl ForkRpc {
     // Witness headers can be above the base; their execution position cannot.
     let witness_height = epoch
       .checked_add(DEFERRED_STATE_EPOCH_COUNT)
-      .ok_or(ForkReadError::OutOfRange("commitment witness height"))?;
+      .ok_or(ForkReadError::InvalidResponse("commitment witness height"))?;
     let witness = self.load_pivot(witness_height).await?;
     if !witness.blame.is_zero() {
       return Err(ForkReadError::Unsupported(
@@ -299,11 +301,11 @@ impl ForkRpc {
   }
 
   async fn validate_history(&self, epoch: u64) -> Result<(), ForkReadError> {
-    assert!(
-      epoch <= self.base.epoch_height,
-      "remote history epoch {epoch} exceeds fork base {}",
-      self.base.epoch_height,
-    );
+    if epoch > self.base.epoch_height {
+      return Err(ForkReadError::Unsupported(
+        "remote history epoch exceeds fork base",
+      ));
+    }
     self.validate_base().await
   }
 
@@ -312,7 +314,7 @@ impl ForkRpc {
     if pivot.hash != self.base.pivot_hash
       || pivot.block_number != Some(self.base.pivot_block_number.into())
     {
-      return Err(ForkReadError::Inconsistent(
+      return Err(ForkReadError::InvalidResponse(
         "fixed pivot or cumulative block number changed",
       ));
     }
@@ -323,17 +325,15 @@ impl ForkRpc {
     EpochNumber::Num(self.base.epoch_height.into())
   }
 
-  fn espace_block(&self) -> BlockId {
-    BlockId::hash_canonical(self.base.pivot_hash.0.into())
+  fn espace_block(&self) -> EthereumBlockId {
+    EthereumBlockId::Hash {
+      hash: self.base.pivot_hash,
+      require_canonical: Some(true),
+    }
   }
 
   pub(super) fn core_address(&self, address: Address) -> RpcAddress {
-    let network = match self.base.network.chain_ids.network_id {
-      1 => Network::Test,
-      1029 => Network::Main,
-      id => Network::Id(id),
-    };
-    RpcAddress::try_from_h160(address, network)
+    RpcAddress::try_from_h160(address, network(self.base.network.network_id))
       .expect("a 20-byte address and normalized network must be encodable")
   }
 
@@ -342,13 +342,13 @@ impl ForkRpc {
       .rpc
       .cfx_get_block_by_epoch_number(EpochNumber::Num(epoch.into()))
       .await?
-      .ok_or(ForkReadError::Unavailable("pivot header"))
+      .ok_or(ForkReadError::InvalidResponse("pivot header"))
   }
 
   pub(super) async fn load_historical_pivot(&self, epoch: u64) -> Result<Block, ForkReadError> {
     let pivot = self.load_pivot(epoch).await?;
     if pivot.epoch_number != Some(epoch.into()) {
-      return Err(ForkReadError::Inconsistent("historical pivot epoch"));
+      return Err(ForkReadError::InvalidResponse("historical pivot epoch"));
     }
     self.check_block_number(&pivot)?;
     Ok(pivot)
@@ -367,7 +367,7 @@ impl ForkRpc {
       .cfx_get_block_by_hash_with_pivot_assumption(hash, pivot_hash, epoch.into())
       .await?;
     if block.hash != hash || block.epoch_number != Some(epoch.into()) {
-      return Err(ForkReadError::Inconsistent("block execution identity"));
+      return Err(ForkReadError::InvalidResponse("block execution identity"));
     }
     Ok(block)
   }
@@ -383,7 +383,7 @@ impl ForkRpc {
       .rpc
       .cfx_get_epoch_receipts(pivot_hash, include_espace)
       .await?
-      .ok_or(ForkReadError::Unavailable("epoch receipts"))?;
+      .ok_or(ForkReadError::InvalidResponse("epoch receipts"))?;
     if receipts.len() != block_hashes.len()
       || receipts.iter().zip(&block_hashes).any(|(receipts, hash)| {
         receipts
@@ -391,7 +391,7 @@ impl ForkRpc {
           .any(|receipt| receipt.block_hash != *hash || receipt.epoch_number != Some(epoch.into()))
       })
     {
-      return Err(ForkReadError::Inconsistent("epoch receipt identity"));
+      return Err(ForkReadError::InvalidResponse("epoch receipt identity"));
     }
     Ok(ForkEpochReceipts {
       block_hashes,
@@ -402,9 +402,9 @@ impl ForkRpc {
   fn check_block_number(&self, block: &Block) -> Result<(), ForkReadError> {
     let number = block
       .block_number
-      .ok_or(ForkReadError::Unavailable("Core blockNumber"))?;
+      .ok_or(ForkReadError::InvalidResponse("Core blockNumber"))?;
     if number > self.base.pivot_block_number.into() {
-      return Err(ForkReadError::Inconsistent(
+      return Err(ForkReadError::InvalidResponse(
         "historical block number exceeds fork base",
       ));
     }
@@ -415,14 +415,9 @@ impl ForkRpc {
     let mut account = Account::new_empty(&address);
     if address.space == Space::Ethereum {
       account.balance = self.balance(address).await?;
-      // Conflux stores a U256 nonce; Provider::get_transaction_count narrows to u64.
       account.nonce = self
         .rpc
-        .espace()
-        .raw_request::<_, U256>(
-          "eth_getTransactionCount".into(),
-          (address.address, self.espace_block()),
-        )
+        .eth_get_transaction_count(address.address, self.espace_block())
         .await?;
       let code = self.code_bytes(address).await?;
       if account.balance.is_zero() && account.nonce.is_zero() && code.is_empty() {
@@ -445,7 +440,7 @@ impl ForkRpc {
     if remote.address.hex_address != address.address
       || remote.admin.hex_address != admin.hex_address
     {
-      return Err(ForkReadError::Inconsistent(
+      return Err(ForkReadError::InvalidResponse(
         "Core account identity or admin",
       ));
     }
@@ -456,7 +451,7 @@ impl ForkRpc {
     let used_points = remote
       .collateral_for_storage
       .checked_sub(collateral)
-      .ok_or(ForkReadError::Inconsistent(
+      .ok_or(ForkReadError::InvalidResponse(
         "account collateral is below token collateral",
       ))?;
     account.balance = remote.balance;
@@ -476,12 +471,14 @@ impl ForkRpc {
         .await?;
       let unit = *DRIPS_PER_STORAGE_COLLATERAL_UNIT;
       if sponsor.used_storage_points != used_points / unit {
-        return Err(ForkReadError::Inconsistent("account used storage points"));
+        return Err(ForkReadError::InvalidResponse(
+          "account used storage points",
+        ));
       }
       let unused = sponsor
         .available_storage_points
         .checked_mul(unit)
-        .ok_or(ForkReadError::OutOfRange("available storage points"))?;
+        .ok_or(ForkReadError::InvalidResponse("available storage points"))?;
       let storage_points = if unused.is_zero() && used_points.is_zero() {
         StoragePointsState::Unknown
       } else {
@@ -500,7 +497,7 @@ impl ForkRpc {
         storage_points,
       };
     } else if !used_points.is_zero() {
-      return Err(ForkReadError::Inconsistent(
+      return Err(ForkReadError::InvalidResponse(
         "storage points on a basic Core account",
       ));
     }
@@ -519,11 +516,9 @@ impl ForkRpc {
       Space::Ethereum => Ok(
         self
           .rpc
-          .espace()
-          .get_code_at(address.address.0.into())
-          .block_id(self.espace_block())
+          .eth_get_code(address.address, self.espace_block())
           .await?
-          .to_vec(),
+          .0,
       ),
     }
   }
@@ -535,7 +530,7 @@ impl ForkRpc {
   ) -> Result<Option<StateValue>, ForkReadError> {
     let code = self.code_bytes(address).await?;
     if keccak(&code) != hash {
-      return Err(ForkReadError::Inconsistent(
+      return Err(ForkReadError::InvalidResponse(
         "code hash does not match requested record",
       ));
     }
@@ -569,11 +564,7 @@ impl ForkRpc {
       Space::Ethereum => {
         self
           .rpc
-          .espace()
-          .raw_request::<_, H256>(
-            "eth_getStorageAt".into(),
-            (address.address, slot_number, self.espace_block()),
-          )
+          .eth_get_storage_at(address.address, slot_number, self.espace_block())
           .await?
       }
     };
@@ -600,101 +591,9 @@ impl ForkRpc {
       .await?;
     let mut unique = HashSet::with_capacity(hashes.len());
     if hashes.last() != Some(&pivot) || hashes.iter().any(|hash| !unique.insert(*hash)) {
-      return Err(ForkReadError::Inconsistent("ordered epoch block set"));
+      return Err(ForkReadError::InvalidResponse("ordered epoch block set"));
     }
     Ok(hashes)
-  }
-}
-
-/// Owned keys for state entries exposed by the remote RPC methods.
-/// Every key selects one corresponding state-value variant.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub(crate) enum StateKey {
-  Account(AddressWithSpace),
-  Code {
-    address: AddressWithSpace,
-    hash: H256,
-  },
-  Storage {
-    address: AddressWithSpace,
-    slot: H256,
-  },
-  SponsorWhitelist {
-    contract: Address,
-    user: Address,
-  },
-  DepositList(Address),
-  VoteList(Address),
-}
-
-impl TryFrom<StorageKeyWithSpace<'_>> for StateKey {
-  type Error = ForkReadError;
-
-  fn try_from(key: StorageKeyWithSpace<'_>) -> Result<Self, Self::Error> {
-    let key = match key.key {
-      StorageKey::AccountKey(bytes) => Self::Account(account_address(bytes, key.space)),
-      StorageKey::StorageKey {
-        address_bytes,
-        storage_key,
-      } => {
-        if key.space == Space::Native
-          && address_bytes == SPONSOR_WHITELIST_CONTROL_CONTRACT_ADDRESS.as_bytes()
-          && storage_key.len() == 40
-        {
-          return Ok(Self::SponsorWhitelist {
-            contract: Address::from_slice(&storage_key[..20]),
-            user: Address::from_slice(&storage_key[20..]),
-          });
-        }
-        if storage_key.len() != 32 {
-          return Err(ForkReadError::Unsupported(
-            "state key is not exposed by a slot RPC",
-          ));
-        }
-        Self::Storage {
-          address: account_address(address_bytes, key.space),
-          slot: H256::from_slice(storage_key),
-        }
-      }
-      StorageKey::CodeKey {
-        address_bytes,
-        code_hash_bytes,
-      } => {
-        assert_eq!(
-          code_hash_bytes.len(),
-          32,
-          "executor code key must contain a full hash"
-        );
-        Self::Code {
-          address: account_address(address_bytes, key.space),
-          hash: H256::from_slice(code_hash_bytes),
-        }
-      }
-      StorageKey::DepositListKey(bytes) if key.space == Space::Native => {
-        Self::DepositList(account_address(bytes, key.space).address)
-      }
-      StorageKey::VoteListKey(bytes) if key.space == Space::Native => {
-        Self::VoteList(account_address(bytes, key.space).address)
-      }
-      _ => {
-        return Err(ForkReadError::Unsupported(
-          "point read of a state namespace",
-        ));
-      }
-    };
-    Ok(key)
-  }
-}
-
-fn account_address(bytes: &[u8], space: Space) -> AddressWithSpace {
-  assert_eq!(
-    bytes.len(),
-    20,
-    "executor state key must contain a full account address"
-  );
-  AddressWithSpace {
-    address: Address::from_slice(bytes),
-    space,
   }
 }
 
@@ -702,6 +601,6 @@ fn points_upper_bound(points: U256) -> Result<U256, ForkReadError> {
   let unit = *DRIPS_PER_STORAGE_COLLATERAL_UNIT;
   let lower = points
     .checked_mul(unit)
-    .ok_or(ForkReadError::OutOfRange("global storage points"))?;
+    .ok_or(ForkReadError::InvalidResponse("global storage points"))?;
   Ok(lower.checked_add(unit - U256::one()).unwrap_or(U256::MAX))
 }

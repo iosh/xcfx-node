@@ -17,11 +17,7 @@ use mining::PreparedBlock;
 use crate::{
   block_producer::RuntimeBlock,
   chain::{BlockGraph, ChainHistory, ChainHistoryCheckpoint, EpochExecutionView, EpochRecord},
-  execution::{
-    DeferredStateValidity, ExecutionCommitment, TransactionExecutionDisposition,
-    execute_ordered_epoch,
-  },
-  fork::ForkClient,
+  execution::{DeferredStateValidity, TransactionExecutionDisposition, execute_ordered_epoch},
   genesis::{GenesisError, GenesisHeaderInput, execute_genesis_with_pos},
   pos::GenesisPosDefinition,
   production_environment::{
@@ -80,6 +76,7 @@ use xcfx_execution::{
   chain_spec::ChainSpec, runtime_transaction::RuntimeTransaction,
   transaction_validation::TransactionValidationContext,
 };
+use xcfx_fork::{base::ExecutionCommitment, service::ForkClient};
 use xcfx_state::{State, balance::BalanceChangeError};
 
 static NEXT_RUNTIME_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);

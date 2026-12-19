@@ -5,11 +5,9 @@ use std::sync::Arc;
 use cfx_types::{Address, AddressSpaceUtil, BigEndianHash, H256, Space, U256};
 use xcfx_state::State;
 
-use crate::{
-  chain::{EspaceBlockView, EspaceTransactionView},
-  fork::{ForkClient, HistoryBlockId},
-};
+use crate::chain::{EspaceBlockView, EspaceTransactionView};
 use xcfx_execution::runtime_transaction::RuntimeTransaction;
+use xcfx_fork::service::{ForkClient, HistoryBlockId};
 
 use super::{EpochSelector, NodeRuntime, StateQueryError, StateSelector, StateSource};
 

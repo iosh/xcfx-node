@@ -21,7 +21,9 @@ impl ForkRpc {
 
   fn core_response_address(&self, address: RpcAddress) -> Result<Address, ForkReadError> {
     if address.network != self.core_address(address.hex_address).network {
-      return Err(ForkReadError::Inconsistent("Core response address network"));
+      return Err(ForkReadError::InvalidResponse(
+        "Core response address network",
+      ));
     }
 
     Ok(address.hex_address)
@@ -136,7 +138,7 @@ impl ForkRpc {
           .await?;
 
         if self.core_response_address(account.address)? != address {
-          return Err(ForkReadError::Inconsistent("Core account address"));
+          return Err(ForkReadError::InvalidResponse("Core account address"));
         }
 
         HistoryResult::CoreAccount(Arc::new(native_state::AccountInfo {

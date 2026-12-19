@@ -9,11 +9,8 @@ use cfx_types::U256;
 use reqwest::Url;
 use thiserror::Error;
 
-use crate::{
-  fork::{ForkCacheConfig, ForkEpoch},
-  rpc_client::HttpRpcConfig,
-  signing::AccountSource,
-};
+use crate::signing::AccountSource;
+use xcfx_fork::{base::ForkEpoch, rpc_client::HttpRpcConfig, service::ForkCacheConfig};
 
 /// Scheduling uses monotonic time, independently of block timestamp controls.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

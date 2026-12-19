@@ -12,10 +12,8 @@ use serde_json::Value;
 
 use crate::{
   chain::{EspaceBlockView, EspaceTransactionRef, EspaceTransactionView},
-  fork::ForkReadError,
   node::{EspaceBlock, EspaceBlockReceipts, EspaceReceipt, EspaceTransaction},
   rpc::{operation::RpcResult, protocol::RpcError},
-  rpc_client::EthereumBlock,
   runtime::{RuntimeSimulationError, RuntimeTransactionError, StateQueryError},
   signing::MessageSigningError,
 };
@@ -23,6 +21,7 @@ use xcfx_execution::{
   runtime_transaction::{RuntimeTransaction, created_contract_address},
   simulation::{AccessListResult, TransactionEstimate},
 };
+use xcfx_fork::{rpc_client::EthereumBlock, service::ForkReadError};
 
 use super::error::{execution_error, fork_error, simulation_error, state_error, transaction_error};
 
@@ -123,9 +122,9 @@ pub(super) fn raw_transaction(
       let raw = transaction
         .raw
         .as_ref()
-        .ok_or_else(|| fork_error(ForkReadError::Unavailable("raw eSpace transaction")))?;
+        .ok_or_else(|| fork_error(ForkReadError::InvalidResponse("raw eSpace transaction")))?;
       let decoded = TransactionWithSignature::from_raw(&raw.0).map_err(|_| {
-        fork_error(ForkReadError::Inconsistent(
+        fork_error(ForkReadError::InvalidResponse(
           "raw eSpace transaction encoding",
         ))
       })?;
@@ -134,7 +133,7 @@ pub(super) fn raw_transaction(
         || !decoded.is_canonical_rlp()
         || decoded.hash() != transaction.hash
       {
-        return Err(fork_error(ForkReadError::Inconsistent(
+        return Err(fork_error(ForkReadError::InvalidResponse(
           "raw eSpace transaction identity",
         )));
       }

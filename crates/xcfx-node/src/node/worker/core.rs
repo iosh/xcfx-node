@@ -15,10 +15,6 @@ use thiserror::Error;
 use crate::{
   block_producer::RuntimeBlock,
   chain::{MinedBlockView, MinedTransactionView, SettledRewardView, TransactionReceiptView},
-  fee_history::{FeeHistory, RewardPercentiles},
-  fork::{ForkEpochReceipts, ForkReadError, HistoryBlockId},
-  logs::network,
-  native_state,
   runtime::{
     CoreBlockSelectionError, CoreBlockSelector, CoreBlockSource, CoreBlockWithPivotSource,
     CoreDebugTransactionsSource, CoreEpochQueryError, CoreEpochReceiptsSource, CoreReceiptSource,
@@ -31,6 +27,12 @@ use crate::{
 use xcfx_execution::{
   runtime_transaction::RuntimeTransaction, simulation::TransactionEstimate,
   transaction_request::TransactionRequest,
+};
+use xcfx_fork::{
+  base::network,
+  fee_history::{FeeHistory, RewardPercentiles},
+  native_state,
+  service::{ForkEpochReceipts, ForkReadError, HistoryBlockId},
 };
 
 use super::NodeCall;
@@ -154,7 +156,7 @@ fn capture_block(
     Some(CoreBlockSource::Fork { client, selector }) => {
       let block = client.core_block(selector, full)?;
       if matches!(selector, HistoryBlockId::Number(_)) && block.is_none() {
-        return Err(ForkReadError::Unavailable("numbered block"));
+        return Err(ForkReadError::InvalidResponse("numbered block"));
       }
       block.map(CoreBlock::Fork)
     }

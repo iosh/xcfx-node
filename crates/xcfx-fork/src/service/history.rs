@@ -19,6 +19,7 @@ use cfx_types::{Address, H256, Space, U256};
 use primitives::{BlockNumber, block::BlockHeight};
 
 use crate::{
+  base::REWARD_EPOCH_DELAY,
   fee_history::{FeeHistoryRange, RewardPercentiles},
   native_state,
   rpc_client::EthereumBlock,
@@ -27,7 +28,7 @@ use crate::{
 use super::{ForkReadError, rpc::ForkRpc};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) enum HistoryBlockId {
+pub enum HistoryBlockId {
   /// The pivot block of an epoch.
   Epoch(BlockHeight),
   /// A Core execution-order number, or an eSpace epoch number.
@@ -36,7 +37,7 @@ pub(crate) enum HistoryBlockId {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(super) enum CoreStateQuery {
+pub(crate) enum CoreStateQuery {
   Balance(Address),
   Nonce(Address),
   Code(Address),
@@ -59,7 +60,7 @@ pub(super) enum CoreStateQuery {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(super) enum EspaceStateQuery {
+pub(crate) enum EspaceStateQuery {
   Balance(Address),
   Nonce(Address),
   Code(Address),
@@ -67,7 +68,7 @@ pub(super) enum EspaceStateQuery {
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(super) enum HistoryQuery {
+pub(crate) enum HistoryQuery {
   CoreBlockRewards {
     epoch_height: BlockHeight,
   },
@@ -135,7 +136,7 @@ pub(super) enum HistoryQuery {
 
 /// Results shared by callers waiting for the same history request.
 #[derive(Clone)]
-pub(super) enum HistoryResult {
+pub(crate) enum HistoryResult {
   CoreBlockRewards(Arc<[RewardInfo]>),
   CoreBlockWithPivot(Arc<Block>),
   CoreDebugTransactions(Option<Arc<[cfx_rpc_eth_types::WrapTransaction]>>),
@@ -177,7 +178,7 @@ impl ForkRpc {
     match query {
       HistoryQuery::CoreBlockRewards { epoch_height }
         if epoch_height
-          .checked_add(crate::rewards::REWARD_EPOCH_DELAY)
+          .checked_add(REWARD_EPOCH_DELAY)
           .is_none_or(|paying| paying > self.base.epoch_height) =>
       {
         return Err(ForkReadError::Unsupported(
@@ -187,17 +188,17 @@ impl ForkRpc {
       HistoryQuery::CoreBlockWithPivot { epoch_height, .. }
         if epoch_height > self.base.epoch_height =>
       {
-        return Err(ForkReadError::Unavailable("block outside the fixed prefix"));
+        return Err(ForkReadError::Unsupported("block outside the fixed prefix"));
       }
       HistoryQuery::CoreDebugEpoch { epoch_height } if epoch_height > self.base.epoch_height => {
-        return Err(ForkReadError::Unavailable(
+        return Err(ForkReadError::Unsupported(
           "debug epoch outside the fixed prefix",
         ));
       }
       HistoryQuery::CoreSkippedBlockHashes { epoch_height }
         if epoch_height > self.base.epoch_height =>
       {
-        return Err(ForkReadError::Unavailable(
+        return Err(ForkReadError::Unsupported(
           "skipped blocks outside the fixed prefix",
         ));
       }
@@ -205,7 +206,7 @@ impl ForkRpc {
       | HistoryQuery::EspaceFeeHistory { newest_height, .. }
         if newest_height > self.base.epoch_height =>
       {
-        return Err(ForkReadError::Unavailable(
+        return Err(ForkReadError::Unsupported(
           "fee history outside the fixed prefix",
         ));
       }
@@ -213,7 +214,7 @@ impl ForkRpc {
       | HistoryQuery::EspaceState { epoch_height, .. }
         if epoch_height > self.base.epoch_height =>
       {
-        return Err(ForkReadError::Unavailable(
+        return Err(ForkReadError::Unsupported(
           "historical state outside the fixed prefix",
         ));
       }
@@ -273,7 +274,7 @@ impl ForkRpc {
       return Ok(None);
     };
     if metadata.hash != hash {
-      return Err(ForkReadError::Inconsistent("state block hash"));
+      return Err(ForkReadError::InvalidResponse("state block hash"));
     }
     let Some(epoch) = metadata.epoch_number else {
       return Ok(None);

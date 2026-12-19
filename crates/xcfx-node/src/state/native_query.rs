@@ -10,24 +10,21 @@ use cfx_parameters::{
 };
 use cfx_statedb::global_params::*;
 use cfx_types::{Address, AddressSpaceUtil, U256, U512};
-use primitives::{DepositInfo, StorageKey, VoteStakeInfo};
+use primitives::{DepositInfo, VoteStakeInfo};
+use xcfx_fork::{
+  native_state::{
+    AccountInfo, BalanceCheckRequest, BalanceCheckResult, PosEconomics, SponsorInfo,
+    StorageCollateralInfo, TokenSupplyInfo, VoteParams,
+  },
+  service::{ForkClient, ForkReadError},
+  state::ForkStateVersion,
+};
 use xcfx_state::{
   account::{Account, SponsorInfo as AccountSponsorInfo},
   database::{Database, MptDatabase},
 };
 
-use crate::{
-  fork::{ForkClient, ForkReadError, StateValue},
-  native_state::{
-    AccountInfo, BalanceCheckRequest, BalanceCheckResult, PosEconomics, SponsorInfo,
-    StorageCollateralInfo, TokenSupplyInfo, VoteParams,
-  },
-};
-
-use super::{
-  StateError, fork_state::ForkStateVersion, mpt_state::MptStateCandidate,
-  state_version::StateVersion,
-};
+use super::{StateError, mpt_state::MptStateCandidate, state_version::StateVersion};
 
 enum Backend<'a> {
   Mpt(Box<MptDatabase<MptStateCandidate>>),
@@ -63,12 +60,7 @@ impl NativeStateReader<'_> {
   fn account_record(&self, address: Address) -> Result<Option<Account>, StateError> {
     match &self.backend {
       Backend::Mpt(database) => Ok(database.get_account(&address.with_native_space())?),
-
-      Backend::Fork(version) => Ok(
-        version
-          .query_value(StorageKey::new_account_key(&address).with_native_space())?
-          .map(|record| record.account().clone()),
-      ),
+      Backend::Fork(version) => Ok(version.native_account(address)?),
     }
   }
 
@@ -80,14 +72,14 @@ impl NativeStateReader<'_> {
   }
 
   fn global_parameter<K: GlobalParamKey>(&self) -> Result<U256, StateError> {
-    let value = match &self.backend {
-      Backend::Mpt(database) => database.get_global_param(K::STORAGE_KEY)?,
-      Backend::Fork(version) => version
-        .query_value(K::STORAGE_KEY)?
-        .map(|record| record.storage().value()),
-    };
-
-    Ok(value.unwrap_or_default())
+    match &self.backend {
+      Backend::Mpt(database) => Ok(
+        database
+          .get_global_param(K::STORAGE_KEY)?
+          .unwrap_or_default(),
+      ),
+      Backend::Fork(version) => Ok(version.global_parameter::<K>()?),
+    }
   }
 
   fn storage(&self, address: Address, key: &[u8]) -> Result<U256, StateError> {
@@ -97,15 +89,7 @@ impl NativeStateReader<'_> {
           .get_storage_entry(&address.with_native_space(), key)?
           .map_or(U256::zero(), |entry| entry.value()),
       ),
-
-      Backend::Fork(version) => {
-        let key = StorageKey::new_storage_key(&address, key).with_native_space();
-
-        Ok(match version.query_value(key)? {
-          None | Some(StateValue::HiddenWhitelistEntry) => U256::zero(),
-          Some(record) => record.storage().value(),
-        })
-      }
+      Backend::Fork(version) => Ok(version.native_storage_value(address, key)?),
     }
   }
 
@@ -194,9 +178,7 @@ impl NativeStateReader<'_> {
   pub(crate) fn deposit_list(&self, address: Address) -> Result<Vec<DepositInfo>, StateError> {
     let deposits = match &self.backend {
       Backend::Mpt(database) => database.get_deposit_list(&address.with_native_space())?,
-      Backend::Fork(version) => version
-        .query_value(StorageKey::new_deposit_list_key(&address).with_native_space())?
-        .map(|record| record.deposit_list().clone()),
+      Backend::Fork(version) => version.deposit_list(address)?,
     };
 
     Ok(deposits.unwrap_or_default().0)
@@ -205,9 +187,7 @@ impl NativeStateReader<'_> {
   pub(crate) fn vote_list(&self, address: Address) -> Result<Vec<VoteStakeInfo>, StateError> {
     let votes = match &self.backend {
       Backend::Mpt(database) => database.get_vote_list(&address.with_native_space())?,
-      Backend::Fork(version) => version
-        .query_value(StorageKey::new_vote_list_key(&address).with_native_space())?
-        .map(|record| record.vote_list().clone()),
+      Backend::Fork(version) => version.vote_list(address)?,
     };
 
     Ok(votes.unwrap_or_default().0)
@@ -250,7 +230,7 @@ impl NativeStateReader<'_> {
       // Fork issuance and lazily loaded locked balances come from separate
       // remote responses; their consistency is not established at import.
       None if matches!(&self.backend, Backend::Fork(_)) => {
-        return Err(ForkReadError::Inconsistent("locked supply exceeds total issuance").into());
+        return Err(ForkReadError::InvalidResponse("locked supply exceeds total issuance").into());
       }
       None => panic!("local total issuance must cover both locked genesis balances"),
     };

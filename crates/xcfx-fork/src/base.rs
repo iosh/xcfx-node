@@ -1,49 +1,50 @@
-//! Fixed remote baselines and shared reads for local fork execution.
+//! Fixed remote fork baselines, execution commitments, and shared Conflux network constants.
 
-mod cache;
-mod client;
-mod history;
-mod rpc;
-mod service;
-mod state_value;
-mod storage_points;
-
-#[cfg(test)]
-pub(crate) mod tests;
-
-pub(crate) use state_value::StateValue;
-
-pub use cache::ForkCacheConfig;
-pub(crate) use cache::ForkReadCacheSnapshot;
-pub(crate) use client::ForkClient;
-pub(crate) use history::HistoryBlockId;
-pub(crate) use rpc::ForkRpc;
-pub(crate) use rpc::StateKey;
-pub(crate) use service::{ForkReadTask, HiddenWhitelistRead, HiddenWhitelistReadCallback};
-
-use history::{CoreStateQuery, EspaceStateQuery, HistoryQuery, HistoryResult};
-use std::{fmt, num::NonZeroU64, sync::Arc};
+use std::{borrow::Cow, fmt, num::NonZeroU64};
 
 use alloy_transport::TransportError;
+use cfx_addr::Network;
 use cfx_parameters::{
   RATIO_BASE_TEN,
   block::{CIP1559_CORE_TRANSACTION_GAS_RATIO, CIP1559_ESPACE_TRANSACTION_GAS_RATIO},
   consensus::ERA_DEFAULT_EPOCH_COUNT,
 };
-use cfx_rpc_cfx_types::{Block as CoreBlock, EpochNumber, Receipt};
+use cfx_rpc_cfx_types::{Block as CoreBlock, EpochNumber};
 use cfx_types::{Address, H256, SpaceMap, U256, U512};
 use diem_types::block_info::PivotBlockDecision;
 use primitives::{BlockNumber, block::BlockHeight, pos::PosBlockId};
 use thiserror::Error;
 
 use crate::rpc_client::ConfluxRpcClient;
-use xcfx_execution::chain_spec::ChainIds;
+
+/// Number of epochs between block execution and PoW reward settlement.
+pub const REWARD_EPOCH_DELAY: u64 = 12;
+
+/// Maps a Conflux Core network ID to its canonical CIP-37 address network.
+pub fn network(id: u64) -> Network {
+  match id {
+    1 => Network::Test,
+    1029 => Network::Main,
+    id => Network::Id(id),
+  }
+}
+
+/// Known Header summaries for one execution position.
+/// The state root is absent when no real commitment is available.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExecutionCommitment {
+  pub state_root: Option<H256>,
+  pub receipts_root: H256,
+  pub logs_bloom_hash: H256,
+}
 
 /// Source identity retained independently of local execution overrides.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct NetworkIdentity {
-  pub(crate) chain_ids: ChainIds,
-  pub(crate) genesis_hash: H256,
+pub struct NetworkIdentity {
+  pub chain_id: u32,
+  pub espace_chain_id: u32,
+  pub network_id: u64,
+  pub genesis_hash: H256,
 }
 
 /// Selects the remote epoch used to establish a fixed fork baseline.
@@ -57,33 +58,33 @@ pub enum ForkEpoch {
 
 /// A remote pivot and the parent inputs needed to extend it locally.
 #[derive(Debug)]
-pub(crate) struct ForkBase {
+pub struct ForkBase {
   /// Original status positions, before clamping to the selected fork epoch.
-  pub(crate) latest_confirmed: BlockHeight,
-  pub(crate) latest_finalized: BlockHeight,
-  pub(crate) latest_checkpoint: BlockHeight,
-  pub(crate) network: NetworkIdentity,
+  pub latest_confirmed: BlockHeight,
+  pub latest_finalized: BlockHeight,
+  pub latest_checkpoint: BlockHeight,
+  pub network: NetworkIdentity,
   /// Source network's Core epochs per consensus era, used to align checkpoints.
   /// Defaults to Conflux's standard era length (`20000`) unless overridden.
   /// Loading verifies that the remote checkpoint is aligned with this length.
-  pub(crate) era_epoch_count: NonZeroU64,
-  pub(crate) epoch_height: BlockHeight,
-  pub(crate) pivot_hash: H256,
+  pub era_epoch_count: NonZeroU64,
+  pub epoch_height: BlockHeight,
+  pub pivot_hash: H256,
   /// Core counts all ordered blocks, so this can exceed the epoch height.
-  pub(crate) pivot_block_number: BlockNumber,
-  pub(crate) timestamp: u64,
-  pub(crate) author: Address,
+  pub pivot_block_number: BlockNumber,
+  pub timestamp: u64,
+  pub author: Address,
   /// The lower bound recovered from RPC, within one gas of the remote header.
-  pub(crate) header_gas_limit: U256,
-  pub(crate) base_price: Option<SpaceMap<U256>>,
-  pub(crate) pos_reference: PosBlockId,
-  pub(crate) pos_view: u64,
-  pub(crate) pivot_decision: PivotBlockDecision,
+  pub header_gas_limit: U256,
+  pub base_price: Option<SpaceMap<U256>>,
+  pub pos_reference: PosBlockId,
+  pub pos_view: u64,
+  pub pivot_decision: PivotBlockDecision,
 }
 
 impl ForkBase {
   /// Compares the pinned execution inputs independently of the source's advancing status.
-  pub(crate) fn matches_anchor(&self, other: &Self) -> bool {
+  pub fn matches_anchor(&self, other: &Self) -> bool {
     self.network == other.network
       && self.era_epoch_count == other.era_epoch_count
       && self.epoch_height == other.epoch_height
@@ -99,84 +100,20 @@ impl ForkBase {
   }
 }
 
-/// Remote epoch receipts in block execution order, tied to the queried pivot.
-///
-/// `receipts[i]` belongs to `block_hashes[i]`, including blocks with no receipts.
-pub(crate) struct ForkEpochReceipts {
-  pub(crate) block_hashes: Vec<H256>,
-  pub(crate) receipts: Vec<Vec<Receipt>>,
-}
-
-/// Display and Debug omit raw RPC errors; the source retains the original cause.
-#[derive(Clone, Error)]
-pub(crate) enum ForkReadError {
-  #[error("the state file lacks this remote data; supply Fork endpoints to read it")]
-  OfflineUnavailable,
-  #[error("remote RPC request failed")]
-  Rpc(#[source] Arc<TransportError>),
-
-  #[error("fork read service is closed")]
-  Closed,
-
-  #[error("fork read service stopped unexpectedly")]
-  ServiceStopped,
-
-  #[error("fork data unavailable: {0}")]
-  Unavailable(&'static str),
-
-  #[error("inconsistent fork response: {0}")]
-  Inconsistent(&'static str),
-
-  #[error("pivot chain assumption failed")]
-  PivotAssumption,
-
-  #[error("fork value exceeds the supported range: {0}")]
-  OutOfRange(&'static str),
-
-  #[error("unsupported fork read: {0}")]
-  Unsupported(&'static str),
-}
-
-impl From<TransportError> for ForkReadError {
-  fn from(error: TransportError) -> Self {
-    Self::Rpc(Arc::new(error))
-  }
-}
-
-impl fmt::Debug for ForkReadError {
-  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-    fmt::Display::fmt(self, formatter)
-  }
-}
-
 /// Display and Debug omit raw RPC errors; the source retains the original cause.
 #[derive(Error)]
-pub(crate) enum ForkLoadError {
+pub enum ForkLoadError {
   #[error("remote RPC request failed")]
   Rpc(#[from] TransportError),
 
-  #[error("fork data unavailable: {0}")]
-  Unavailable(String),
-
-  #[error("required RPC field is missing: {0}")]
-  MissingField(&'static str),
-
-  #[error("RPC field {0} exceeds the supported integer range")]
-  OutOfRange(&'static str),
-
   #[error("invalid fork base: {0}")]
-  InvalidBase(String),
+  InvalidBase(Cow<'static, str>),
+}
 
-  #[error("unsupported fork base: {0}")]
-  Unsupported(&'static str),
-
-  #[error(
-    "remote checkpoint {checkpoint} is not aligned with era_epoch_count {era_epoch_count}; set fork.eraEpochCount to match the source network"
-  )]
-  CheckpointEraMismatch {
-    checkpoint: BlockHeight,
-    era_epoch_count: NonZeroU64,
-  },
+impl ForkLoadError {
+  fn invalid(message: impl Into<Cow<'static, str>>) -> Self {
+    Self::InvalidBase(message.into())
+  }
 }
 
 impl fmt::Debug for ForkLoadError {
@@ -193,30 +130,29 @@ impl fmt::Debug for ForkLoadError {
 /// # Errors
 /// Returns an error if required data is unavailable, inconsistent, out of range,
 /// or unsupported.
-pub(crate) async fn load_fork_base(
+pub async fn load_fork_base(
   rpc: &ConfluxRpcClient,
   epoch: ForkEpoch,
   era_epoch_count: Option<NonZeroU64>,
 ) -> Result<ForkBase, ForkLoadError> {
   let status = rpc.cfx_get_status().await?;
   // Conflux exposes its u32 chain IDs as U64 RPC quantities.
-  let chain_ids = ChainIds {
-    chain_id: u32::try_from(status.chain_id.as_u64())
-      .map_err(|_| ForkLoadError::OutOfRange("chainId"))?,
-    espace_chain_id: u32::try_from(status.ethereum_space_chain_id.as_u64())
-      .map_err(|_| ForkLoadError::OutOfRange("ethereumSpaceChainId"))?,
-    network_id: status.network_id.as_u64(),
-  };
+  let chain_id = u32::try_from(status.chain_id.as_u64())
+    .map_err(|_| ForkLoadError::invalid("RPC field chainId exceeds u32 range"))?;
+  let espace_chain_id = u32::try_from(status.ethereum_space_chain_id.as_u64())
+    .map_err(|_| ForkLoadError::invalid("RPC field ethereumSpaceChainId exceeds u32 range"))?;
+  let network_id = status.network_id.as_u64();
+
   let era_epoch_count = era_epoch_count.unwrap_or_else(|| {
     NonZeroU64::new(ERA_DEFAULT_EPOCH_COUNT).expect("the default era length must be nonzero")
   });
   let latest_checkpoint = status.latest_checkpoint.as_u64();
   if !latest_checkpoint.is_multiple_of(era_epoch_count.get()) {
-    return Err(ForkLoadError::CheckpointEraMismatch {
-      checkpoint: latest_checkpoint,
-      era_epoch_count,
-    });
+    return Err(ForkLoadError::invalid(format!(
+      "remote checkpoint {latest_checkpoint} is not aligned with era_epoch_count {era_epoch_count}; set fork.eraEpochCount to match the source network",
+    )));
   }
+
   // Keep the selected epoch fixed while the remote chain advances.
   let latest_state = status.latest_state.as_u64();
   let epoch_height = match epoch {
@@ -224,14 +160,16 @@ pub(crate) async fn load_fork_base(
     ForkEpoch::Number(height) => height,
   };
   if epoch_height > latest_state {
-    return Err(ForkLoadError::Unavailable(format!(
+    return Err(ForkLoadError::invalid(format!(
       "epoch {epoch_height} is beyond latest_state {latest_state}",
     )));
   }
 
   let genesis = load_pivot(rpc, 0).await?;
   let network = NetworkIdentity {
-    chain_ids,
+    chain_id,
+    espace_chain_id,
+    network_id,
     genesis_hash: genesis.hash,
   };
   let pivot = if epoch_height == 0 {
@@ -241,34 +179,34 @@ pub(crate) async fn load_fork_base(
   };
   let block_number = pivot
     .block_number
-    .ok_or(ForkLoadError::MissingField("Core blockNumber"))?;
+    .ok_or_else(|| ForkLoadError::invalid("missing Core blockNumber"))?;
   let block_number = BlockNumber::try_from(block_number)
-    .map_err(|_| ForkLoadError::OutOfRange("Core blockNumber"))?;
+    .map_err(|_| ForkLoadError::invalid("Core blockNumber exceeds supported range"))?;
   // The first local epoch and block each advance by one.
   // BlockReceipts preserves Conflux's historical extra increment, so the
   // first local execution needs room for two block-number increments.
   if epoch_height == BlockHeight::MAX || block_number.checked_add(2).is_none() {
-    return Err(ForkLoadError::Unsupported(
+    return Err(ForkLoadError::invalid(
       "fork epoch or block number cannot advance",
     ));
   }
-  let timestamp =
-    u64::try_from(pivot.timestamp).map_err(|_| ForkLoadError::OutOfRange("Core timestamp"))?;
+  let timestamp = u64::try_from(pivot.timestamp)
+    .map_err(|_| ForkLoadError::invalid("Core timestamp exceeds u64 range"))?;
 
   let espace = rpc
     .eth_get_block_by_number(epoch_height.into(), false)
     .await?
-    .ok_or_else(|| ForkLoadError::Unavailable(format!("eSpace block at epoch {epoch_height}")))?
+    .ok_or_else(|| ForkLoadError::invalid(format!("missing eSpace block at epoch {epoch_height}")))?
     .header;
   let espace_height = espace.number.as_u64();
   if espace_height != epoch_height {
-    return Err(ForkLoadError::InvalidBase(format!(
+    return Err(ForkLoadError::invalid(format!(
       "eSpace block number mismatch: expected {epoch_height}, received {espace_height}",
     )));
   }
   let espace_hash = espace.hash;
   if espace_hash != pivot.hash {
-    return Err(ForkLoadError::InvalidBase(format!(
+    return Err(ForkLoadError::invalid(format!(
       "Core/eSpace pivot mismatch at epoch {epoch_height}: {:?} / {espace_hash:?}",
       pivot.hash,
     )));
@@ -276,15 +214,15 @@ pub(crate) async fn load_fork_base(
 
   let (base_price, header_gas_limit_lower_bound) = fork_gas_parameters(&pivot, &espace)?;
 
-  let pos_reference = pivot.pos_reference.ok_or(ForkLoadError::Unsupported(
-    "local extension requires a fixed PoS reference",
-  ))?;
+  let pos_reference = pivot
+    .pos_reference
+    .ok_or_else(|| ForkLoadError::invalid("local extension requires a fixed PoS reference"))?;
   let (pos_view, pivot_decision) = load_pos_metadata(rpc, pos_reference).await?;
 
   // blockNumber depends on epoch ordering and is not part of the header hash.
   let current = load_pivot(rpc, epoch_height).await?;
   if current.hash != pivot.hash || current.block_number != pivot.block_number {
-    return Err(ForkLoadError::InvalidBase(format!(
+    return Err(ForkLoadError::invalid(format!(
       "fork pivot or block number changed while loading epoch {epoch_height}",
     )));
   }
@@ -312,13 +250,12 @@ async fn load_pos_metadata(
   rpc: &ConfluxRpcClient,
   reference: PosBlockId,
 ) -> Result<(u64, PivotBlockDecision), ForkLoadError> {
-  let pos = rpc
-    .pos_get_block_by_hash(reference)
-    .await?
-    .ok_or_else(|| ForkLoadError::Unavailable(format!("PoS block for reference {reference:?}")))?;
+  let pos = rpc.pos_get_block_by_hash(reference).await?.ok_or_else(|| {
+    ForkLoadError::invalid(format!("missing PoS block for reference {reference:?}"))
+  })?;
   let pivot_decision = pos
     .pivot_decision
-    .ok_or(ForkLoadError::MissingField("PoS pivotDecision"))?;
+    .ok_or_else(|| ForkLoadError::invalid("missing PoS pivotDecision"))?;
 
   Ok((
     pos.height.as_u64(),
@@ -336,7 +273,7 @@ async fn load_pivot(
   rpc
     .cfx_get_block_by_epoch_number(EpochNumber::Num(epoch_height.into()))
     .await?
-    .ok_or_else(|| ForkLoadError::Unavailable(format!("Core pivot at epoch {epoch_height}")))
+    .ok_or_else(|| ForkLoadError::invalid(format!("missing Core pivot at epoch {epoch_height}")))
 }
 
 /// Returns source base prices and the header gas-limit lower bound.
@@ -356,8 +293,8 @@ fn fork_gas_parameters(
         let divisor = U512::from(CIP1559_CORE_TRANSACTION_GAS_RATIO);
         let numerator = U512::from(core.gas_limit) * ratio_base;
         let lower_bound = (numerator + divisor - U512::one()) / divisor;
-        let lower_bound =
-          U256::try_from(lower_bound).map_err(|_| ForkLoadError::OutOfRange("Core gasLimit"))?;
+        let lower_bound = U256::try_from(lower_bound)
+          .map_err(|_| ForkLoadError::invalid("Core gasLimit exceeds U256 range"))?;
         (
           Some(SpaceMap::new(core_base_price, espace_base_price)),
           lower_bound,
@@ -365,22 +302,20 @@ fn fork_gas_parameters(
       }
       (None, None) => (None, core.gas_limit),
       _ => {
-        return Err(ForkLoadError::InvalidBase(
-          "Core and eSpace disagree on baseFeePerGas presence".into(),
+        return Err(ForkLoadError::invalid(
+          "Core and eSpace disagree on baseFeePerGas presence",
         ));
       }
     };
 
   if header_gas_limit_lower_bound.is_zero() {
-    return Err(ForkLoadError::InvalidBase(
-      "Core gasLimit must be nonzero".into(),
-    ));
+    return Err(ForkLoadError::invalid("Core gasLimit must be nonzero"));
   }
   let espace_projection = U512::from(header_gas_limit_lower_bound)
     * U512::from(CIP1559_ESPACE_TRANSACTION_GAS_RATIO)
     / ratio_base;
   if espace_projection != U512::from(espace.gas_limit) {
-    return Err(ForkLoadError::InvalidBase(format!(
+    return Err(ForkLoadError::invalid(format!(
       "eSpace gasLimit mismatch: expected {espace_projection}, received {}",
       espace.gas_limit,
     )));

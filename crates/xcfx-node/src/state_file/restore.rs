@@ -14,14 +14,17 @@ use primitives::{BlockHeaderBuilder, BlockReceipts, Cip112TransitionHeight, NULL
 use crate::{
   block_producer::RuntimeBlock,
   chain::{BlockGraph, EpochExecutionView, EpochRecord, RestoredEpoch, latest_state_height},
-  execution::{DeferredStateValidity, ExecutionCommitment, compute_epoch_receipts_root},
-  fork::ForkClient,
+  execution::{DeferredStateValidity, compute_epoch_receipts_root},
   pos::{GENESIS_POS_REFERENCE, GenesisPosDefinition, PosContext, bootstrap_genesis_pos_state},
-  rewards::{REWARD_EPOCH_DELAY, SettledEpochReward},
+  rewards::SettledEpochReward,
   runtime::{EpochPositionSource, EpochPositions, NodeRuntime, RuntimeConfig, RuntimeSnapshot},
   state::state_version::StateVersion,
   state_overlay::{StateControlBatch, StateOverlay},
   transaction_pool::TransactionPoolCheckpoint,
+};
+use xcfx_fork::{
+  base::{ExecutionCommitment, REWARD_EPOCH_DELAY},
+  service::ForkClient,
 };
 
 use super::{

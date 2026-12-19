@@ -46,23 +46,33 @@ use tokio::{
 
 use crate::{
   config::{ConfigError, ForkOptions, NodeConfig},
-  fork::{
-    ForkBase, ForkCacheConfig, ForkClient, ForkEpoch, ForkLoadError, ForkReadError, ForkReadTask,
-    ForkRpc, HiddenWhitelistReadCallback,
-  },
   genesis::{GenesisError, GenesisHeaderInput},
   pos::GenesisPosDefinition,
   production_environment::{
     ProductionDefaults, ProductionTimeError, block_gas_limit_bounds, current_unix_timestamp,
   },
-  rpc_client::{ConfluxRpcClient, HttpRpcConfig},
   runtime::{ChainChange, NodeRuntime, RuntimeConfig},
   signing::AccountConfigError,
   state_file::{PendingStateFile, StateDumpError, StateLoadError, write_snapshot},
   transaction_pool::TransactionPoolPolicy,
 };
 use xcfx_execution::chain_spec::{ChainIds, ChainSpec};
+use xcfx_fork::{
+  base::{ForkBase, ForkEpoch, ForkLoadError, NetworkIdentity},
+  rpc_client::{ConfluxRpcClient, HttpRpcConfig},
+  service::{
+    ForkCacheConfig, ForkClient, ForkReadError, ForkReadTask, ForkRpc, HiddenWhitelistReadCallback,
+  },
+};
 use xcfx_state::balance::BalanceChangeError;
+
+pub(crate) fn source_chain_ids(network: NetworkIdentity) -> ChainIds {
+  ChainIds {
+    chain_id: network.chain_id,
+    espace_chain_id: network.espace_chain_id,
+    network_id: network.network_id,
+  }
+}
 
 /// Startup stages with safe public text. Sources retain lower-level diagnostics.
 #[derive(Error)]
@@ -275,7 +285,7 @@ impl ForkResetConfig {
       .block_on(ForkRpc::connect(client, epoch, self.era_epoch_count))
       .map_err(ForkPrepareError::ForkLoad)?;
 
-    let source = rpc.base().network.chain_ids;
+    let source = source_chain_ids(rpc.base().network);
     let chain_ids = ChainIds {
       chain_id: self.chain_id.unwrap_or(source.chain_id),
       espace_chain_id: self.espace_chain_id.unwrap_or(source.espace_chain_id),
@@ -471,7 +481,7 @@ impl Node {
         fork_reset,
       });
     };
-    let config = make_runtime_config(ChainSpec::for_fork(ids, base.network.chain_ids));
+    let config = make_runtime_config(ChainSpec::for_fork(ids, source_chain_ids(base.network)));
     validate_execution_config(&config, &base)?;
     let (rpc, cache) = match fork {
       Some(fork) => {

@@ -8,7 +8,6 @@ use cfx_types::{H256, U256};
 use serde_json::json;
 
 use crate::{
-  fork::ForkReadError,
   node::{
     CoreBlock, CoreBlockQueryError, CoreBlockRewards, CoreBlockRewardsError, CoreDebugTransactions,
     CoreEpochReceipts, CoreEpochReceiptsError, CoreReceipt, CoreTransaction, NativeNonceError,
@@ -16,6 +15,7 @@ use crate::{
   rpc::{error::fork_error, operation::RpcResult, protocol::RpcError},
   runtime::CoreEpochQueryError,
 };
+use xcfx_fork::service::ForkReadError;
 
 use super::{convert, error};
 

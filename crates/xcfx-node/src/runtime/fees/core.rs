@@ -10,11 +10,10 @@ use cfx_parameters::{
 use cfx_rpc_cfx_types::BlockTransactions;
 use cfx_types::{Space, U256, U512};
 
-use crate::{
-  block_producer::RuntimeBlock,
-  chain::EpochHistoryView,
+use crate::{block_producer::RuntimeBlock, chain::EpochHistoryView};
+use xcfx_fork::{
   fee_history::{FeeHistory, FeeHistoryBlock, FeeHistoryRange, RewardPercentiles},
-  fork::{ForkReadError, HistoryBlockId},
+  service::{ForkReadError, HistoryBlockId},
 };
 
 use super::{
@@ -163,11 +162,13 @@ impl NodeRuntime {
           for hash in hashes.iter().rev() {
             let block = client
               .core_block(HistoryBlockId::Hash(*hash), true)?
-              .ok_or(ForkReadError::Unavailable("gas-price sample block"))?;
+              .ok_or(ForkReadError::InvalidResponse("gas-price sample block"))?;
 
             let gas_limit = remote_header_gas_limit(&block)?;
             let BlockTransactions::Full(transactions) = &block.transactions else {
-              return Err(ForkReadError::Unavailable("gas-price sample transactions"));
+              return Err(ForkReadError::InvalidResponse(
+                "gas-price sample transactions",
+              ));
             };
 
             samples.push(
@@ -233,13 +234,15 @@ fn remote_header_gas_limit(block: &cfx_rpc_cfx_types::Block) -> Result<U256, For
     let numerator = U512::from(block.gas_limit) * U512::from(RATIO_BASE_TEN);
 
     U256::try_from((numerator + divisor - U512::one()) / divisor)
-      .map_err(|_| ForkReadError::OutOfRange("Core gasLimit"))?
+      .map_err(|_| ForkReadError::InvalidResponse("Core gasLimit"))?
   } else {
     block.gas_limit
   };
 
   if gas_limit.is_zero() {
-    return Err(ForkReadError::Inconsistent("zero sample block gas limit"));
+    return Err(ForkReadError::InvalidResponse(
+      "zero sample block gas limit",
+    ));
   }
 
   Ok(gas_limit)

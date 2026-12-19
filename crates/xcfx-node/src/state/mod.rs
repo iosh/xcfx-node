@@ -3,7 +3,6 @@
 pub(crate) mod balance;
 pub(crate) mod delta_mpt;
 mod error;
-pub(crate) mod fork_state;
 pub(crate) mod mpt_state;
 pub(crate) mod native_query;
 mod query;
@@ -16,3 +15,5 @@ pub(crate) use error::{StateError, StateResult};
 
 #[cfg(test)]
 pub(crate) mod execution_tests;
+#[cfg(test)]
+mod fork_state_tests;

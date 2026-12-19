@@ -8,10 +8,8 @@ use serde::{
 use serde_json::value::RawValue;
 
 use super::super::{core::CoreTransactionRequest, espace::EspaceTransactionRequest};
-use crate::{
-  fork::ForkEpoch,
-  node::{ResetForkRequest, TransactionInput},
-};
+use crate::node::{ResetForkRequest, TransactionInput};
+use xcfx_fork::base::ForkEpoch;
 
 /// Decode directly from the retained JSON text so nested wide quantities do not
 /// pass through Serde's untagged intermediate representation.

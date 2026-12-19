@@ -12,12 +12,10 @@ use primitives::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{
-  fork::ForkReadError,
-  logs::{FilterChanges, LogFilterInput, LogQueryError},
-};
+use crate::logs::{FilterChanges, LogFilterInput, LogQueryError};
 
 use super::{
+  error::fork_error,
   espace::convert,
   operation::{Operation, RpcResult},
   protocol::RpcError,
@@ -261,25 +259,13 @@ pub(super) fn log_value(
 }
 
 pub(super) fn query_error(space: Space, error: LogQueryError) -> RpcError {
+  if let LogQueryError::Fork(error) = error {
+    return fork_error(error);
+  }
   let code = match &error {
     LogQueryError::FilterNotFound => -32600,
     LogQueryError::Network { .. } => -32602,
     LogQueryError::Filter(FilterError::UnknownBlock { .. }) if space == Space::Ethereum => -32602,
-    LogQueryError::Fork(ForkReadError::Closed) => {
-      return RpcError {
-        code: -32000,
-        message: "Node is closed".into(),
-        data: None,
-      };
-    }
-    LogQueryError::Fork(ForkReadError::ServiceStopped) => return RpcError::internal(),
-    LogQueryError::Fork(_) => {
-      return RpcError {
-        code: -32016,
-        message: "Remote query failed".into(),
-        data: None,
-      };
-    }
     _ => -32016,
   };
   RpcError {

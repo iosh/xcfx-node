@@ -7,14 +7,15 @@ use cfx_parameters::consensus::SNAPSHOT_EPOCHS_CAPACITY;
 use cfx_statedb::global_params::TOTAL_GLOBAL_PARAMS;
 use cfx_types::U256;
 use primitives::{EpochId, block::BlockHeight};
+use xcfx_fork::{
+  service::ForkClient,
+  state::{ForkStateCandidate, ForkStateVersion},
+};
 use xcfx_state::database::MptDatabase;
 use xcfx_state::{State, database::Database};
 
-use crate::fork::ForkClient;
-
 use super::{
   StateResult,
-  fork_state::{ForkStateCandidate, ForkStateVersion},
   mpt_state::{MptStateCandidate, MptStateVersion},
 };
 

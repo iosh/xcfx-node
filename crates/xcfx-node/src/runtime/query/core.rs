@@ -12,10 +12,13 @@ use crate::{
     EpochHistoryView, MinedBlockView, MinedTransactionView, SettledRewardView,
     TransactionReceiptView,
   },
-  fork::{ForkClient, ForkReadError, HistoryBlockId},
-  native_state,
 };
 use xcfx_execution::runtime_transaction::RuntimeTransaction;
+use xcfx_fork::{
+  base::REWARD_EPOCH_DELAY,
+  native_state,
+  service::{ForkClient, ForkReadError, HistoryBlockId},
+};
 
 use super::{
   EpochSelector, NodeRuntime, StateQueryError, StateSelector, StateSource, StateUnavailable,
@@ -135,7 +138,7 @@ impl NodeRuntime {
       .core_epoch_number(selector)
       .ok_or(EpochNumberTooLarge)?;
     let paying_height = height
-      .checked_add(crate::rewards::REWARD_EPOCH_DELAY)
+      .checked_add(REWARD_EPOCH_DELAY)
       .ok_or(EpochNumberTooLarge)?;
     if let Some(client) = self.reset_state.origin_record().fork_client()
       && height != 0

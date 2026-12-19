@@ -4,10 +4,8 @@ use cfx_rpc_cfx_types::{CfxFeeHistory, EpochNumber};
 use cfx_types::U64;
 use serde_json::{Value, json};
 
-use crate::{
-  fee_history::{FeeHistory, RewardPercentiles},
-  rpc::{error::fee_query_error, operation::Operation, protocol::RpcError},
-};
+use crate::rpc::{error::fee_query_error, operation::Operation, protocol::RpcError};
+use xcfx_fork::fee_history::{FeeHistory, RewardPercentiles};
 
 pub(super) fn history(count: U64, newest: EpochNumber, percentiles: Option<Vec<f64>>) -> Operation {
   if newest == EpochNumber::LatestMined {

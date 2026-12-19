@@ -13,18 +13,18 @@ use primitives::{
   VoteStakeList, account::StoragePoints,
 };
 use serde::{Deserialize, Serialize};
+use xcfx_execution::chain_spec::ChainIds;
+use xcfx_fork::{
+  base::{ForkBase, NetworkIdentity},
+  service::{ForkClient, ForkReadCacheSnapshot},
+  state::{ForkStateVersion, LocalChanges, StateKey, StateValue},
+};
 use xcfx_state::{
   account::{Account, SponsorInfo, StoragePointsState},
   database::{CodeEntry, StorageEntry, StorageOwner},
 };
 
-use crate::{
-  fork::{ForkBase, ForkClient, ForkReadCacheSnapshot, NetworkIdentity, StateKey, StateValue},
-  state::{
-    fork_state::{ForkStateVersion, LocalChanges},
-    state_version::StateVersion,
-  },
-};
+use crate::{node::source_chain_ids, state::state_version::StateVersion};
 
 use super::{
   StateDumpError, StateLoadError,
@@ -57,7 +57,7 @@ pub(super) struct ForkBaseFile {
 impl From<&ForkBase> for ForkBaseFile {
   fn from(base: &ForkBase) -> Self {
     Self {
-      source_identity: base.network.chain_ids.into(),
+      source_identity: source_chain_ids(base.network).into(),
       genesis_hash: base.network.genesis_hash,
       era_epoch_count: base.era_epoch_count,
       epoch_height: base.epoch_height,
@@ -97,9 +97,12 @@ impl ForkBaseFile {
     {
       return Err(StateLoadError::Integrity("invalid Fork origin"));
     }
+    let source_ids: ChainIds = (&self.source_identity).into();
     Ok(ForkBase {
       network: NetworkIdentity {
-        chain_ids: (&self.source_identity).into(),
+        chain_id: source_ids.chain_id,
+        espace_chain_id: source_ids.espace_chain_id,
+        network_id: source_ids.network_id,
         genesis_hash: self.genesis_hash,
       },
       era_epoch_count: self.era_epoch_count,
@@ -169,7 +172,7 @@ impl ForkCacheFile {
     for (key, value) in self.state_values {
       let key = StateKey::from(key);
       let value = value.map(StateValueFile::restore).transpose()?;
-      if value.as_ref().is_some_and(|value| !matches_key(value, key)) {
+      if value.as_ref().is_some_and(|value| !value.matches_key(key)) {
         return Err(StateLoadError::Integrity(
           "Fork cache key and value disagree",
         ));
@@ -261,20 +264,6 @@ impl From<StateKeyFile> for StateKey {
       StateKeyFile::DepositList { address } => Self::DepositList(address),
       StateKeyFile::VoteList { address } => Self::VoteList(address),
     }
-  }
-}
-
-fn matches_key(value: &StateValue, key: StateKey) -> bool {
-  match (value, key) {
-    (StateValue::Account(account), StateKey::Account(address)) => *account.address() == address,
-    (StateValue::Code(code), StateKey::Code { hash, .. }) => {
-      keccak_hash::keccak(code.code().as_slice()) == hash
-    }
-    (StateValue::Storage(_), StateKey::Storage { .. } | StateKey::SponsorWhitelist { .. })
-    | (StateValue::HiddenWhitelistEntry, StateKey::SponsorWhitelist { .. })
-    | (StateValue::DepositList(_), StateKey::DepositList(_))
-    | (StateValue::VoteList(_), StateKey::VoteList(_)) => true,
-    _ => false,
   }
 }
 
@@ -634,13 +623,10 @@ fn validate_local_value(key: &[u8], value: Option<&StateValue>) -> Result<(), St
     {
       Ok(())
     }
-    StorageKey::CodeKey {
-      code_hash_bytes, ..
-    } if code_hash_bytes.len() != 32 => Err(error),
     _ => {
       let key =
         StateKey::try_from(key).map_err(|_| StateLoadError::Integrity("invalid Fork state key"))?;
-      if value.is_some_and(|value| !matches_key(value, key)) {
+      if value.is_some_and(|value| !value.matches_key(key)) {
         Err(error)
       } else {
         Ok(())

@@ -1,23 +1,178 @@
-//! Immutable local changes over a fixed, read-only remote state.
+//! Copy-on-write local changes layered over a fixed, read-only remote state.
 
-use xcfx_state::account::Account;
-
-use std::{io, sync::Arc};
+use std::{io, mem::size_of, sync::Arc};
 
 use cfx_internal_common::debug::ComputeEpochDebugRecord;
-use cfx_statedb::Result as DbResult;
-use cfx_statedb::global_params::*;
+use cfx_parameters::internal_contract_addresses::SPONSOR_WHITELIST_CONTROL_CONTRACT_ADDRESS;
+use cfx_statedb::{Result as DbResult, global_params::*};
 use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, BigEndianHash, H256, Space, U256};
 use imbl::{HashSet, OrdMap};
 use keccak_hash::{KECCAK_EMPTY, keccak};
-use primitives::{DepositList, StorageKey, StorageKeyWithSpace, StorageLayout, VoteStakeList};
+use primitives::{
+  DepositInfo, DepositList, StorageKey, StorageKeyWithSpace, StorageLayout, VoteStakeInfo,
+  VoteStakeList,
+};
 use thiserror::Error;
-use xcfx_state::database::{CodeEntry, Database, StorageEntry, StorageVisitor};
+use xcfx_state::{
+  account::Account,
+  database::{CodeEntry, Database, StorageEntry, StorageVisitor},
+};
 
-use crate::fork::{ForkClient, ForkReadError, StateValue};
+use crate::service::{ForkClient, ForkReadError};
 
-#[cfg(test)]
-mod tests;
+/// Owned keys for state entries exposed by the remote RPC methods.
+/// Every key selects one corresponding state-value variant.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum StateKey {
+  Account(AddressWithSpace),
+  Code {
+    address: AddressWithSpace,
+    hash: H256,
+  },
+  Storage {
+    address: AddressWithSpace,
+    slot: H256,
+  },
+  SponsorWhitelist {
+    contract: Address,
+    user: Address,
+  },
+  DepositList(Address),
+  VoteList(Address),
+}
+
+impl TryFrom<StorageKeyWithSpace<'_>> for StateKey {
+  type Error = ForkReadError;
+
+  fn try_from(key: StorageKeyWithSpace<'_>) -> Result<Self, Self::Error> {
+    let key = match key.key {
+      StorageKey::AccountKey(bytes) => Self::Account(try_account_address(bytes, key.space)?),
+      StorageKey::StorageKey {
+        address_bytes,
+        storage_key,
+      } => {
+        if key.space == Space::Native
+          && address_bytes == SPONSOR_WHITELIST_CONTROL_CONTRACT_ADDRESS.as_bytes()
+          && storage_key.len() == 40
+        {
+          return Ok(Self::SponsorWhitelist {
+            contract: Address::from_slice(&storage_key[..20]),
+            user: Address::from_slice(&storage_key[20..]),
+          });
+        }
+        if storage_key.len() != 32 {
+          return Err(ForkReadError::Unsupported(
+            "state key is not exposed by a slot RPC",
+          ));
+        }
+        Self::Storage {
+          address: try_account_address(address_bytes, key.space)?,
+          slot: H256::from_slice(storage_key),
+        }
+      }
+      StorageKey::CodeKey {
+        address_bytes,
+        code_hash_bytes,
+      } => {
+        if code_hash_bytes.len() != 32 {
+          return Err(ForkReadError::Unsupported(
+            "state key code hash length is invalid",
+          ));
+        }
+        Self::Code {
+          address: try_account_address(address_bytes, key.space)?,
+          hash: H256::from_slice(code_hash_bytes),
+        }
+      }
+      StorageKey::DepositListKey(bytes) if key.space == Space::Native => {
+        Self::DepositList(try_account_address(bytes, key.space)?.address)
+      }
+      StorageKey::VoteListKey(bytes) if key.space == Space::Native => {
+        Self::VoteList(try_account_address(bytes, key.space)?.address)
+      }
+      _ => {
+        return Err(ForkReadError::Unsupported(
+          "point read of a state namespace",
+        ));
+      }
+    };
+    Ok(key)
+  }
+}
+
+/// Complete state values shared by the remote cache and local fork versions.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StateValue {
+  Account(Arc<Account>),
+  Code(CodeEntry),
+  Storage(StorageEntry),
+  /// The base's all-address setting hides this individual whitelist entry.
+  HiddenWhitelistEntry,
+  DepositList(Arc<DepositList>),
+  VoteList(Arc<VoteStakeList>),
+}
+
+impl StateValue {
+  /// Payload size for cache retention, excluding keys and collection overhead.
+  pub(crate) fn data_bytes(&self) -> usize {
+    match self {
+      Self::Account(_) => size_of::<Account>(),
+      Self::Code(code) => size_of::<CodeEntry>() + code.code().len(),
+      Self::Storage(_) => size_of::<StorageEntry>(),
+      Self::HiddenWhitelistEntry => 0,
+      Self::DepositList(list) => list.0.len() * size_of::<DepositInfo>(),
+      Self::VoteList(list) => list.0.len() * size_of::<VoteStakeInfo>(),
+    }
+  }
+
+  /// Checks that this value belongs to the specified remote state key.
+  pub fn matches_key(&self, key: StateKey) -> bool {
+    match (self, key) {
+      (Self::Account(account), StateKey::Account(address)) => *account.address() == address,
+      (Self::Code(code), StateKey::Code { hash, .. }) => keccak(code.code().as_slice()) == hash,
+      (Self::Storage(_), StateKey::Storage { .. } | StateKey::SponsorWhitelist { .. })
+      | (Self::HiddenWhitelistEntry, StateKey::SponsorWhitelist { .. })
+      | (Self::DepositList(_), StateKey::DepositList(_))
+      | (Self::VoteList(_), StateKey::VoteList(_)) => true,
+      _ => false,
+    }
+  }
+
+  pub(crate) fn account(&self) -> &Account {
+    let Self::Account(account) = self else {
+      unreachable!("an account key must contain account data");
+    };
+    account
+  }
+
+  pub(crate) fn code(&self) -> &CodeEntry {
+    let Self::Code(code) = self else {
+      unreachable!("a code key must contain code data");
+    };
+    code
+  }
+
+  pub(crate) fn storage(&self) -> StorageEntry {
+    let Self::Storage(entry) = self else {
+      unreachable!("a storage key must contain a storage record");
+    };
+    *entry
+  }
+
+  pub(crate) fn deposit_list(&self) -> &DepositList {
+    let Self::DepositList(list) = self else {
+      unreachable!("a deposit-list key must contain a deposit list");
+    };
+    list
+  }
+
+  pub(crate) fn vote_list(&self) -> &VoteStakeList {
+    let Self::VoteList(list) = self else {
+      unreachable!("a vote-list key must contain a vote list");
+    };
+    list
+  }
+}
 
 #[derive(Debug, Error)]
 enum ForkStateError {
@@ -32,11 +187,11 @@ enum LocalLookup<T> {
   Value(T),
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct LocalChanges {
-  pub(crate) entries: OrdMap<Vec<u8>, Option<StateValue>>,
-  pub(crate) cleared_storage: HashSet<AddressWithSpace>,
-  pub(crate) cleared_code: HashSet<AddressWithSpace>,
+#[derive(Clone, Debug, Default)]
+pub struct LocalChanges {
+  pub entries: OrdMap<Vec<u8>, Option<StateValue>>,
+  pub cleared_storage: HashSet<AddressWithSpace>,
+  pub cleared_code: HashSet<AddressWithSpace>,
 }
 
 impl LocalChanges {
@@ -81,44 +236,39 @@ impl LocalChanges {
       | StorageKey::StorageKey {
         address_bytes: bytes,
         ..
-      } => self
-        .cleared_storage
-        .contains(&account_address(bytes, key.space)),
+      } => try_account_address(bytes, key.space)
+        .is_ok_and(|address| self.cleared_storage.contains(&address)),
       StorageKey::CodeRootKey(bytes)
       | StorageKey::CodeKey {
         address_bytes: bytes,
         ..
-      } => self
-        .cleared_code
-        .contains(&account_address(bytes, key.space)),
+      } => try_account_address(bytes, key.space)
+        .is_ok_and(|address| self.cleared_code.contains(&address)),
       _ => false,
     }
   }
 }
 
 /// A version owns the cumulative local effect, so reads never walk parent chains.
-pub(crate) struct ForkStateVersion {
+pub struct ForkStateVersion {
   client: ForkClient,
   changes: LocalChanges,
 }
 
 impl ForkStateVersion {
-  pub(crate) fn from_restored(client: ForkClient, changes: LocalChanges) -> Self {
+  pub fn from_restored(client: ForkClient, changes: LocalChanges) -> Self {
     Self { client, changes }
   }
 
-  pub(crate) fn changes(&self) -> &LocalChanges {
+  pub fn changes(&self) -> &LocalChanges {
     &self.changes
   }
 
-  pub(super) fn base_client(&self) -> &ForkClient {
+  pub fn base_client(&self) -> &ForkClient {
     &self.client
   }
 
-  pub(super) fn query_value(
-    &self,
-    key: StorageKeyWithSpace<'_>,
-  ) -> Result<Option<StateValue>, ForkReadError> {
+  fn query_value(&self, key: StorageKeyWithSpace<'_>) -> Result<Option<StateValue>, ForkReadError> {
     match self.changes.get(key) {
       LocalLookup::Value(value) => Ok(Some(value.clone())),
       LocalLookup::Absent => Ok(None),
@@ -126,14 +276,55 @@ impl ForkStateVersion {
     }
   }
 
-  pub(super) fn inherits_native_account(&self, address: Address) -> bool {
+  pub fn native_account(&self, address: Address) -> Result<Option<Account>, ForkReadError> {
+    Ok(
+      self
+        .query_value(StorageKey::new_account_key(&address).with_native_space())?
+        .map(|record| record.account().clone()),
+    )
+  }
+
+  pub fn global_parameter<K: GlobalParamKey>(&self) -> Result<U256, ForkReadError> {
+    Ok(
+      self
+        .query_value(K::STORAGE_KEY)?
+        .map(|record| record.storage().value())
+        .unwrap_or_default(),
+    )
+  }
+
+  pub fn native_storage_value(&self, address: Address, key: &[u8]) -> Result<U256, ForkReadError> {
+    let key = StorageKey::new_storage_key(&address, key).with_native_space();
+    Ok(match self.query_value(key)? {
+      None | Some(StateValue::HiddenWhitelistEntry) => U256::zero(),
+      Some(record) => record.storage().value(),
+    })
+  }
+
+  pub fn deposit_list(&self, address: Address) -> Result<Option<DepositList>, ForkReadError> {
+    Ok(
+      self
+        .query_value(StorageKey::new_deposit_list_key(&address).with_native_space())?
+        .map(|record| record.deposit_list().clone()),
+    )
+  }
+
+  pub fn vote_list(&self, address: Address) -> Result<Option<VoteStakeList>, ForkReadError> {
+    Ok(
+      self
+        .query_value(StorageKey::new_vote_list_key(&address).with_native_space())?
+        .map(|record| record.vote_list().clone()),
+    )
+  }
+
+  pub fn inherits_native_account(&self, address: Address) -> bool {
     matches!(
       self.changes.account(&address.with_native_space()),
       LocalLookup::Inherit
     )
   }
 
-  pub(crate) fn new(client: ForkClient, globals: [U256; TOTAL_GLOBAL_PARAMS]) -> Self {
+  pub fn new(client: ForkClient, globals: [U256; TOTAL_GLOBAL_PARAMS]) -> Self {
     let mut changes = LocalChanges::default();
     for (key, index) in [
       (InterestRate::STORAGE_KEY, InterestRate::ID),
@@ -169,7 +360,7 @@ impl ForkStateVersion {
     Self { client, changes }
   }
 
-  pub(super) fn balance(&self, address: &AddressWithSpace) -> Result<U256, ForkReadError> {
+  pub fn balance(&self, address: &AddressWithSpace) -> Result<U256, ForkReadError> {
     match self.changes.account(address) {
       LocalLookup::Value(account) => Ok(account.balance),
       LocalLookup::Absent => Ok(U256::zero()),
@@ -177,7 +368,7 @@ impl ForkStateVersion {
     }
   }
 
-  pub(super) fn native_nonce(&self, address: Address) -> Result<U256, ForkReadError> {
+  pub fn native_nonce(&self, address: Address) -> Result<U256, ForkReadError> {
     match self.changes.account(&address.with_native_space()) {
       LocalLookup::Value(account) => Ok(account.nonce),
       LocalLookup::Absent => Ok(U256::zero()),
@@ -187,7 +378,7 @@ impl ForkStateVersion {
     }
   }
 
-  pub(super) fn native_code(&self, address: Address) -> Result<Arc<Vec<u8>>, ForkReadError> {
+  pub fn native_code(&self, address: Address) -> Result<Arc<Vec<u8>>, ForkReadError> {
     let expected_hash = match self.changes.account(&address.with_native_space()) {
       LocalLookup::Absent => return Ok(Arc::default()),
       LocalLookup::Value(account) => {
@@ -215,14 +406,14 @@ impl ForkStateVersion {
       .client
       .core_code_at(address, self.client.base().epoch_height)?;
     if expected_hash.is_some_and(|expected| keccak(code.as_slice()) != expected) {
-      return Err(ForkReadError::Inconsistent(
+      return Err(ForkReadError::InvalidResponse(
         "Core code hash does not match the local account",
       ));
     }
     Ok(code)
   }
 
-  pub(super) fn native_storage(
+  pub fn native_storage(
     &self,
     address: Address,
     position: H256,
@@ -241,20 +432,20 @@ impl ForkStateVersion {
 }
 
 /// Copy-on-write changes remain private until the caller publishes a version.
-pub(crate) struct ForkStateCandidate {
+pub struct ForkStateCandidate {
   client: ForkClient,
   changes: LocalChanges,
 }
 
 impl ForkStateCandidate {
-  pub(crate) fn new(parent: Arc<ForkStateVersion>) -> Self {
+  pub fn new(parent: Arc<ForkStateVersion>) -> Self {
     Self {
       client: parent.client.clone(),
       changes: parent.changes.clone(),
     }
   }
 
-  pub(crate) fn into_version(self) -> ForkStateVersion {
+  pub fn into_version(self) -> ForkStateVersion {
     ForkStateVersion {
       client: self.client,
       changes: self.changes,
@@ -496,18 +687,95 @@ impl Database for ForkStateCandidate {
   }
 }
 
-fn account_address(bytes: &[u8], space: Space) -> AddressWithSpace {
-  assert_eq!(
-    bytes.len(),
-    20,
-    "executor state key must contain a full account address"
-  );
-  AddressWithSpace {
+fn try_account_address(bytes: &[u8], space: Space) -> Result<AddressWithSpace, ForkReadError> {
+  if bytes.len() != 20 {
+    return Err(ForkReadError::Unsupported(
+      "state key account address length is invalid",
+    ));
+  }
+  Ok(AddressWithSpace {
     address: Address::from_slice(bytes),
     space,
-  }
+  })
 }
 
 fn state_error(error: impl std::error::Error + Send + Sync + 'static) -> cfx_statedb::Error {
   cfx_storage_types::Error::Io(io::Error::other(error)).into()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::test_support::MockFork;
+
+  #[test]
+  fn cow_overlay_hides_deleted_remote_storage_and_gates_range_visits() {
+    let contract = Address::from([0x80; 20]).with_native_space();
+    let slot = [0x01; 32];
+    let key = StorageKey::new_storage_key(&contract.address, &slot)
+      .with_native_space()
+      .to_key_bytes();
+    let remote = MockFork::new(
+      vec![(
+        key,
+        Some(StateValue::Storage(StorageEntry::with_unknown_owner(
+          U256::from(42),
+        ))),
+      )],
+      None,
+    );
+    let parent = Arc::new(ForkStateVersion::new(
+      remote.client.clone(),
+      [U256::zero(); TOTAL_GLOBAL_PARAMS],
+    ));
+    let mut candidate = ForkStateCandidate::new(Arc::clone(&parent));
+
+    // Inherited contract cannot be range-visited before its remote storage is cleared.
+    assert!(
+      candidate
+        .visit_storage(&contract, &[], &mut |_, _| Ok(()))
+        .is_err()
+    );
+    assert_eq!(
+      candidate
+        .get_storage_entry(&contract, &slot)
+        .unwrap()
+        .unwrap()
+        .value(),
+      U256::from(42)
+    );
+
+    // Deleting the account tombstones remote storage, enables visit_storage, and isolates parent.
+    candidate.delete_account(&contract, None).unwrap();
+    assert_eq!(candidate.get_storage_entry(&contract, &slot).unwrap(), None);
+
+    let local_slot = [0x02; 32];
+    candidate
+      .set_storage_entry(
+        &contract,
+        &local_slot,
+        &StorageEntry::new(U256::from(99), Some(contract.address)),
+        None,
+      )
+      .unwrap();
+    let mut visited = Vec::new();
+    candidate
+      .visit_storage(&contract, &[], &mut |k, v| {
+        visited.push((k.to_vec(), v()?.value()));
+        Ok(())
+      })
+      .unwrap();
+    assert_eq!(visited, vec![(local_slot.to_vec(), U256::from(99))]);
+
+    // Parent snapshot stays unaffected by candidate mutations.
+    let sibling = ForkStateCandidate::new(Arc::clone(&parent));
+    assert_eq!(
+      sibling
+        .get_storage_entry(&contract, &slot)
+        .unwrap()
+        .unwrap()
+        .value(),
+      U256::from(42)
+    );
+  }
 }

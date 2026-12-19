@@ -12,11 +12,14 @@ use cfx_types::{BigEndianHash, H256, U256};
 use primitives::block::BlockHeight;
 
 use crate::{
-  fee_history::{FeeHistoryBlock, FeeHistoryRange, RewardPercentiles},
+  fee_history::{FeeHistoryRange, RewardPercentiles},
   rpc_client::EthereumBlock,
 };
 
-use super::{EspaceStateQuery, ForkReadError, ForkRpc, HistoryBlockId, HistoryResult};
+use super::{
+  EspaceStateQuery, ForkReadError, ForkRpc, HistoryBlockId, HistoryResult,
+  fees::build_fee_history_range,
+};
 
 impl ForkRpc {
   /// Keeps only rows within the fixed prefix; the response's trailing price may belong
@@ -44,38 +47,16 @@ impl ForkRpc {
         reward_percentiles.as_slice(),
       )
       .await?;
-    let oldest_height = response.oldest_block.as_u64();
-    let requested_oldest = newest_height.saturating_sub(block_count.get() - 1);
-    if oldest_height < requested_oldest || oldest_height > newest_height {
-      return Err(ForkReadError::Inconsistent("fee history range"));
-    }
-    let count = usize::try_from(newest_height - oldest_height + 1)
-      .expect("a bounded fee history request must fit the host index range");
-    if response.base_fee_per_gas.len() != count + 1
-      || response.gas_used_ratio.len() != count
-      || response.reward.len() != count
-      || response
-        .gas_used_ratio
-        .iter()
-        .any(|ratio| !ratio.is_finite() || *ratio < 0.0)
-      || response
-        .reward
-        .iter()
-        .any(|rewards| rewards.len() != reward_percentiles.as_slice().len())
-    {
-      return Err(ForkReadError::Inconsistent("fee history columns"));
-    }
-    let blocks = response
-      .base_fee_per_gas
-      .into_iter()
-      .take(count)
-      .zip(response.gas_used_ratio)
-      .zip(response.reward)
-      .map(|((base_fee, gas_used_ratio), rewards)| {
-        FeeHistoryBlock::new(base_fee, gas_used_ratio, rewards)
-      })
-      .collect();
-    Ok(FeeHistoryRange::new(oldest_height, blocks))
+
+    build_fee_history_range(
+      block_count,
+      newest_height,
+      reward_percentiles,
+      response.oldest_block.as_u64(),
+      response.base_fee_per_gas,
+      response.gas_used_ratio,
+      response.reward,
+    )
   }
 
   pub(super) async fn read_espace_state(
@@ -121,9 +102,9 @@ impl ForkRpc {
         require_canonical: Some(true),
       })
       .await?
-      .ok_or(ForkReadError::Unavailable("eSpace block receipts"))?;
+      .ok_or(ForkReadError::InvalidResponse("eSpace block receipts"))?;
     if receipts.len() != block.transaction_count() {
-      return Err(ForkReadError::Inconsistent("eSpace block receipt count"));
+      return Err(ForkReadError::InvalidResponse("eSpace block receipt count"));
     }
     for (index, (receipt, hash)) in receipts.iter().zip(block.transaction_hashes()).enumerate() {
       if receipt.transaction_hash != hash
@@ -131,7 +112,7 @@ impl ForkRpc {
         || receipt.block_hash != block.header.hash
         || receipt.block_number != block.header.number
       {
-        return Err(ForkReadError::Inconsistent(
+        return Err(ForkReadError::InvalidResponse(
           "eSpace block receipt membership",
         ));
       }
@@ -162,7 +143,7 @@ impl ForkRpc {
     let Some(block) = block else {
       return match selector {
         HistoryBlockId::Epoch(_) | HistoryBlockId::Number(_) => {
-          Err(ForkReadError::Unavailable("eSpace historical block"))
+          Err(ForkReadError::InvalidResponse("eSpace historical block"))
         }
         HistoryBlockId::Hash(_) => Ok(None),
       };
@@ -174,7 +155,7 @@ impl ForkRpc {
       HistoryBlockId::Hash(hash) => block.header.hash == hash,
     };
     if !matches_selector {
-      return Err(ForkReadError::Inconsistent("eSpace block identity"));
+      return Err(ForkReadError::InvalidResponse("eSpace block identity"));
     }
 
     if !self
@@ -189,12 +170,14 @@ impl ForkRpc {
           || transaction.block_number != Some(block.header.number)
           || transaction.transaction_index != Some(U256::from(index))
       }) {
-        return Err(ForkReadError::Inconsistent(
+        return Err(ForkReadError::InvalidResponse(
           "eSpace block transaction position",
         ));
       }
     } else if full_transactions {
-      return Err(ForkReadError::Unavailable("full eSpace block transactions"));
+      return Err(ForkReadError::InvalidResponse(
+        "full eSpace block transactions",
+      ));
     }
     Ok(Some(if full_transactions {
       block
@@ -219,13 +202,13 @@ impl ForkRpc {
       .rpc
       .eth_get_transaction_by_block_hash_and_index(block.header.hash, index)
       .await?
-      .ok_or(ForkReadError::Unavailable("eSpace block transaction"))?;
+      .ok_or(ForkReadError::InvalidResponse("eSpace block transaction"))?;
     if transaction.hash != hash
       || transaction.block_hash != Some(block.header.hash)
       || transaction.block_number != Some(block.header.number)
       || transaction.transaction_index != Some(index)
     {
-      return Err(ForkReadError::Inconsistent(
+      return Err(ForkReadError::InvalidResponse(
         "eSpace block transaction identity",
       ));
     }
@@ -240,14 +223,14 @@ impl ForkRpc {
       return Ok(None);
     };
     if transaction.hash != hash {
-      return Err(ForkReadError::Inconsistent("eSpace transaction hash"));
+      return Err(ForkReadError::InvalidResponse("eSpace transaction hash"));
     }
     // Pending transactions have no block position and are not remote history.
     let (height, block_hash) = match (transaction.block_number, transaction.block_hash) {
       (None, None) => return Ok(None),
       (Some(height), Some(block_hash)) => (height.as_u64(), block_hash),
       _ => {
-        return Err(ForkReadError::Inconsistent(
+        return Err(ForkReadError::InvalidResponse(
           "incomplete eSpace transaction position",
         ));
       }
@@ -257,15 +240,15 @@ impl ForkRpc {
     }
     let index = transaction
       .transaction_index
-      .ok_or(ForkReadError::Inconsistent(
+      .ok_or(ForkReadError::InvalidResponse(
         "missing eSpace transaction index",
       ))?;
     let block = self
       .read_espace_block(HistoryBlockId::Hash(block_hash), false)
       .await?
-      .ok_or(ForkReadError::Unavailable("eSpace transaction block"))?;
+      .ok_or(ForkReadError::InvalidResponse("eSpace transaction block"))?;
     if block.header.number.as_u64() != height {
-      return Err(ForkReadError::Inconsistent(
+      return Err(ForkReadError::InvalidResponse(
         "eSpace transaction block number",
       ));
     }
@@ -281,7 +264,7 @@ impl ForkRpc {
       return Ok(None);
     };
     if receipt.transaction_hash != hash {
-      return Err(ForkReadError::Inconsistent(
+      return Err(ForkReadError::InvalidResponse(
         "eSpace receipt transaction hash",
       ));
     }
@@ -291,9 +274,11 @@ impl ForkRpc {
     let block = self
       .read_espace_block(HistoryBlockId::Hash(receipt.block_hash), false)
       .await?
-      .ok_or(ForkReadError::Unavailable("eSpace receipt block"))?;
+      .ok_or(ForkReadError::InvalidResponse("eSpace receipt block"))?;
     if block.header.number != receipt.block_number {
-      return Err(ForkReadError::Inconsistent("eSpace receipt block number"));
+      return Err(ForkReadError::InvalidResponse(
+        "eSpace receipt block number",
+      ));
     }
     validate_transaction_membership(&block, receipt.transaction_index, hash)?;
     validate_receipt_logs(&receipt)?;
@@ -309,7 +294,7 @@ impl ForkRpc {
     if logs.iter().any(|log| {
       log.block_number.as_u64() != epoch_height || log.block_hash != pivot.hash || log.removed
     }) {
-      return Err(ForkReadError::Inconsistent("eSpace log position"));
+      return Err(ForkReadError::InvalidResponse("eSpace log position"));
     }
     Ok(logs)
   }
@@ -325,7 +310,7 @@ impl ForkRpc {
       return Ok(false);
     }
     if self.load_historical_pivot(epoch_height).await?.hash != hash {
-      return Err(ForkReadError::Inconsistent("eSpace historical pivot"));
+      return Err(ForkReadError::InvalidResponse("eSpace historical pivot"));
     }
     Ok(true)
   }
@@ -337,11 +322,11 @@ fn validate_transaction_membership(
   hash: H256,
 ) -> Result<(), ForkReadError> {
   if index >= U256::from(block.transaction_count()) {
-    return Err(ForkReadError::Inconsistent("eSpace transaction index"));
+    return Err(ForkReadError::InvalidResponse("eSpace transaction index"));
   }
   let index = index.as_usize();
   if block.transaction_hashes().nth(index) != Some(hash) {
-    return Err(ForkReadError::Inconsistent(
+    return Err(ForkReadError::InvalidResponse(
       "eSpace transaction block membership",
     ));
   }
@@ -356,7 +341,9 @@ fn validate_receipt_logs(receipt: &EthereumReceipt) -> Result<(), ForkReadError>
       || log.transaction_index != receipt.transaction_index
       || log.removed
   }) {
-    return Err(ForkReadError::Inconsistent("eSpace receipt log position"));
+    return Err(ForkReadError::InvalidResponse(
+      "eSpace receipt log position",
+    ));
   }
   Ok(())
 }
