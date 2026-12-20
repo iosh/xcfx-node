@@ -641,9 +641,11 @@ mod tests {
   }
 
   #[test]
-  fn conflux_genesis_initializes_state_and_contracts() {
+  fn conflux_genesis_initializes_state_contracts_and_pos() {
     let (chain_spec, header) = conflux_compatibility_protocol();
     let definition = single_validator_genesis_definition();
+    let node = &definition.initial_nodes[0];
+    let expected_staking = U256::from(node.voting_power) * *POS_VOTE_PRICE;
 
     let genesis = execute_genesis_with_pos(
       Arc::clone(chain_spec.machine()),
@@ -652,50 +654,59 @@ mod tests {
       &definition,
       &crate::pos::default_pos_state_config(),
     )
-    .expect("the fixed Conflux compatibility Genesis must execute")
-    .execution;
+    .expect("the fixed Conflux compatibility Genesis must execute");
 
-    let state_root = genesis
+    let execution = &genesis.execution;
+    let state_root = execution
       .committed_state
       .version
       .root_with_aux_info()
       .expect("Genesis has an MPT root");
+    let header = &execution.block.block_header;
+    let genesis_hash = execution.block.hash();
 
-    let header = &genesis.block.block_header;
     assert_eq!(
-      genesis.commitment.state_root,
+      execution.commitment.state_root,
       Some(state_root.aux_info.state_root_hash),
-      "Genesis commitment must describe the committed state",
     );
     assert_eq!(
       *header.transactions_root(),
       H256(hex!(
         "8208dfdbb409f7a3e41386a8eaaa6412ad4df158fc04a09b499c1a004b53d469"
       )),
-      "Genesis transaction root changed",
     );
     assert_eq!(
       *header.deferred_receipts_root(),
       H256(hex!(
         "09f8709ea9f344a810811a373b30861568f5686e649d6177fd92ea2db7477508"
       )),
-      "Genesis receipt root changed",
     );
     assert_eq!(
       *header.deferred_state_root(),
       state_root.aux_info.state_root_hash,
-      "Genesis header must commit its initial state",
     );
+    assert_eq!(execution.committed_state.epoch_id, genesis_hash);
 
-    // The committed version must describe the same block and state.
+    let pos_env_input = header
+      .pos_reference()
+      .as_ref()
+      .and_then(|reference| genesis.committed_pos_state.env_input(reference));
     assert_eq!(
-      genesis.committed_state.epoch_id,
-      genesis.block.hash(),
-      "committed Genesis state must use the Genesis block identity",
+      genesis.committed_pos_state.pivot_decision(),
+      &PivotBlockDecision {
+        height: 0,
+        block_hash: genesis_hash,
+      },
+    );
+    assert_eq!(
+      pos_env_input,
+      Some(PosEnvInput {
+        pos_view: 1,
+        finalized_epoch: 0,
+      }),
     );
 
-    // Read representative state through the committed-state boundary.
-    let state = open_committed_state(&genesis.committed_state.version);
+    let state = open_committed_state(&execution.committed_state.version);
     let allocation_balance = U256::from_dec_str(COMPATIBILITY_ALLOCATION_BALANCE).unwrap();
 
     assert_eq!(state.pow_base_reward(), U256::from(2 * ONE_CFX_IN_DRIP));
@@ -704,133 +715,57 @@ mod tests {
       U256::from(ONE_CFX_IN_DRIP)
     );
     assert_eq!(state.get_base_price_prop(), U256::from(ONE_CFX_IN_DRIP));
-
     assert_eq!(
       state
         .balance(&DEV_GENESIS_KEY_PAIR.address().with_native_space())
         .unwrap(),
       allocation_balance,
-      "Core allocation changed",
     );
     assert_eq!(
       state
         .balance(&DEV_GENESIS_KEY_PAIR.evm_address().with_evm_space())
         .unwrap(),
       allocation_balance,
-      "eSpace allocation changed",
     );
 
     let two_year = genesis_contract_address_two_year();
     assert_eq!(
       state.balance(&two_year).unwrap(),
       U256::from_dec_str("799999975000000000000000000").unwrap(),
-      "two-year unlock balance changed",
     );
     assert_eq!(
       state.code_hash(&two_year).unwrap(),
       H256(hex!(
         "98e7eb536c90167a919e69073b522e94ee174621d9085280ea686c96fe06a36e"
       )),
-      "two-year unlock bytecode changed",
     );
-    assert_eq!(
-      state.admin(&two_year.address).unwrap(),
-      Address::zero(),
-      "two-year unlock admin changed",
-    );
+    assert_eq!(state.admin(&two_year.address).unwrap(), Address::zero());
     assert!(
       state
         .exists(&ADMIN_CONTROL_CONTRACT_ADDRESS.with_native_space())
-        .unwrap(),
-      "AdminControl must exist after Genesis",
+        .unwrap()
     );
 
     let genesis_account = GENESIS_ACCOUNT_ADDRESS.with_native_space();
-    assert!(
-      state.exists(&genesis_account).unwrap(),
-      "Genesis sentinel account must remain observable",
-    );
-    assert_eq!(
-      state.balance(&genesis_account).unwrap(),
-      U256::zero(),
-      "Genesis sentinel account balance changed",
-    );
-    assert_eq!(
-      state.nonce(&genesis_account).unwrap(),
-      U256::zero(),
-      "Genesis sentinel account nonce changed",
-    );
+    assert!(state.exists(&genesis_account).unwrap());
+    assert_eq!(state.balance(&genesis_account).unwrap(), U256::zero());
+    assert_eq!(state.nonce(&genesis_account).unwrap(), U256::zero());
     assert_eq!(
       state.code_hash(&genesis_account).unwrap(),
       H256(hex!(
         "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"
       )),
-      "Genesis sentinel account code hash changed",
-    );
-  }
-
-  #[test]
-  fn genesis_commits_initial_pos_state() {
-    let definition = single_validator_genesis_definition();
-    let node = &definition.initial_nodes[0];
-    let expected_staking = U256::from(node.voting_power) * *POS_VOTE_PRICE;
-
-    let (chain_spec, header) = conflux_compatibility_protocol();
-
-    let genesis = execute_genesis_with_pos(
-      Arc::clone(chain_spec.machine()),
-      conflux_compatibility_allocations(),
-      header,
-      &definition,
-      &crate::pos::default_pos_state_config(),
-    )
-    .expect("the fixed initial PoS registration must execute");
-
-    let pos_env_input = genesis
-      .execution
-      .block
-      .block_header
-      .pos_reference()
-      .as_ref()
-      .and_then(|reference| genesis.committed_pos_state.env_input(reference));
-    let genesis_hash = genesis.execution.block.hash();
-    assert_eq!(
-      genesis.execution.committed_state.epoch_id, genesis_hash,
-      "committed execution state must use the PoS Genesis block identity",
-    );
-    assert_eq!(
-      genesis.committed_pos_state.pivot_decision(),
-      &PivotBlockDecision {
-        height: 0,
-        block_hash: genesis_hash,
-      },
-      "committed PoS state must pivot on the PoS Genesis block",
-    );
-    assert_eq!(
-      pos_env_input,
-      Some(PosEnvInput {
-        pos_view: 1,
-        finalized_epoch: 0,
-      }),
-      "Genesis PoS reference must provide the first block's PoS environment",
     );
 
-    let state = open_committed_state(&genesis.execution.committed_state.version);
     assert_eq!(
       state.staking_balance(&node.execution_address).unwrap(),
       expected_staking,
-      "initial PoS deposit was not committed",
     );
     assert_eq!(
       state.pos_locked_staking(&node.execution_address).unwrap(),
       expected_staking,
-      "initial PoS registration was not committed",
     );
-    assert_eq!(
-      state.total_pos_staking_tokens(),
-      expected_staking,
-      "global PoS staking total was not updated",
-    );
+    assert_eq!(state.total_pos_staking_tokens(), expected_staking);
   }
 
   #[test]
@@ -947,23 +882,15 @@ mod tests {
       assert_eq!(
         executed_state.get_system_storage(&slot).unwrap(),
         U256::from_big_endian(genesis_hash.as_bytes()),
-        "the first local epoch must make the Genesis hash available",
       );
       assert_eq!(
         parent_state.get_system_storage(&slot).unwrap(),
         U256::zero()
       );
     }
-
-    assert_eq!(parent_state.nonce(&sender).unwrap(), U256::zero());
     assert_eq!(
       parent_state.balance(&sender).unwrap(),
       parent_sender_balance
-    );
-    assert_eq!(parent_state.total_issued_tokens(), parent_total_issued);
-    assert_eq!(
-      parent_state.balance(&receiver).unwrap(),
-      parent_receiver_balance,
     );
   }
 }

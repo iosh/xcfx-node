@@ -61,9 +61,21 @@ impl RpcResponse {
 
 impl RpcError {
   pub(in crate::rpc) fn invalid_params() -> Self {
+    Self::invalid_params_message("Invalid params")
+  }
+
+  pub(in crate::rpc) fn invalid_params_message(message: impl Into<String>) -> Self {
     Self {
       code: -32602,
-      message: "Invalid params".into(),
+      message: message.into(),
+      data: None,
+    }
+  }
+
+  pub(in crate::rpc) fn server_error(message: impl Into<String>) -> Self {
+    Self {
+      code: -32000,
+      message: message.into(),
       data: None,
     }
   }

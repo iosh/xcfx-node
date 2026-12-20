@@ -406,7 +406,7 @@ impl PreparedBranch {
     // This Result is the boundary for untrusted referee references. No active
     // topology is changed if registration or execution fails.
     let inserted = self.graph.insert(block)?;
-    let mut updates = self.execute_pivot(runtime, hash, deferred_commitment)?;
+    let mut updates = self.execute_pivot(runtime, hash, Some(deferred_commitment))?;
     updates.transactions_dropped_during_preparation = transactions_to_drop;
     self.environment = next_environment;
     if inserted {
@@ -903,27 +903,9 @@ impl NodeRuntime {
       let hash = transaction.hash();
       if history.contains_mined_transaction(&hash) {
         pool.remove_by_hash(hash);
-      } else if rejected.contains(&hash) {
+      } else if let Some(reason) = pool_drop_reason(&transaction, rejected, &validation, &state)? {
         pool.remove_by_hash(hash);
-        dropped.push(PoolDrop {
-          hash,
-          reason: PoolDropReason::ExecutionRejected,
-        });
-      } else if validation
-        .validate_for_pool_admission(&transaction)
-        .is_err()
-      {
-        pool.remove_by_hash(hash);
-        dropped.push(PoolDrop {
-          hash,
-          reason: PoolDropReason::Invalid,
-        });
-      } else if *transaction.nonce() < state.nonce(&transaction.sender_with_space())? {
-        pool.remove_by_hash(hash);
-        dropped.push(PoolDrop {
-          hash,
-          reason: PoolDropReason::StaleNonce,
-        });
+        dropped.push(PoolDrop { hash, reason });
       }
     }
 
@@ -946,25 +928,8 @@ impl NodeRuntime {
           {
             continue;
           }
-          if rejected.contains(&hash) {
-            dropped.push(PoolDrop {
-              hash,
-              reason: PoolDropReason::ExecutionRejected,
-            });
-            continue;
-          }
-          if validation.validate_for_pool_admission(transaction).is_err() {
-            dropped.push(PoolDrop {
-              hash,
-              reason: PoolDropReason::Invalid,
-            });
-            continue;
-          }
-          if *transaction.nonce() < state.nonce(&transaction.sender_with_space())? {
-            dropped.push(PoolDrop {
-              hash,
-              reason: PoolDropReason::StaleNonce,
-            });
+          if let Some(reason) = pool_drop_reason(transaction, rejected, &validation, &state)? {
+            dropped.push(PoolDrop { hash, reason });
             continue;
           }
           match pool.reinsert_after_reorg(transaction.clone()) {
@@ -989,5 +954,22 @@ impl NodeRuntime {
       }
     }
     Ok((pool, reinserted.into_iter().collect(), dropped))
+  }
+}
+
+fn pool_drop_reason(
+  transaction: &RuntimeTransaction,
+  rejected: &BTreeSet<H256>,
+  validation: &TransactionValidationContext<'_>,
+  state: &State<'_>,
+) -> StateResult<Option<PoolDropReason>> {
+  if rejected.contains(&transaction.hash()) {
+    Ok(Some(PoolDropReason::ExecutionRejected))
+  } else if validation.validate_for_pool_admission(transaction).is_err() {
+    Ok(Some(PoolDropReason::Invalid))
+  } else if *transaction.nonce() < state.nonce(&transaction.sender_with_space())? {
+    Ok(Some(PoolDropReason::StaleNonce))
+  } else {
+    Ok(None)
   }
 }

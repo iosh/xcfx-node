@@ -12,15 +12,15 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::{
-  rpc::{error::state_error, operation::RpcResult},
+  rpc::{
+    error::{CheckedError, state_error},
+    operation::RpcResult,
+  },
   runtime::StateQueryError,
 };
 use xcfx_fork::native_state;
 
-use super::{
-  convert,
-  error::{self, CheckedError},
-};
+use super::{convert, error};
 
 pub(super) fn encode_result<T: Serialize>(
   result: Result<T, CheckedError<StateQueryError>>,

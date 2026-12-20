@@ -2,50 +2,26 @@
 
 use cfx_addr::Network;
 use cfx_executor::executive::ExecutionError;
-use cfx_rpc_cfx_types::{Bytes, address::UnexpectedRpcAddressNetwork};
+use cfx_rpc_cfx_types::Bytes;
 use cfx_vm_types::Error as VmError;
 use serde_json::json;
 
 use crate::{
   rpc::{
-    error::{fork_error, processing_error, state_access_error, state_error, state_selection_error},
+    error::{
+      CheckedError, checked, fork_error, processing_error, state_access_error, state_error,
+      state_selection_error,
+    },
     protocol::RpcError,
   },
   runtime::{
     CoreBlockQueryError, CoreBlockRewardsError, CoreEpochQueryError, CoreStorageRootError,
-    RuntimeSimulationError, RuntimeTransactionError, StateQueryError,
+    RuntimeSimulationError, RuntimeTraceError, RuntimeTransactionError, StateQueryError,
   },
   signing::MessageSigningError,
   state::StateError,
 };
 use xcfx_execution::simulation::{SimulationError, SimulationFailure};
-
-/// Outcome of a Core RPC operation that validated CIP-37 address networks first.
-pub(super) enum CheckedError<E> {
-  Network(UnexpectedRpcAddressNetwork),
-  Inner(E),
-}
-
-impl<E> From<UnexpectedRpcAddressNetwork> for CheckedError<E> {
-  fn from(error: UnexpectedRpcAddressNetwork) -> Self {
-    Self::Network(error)
-  }
-}
-
-pub(super) fn invalid(error: impl std::fmt::Display) -> RpcError {
-  RpcError {
-    code: -32602,
-    message: error.to_string(),
-    data: None,
-  }
-}
-
-pub(super) fn checked<E>(error: CheckedError<E>, map: impl FnOnce(E) -> RpcError) -> RpcError {
-  match error {
-    CheckedError::Network(error) => invalid(error),
-    CheckedError::Inner(error) => map(error),
-  }
-}
 
 pub(super) fn state<E: Into<StateQueryError>>(error: CheckedError<E>) -> RpcError {
   checked(error, |error| state_error(error.into()))
@@ -54,11 +30,7 @@ pub(super) fn state<E: Into<StateQueryError>>(error: CheckedError<E>) -> RpcErro
 pub(super) fn storage_root(error: CheckedError<CoreStorageRootError>) -> RpcError {
   checked(error, |error| match error {
     CoreStorageRootError::Unavailable(error) => state_selection_error(error.into()),
-    error @ CoreStorageRootError::Unsupported => RpcError {
-      code: -32000,
-      message: error.to_string(),
-      data: None,
-    },
+    error @ CoreStorageRootError::Unsupported => RpcError::server_error(error.to_string()),
   })
 }
 
@@ -72,19 +44,19 @@ pub(super) fn epoch(error: CoreEpochQueryError) -> RpcError {
 pub(super) fn reward(error: CoreBlockRewardsError) -> RpcError {
   match error {
     CoreBlockRewardsError::Fork(error) => fork_error(error),
-    error @ CoreBlockRewardsError::HistoricalSettlementUnsupported => RpcError {
-      code: -32000,
-      message: error.to_string(),
-      data: None,
-    },
-    error => invalid(error),
+    error @ CoreBlockRewardsError::HistoricalSettlementUnsupported => {
+      RpcError::server_error(error.to_string())
+    }
+    error => RpcError::invalid_params_message(error.to_string()),
   }
 }
 
 pub(super) fn block(error: CoreBlockQueryError) -> RpcError {
   match error {
     CoreBlockQueryError::Epoch(_) => RpcError::invalid_params(),
-    error @ CoreBlockQueryError::PivotAssumption => invalid(error),
+    error @ CoreBlockQueryError::PivotAssumption => {
+      RpcError::invalid_params_message(error.to_string())
+    }
     CoreBlockQueryError::Fork(error) => fork_error(error),
   }
 }
@@ -106,7 +78,7 @@ pub(super) fn raw_transaction(error: RuntimeTransactionError) -> RpcError {
     RuntimeTransactionError::State(error) => {
       state_access_error(error, "Transaction state access failed")
     }
-    error => invalid(error),
+    error => RpcError::invalid_params_message(error.to_string()),
   }
 }
 
@@ -120,7 +92,7 @@ pub(in crate::rpc) fn transaction_error(
     RuntimeTransactionError::State(error) => {
       state_access_error(error, "Transaction state access failed")
     }
-    error => invalid(error),
+    error => RpcError::invalid_params_message(error.to_string()),
   }
 }
 
@@ -221,16 +193,14 @@ fn simulation_error(error: SimulationError, network: Network, estimating: bool) 
       message: "Invalid parameters: tx".into(),
       data: Some(json!(error.to_string())),
     },
-    SimulationError::InvalidInput(message) => invalid(message),
+    SimulationError::InvalidInput(message) => RpcError::invalid_params_message(message),
     SimulationError::Limit(message) => processing_error(&message),
   }
 }
 
-pub(super) fn trace_error(error: crate::runtime::RuntimeTraceError) -> RpcError {
+pub(super) fn trace_error(error: RuntimeTraceError) -> RpcError {
   match error {
-    crate::runtime::RuntimeTraceError::State(error) => {
-      crate::rpc::error::state_error(crate::runtime::StateQueryError::State(error))
-    }
+    RuntimeTraceError::State(error) => state_error(StateQueryError::State(error)),
     other => processing_error(&other.to_string()),
   }
 }

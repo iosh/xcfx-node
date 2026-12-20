@@ -1,4 +1,6 @@
-//! Shared lifecycle, cancellation, and state-query error mappings.
+//! Shared lifecycle, cancellation, address-network, and state-query error mappings.
+
+use cfx_rpc_cfx_types::address::UnexpectedRpcAddressNetwork;
 
 use crate::{
   node::{NodeError, RequestError},
@@ -9,19 +11,35 @@ use xcfx_fork::service::ForkReadError;
 
 use super::protocol::RpcError;
 
+/// Outcome of an RPC operation that validated CIP-37 address networks before execution.
+pub(in crate::rpc) enum CheckedError<E> {
+  Network(UnexpectedRpcAddressNetwork),
+  Inner(E),
+}
+
+impl<E> From<UnexpectedRpcAddressNetwork> for CheckedError<E> {
+  fn from(error: UnexpectedRpcAddressNetwork) -> Self {
+    Self::Network(error)
+  }
+}
+
+pub(in crate::rpc) fn checked<E>(
+  error: CheckedError<E>,
+  map: impl FnOnce(E) -> RpcError,
+) -> RpcError {
+  match error {
+    CheckedError::Network(error) => RpcError::invalid_params_message(error.to_string()),
+    CheckedError::Inner(error) => map(error),
+  }
+}
+
 impl From<&RequestError> for RpcError {
   fn from(error: &RequestError) -> Self {
     match error {
-      RequestError::Cancelled => Self {
-        code: -32000,
-        message: "Request cancelled; completed changes are not rolled back".into(),
-        data: None,
-      },
-      RequestError::Node(NodeError::Closed) => Self {
-        code: -32000,
-        message: "Node is closed".into(),
-        data: None,
-      },
+      RequestError::Cancelled => {
+        Self::server_error("Request cancelled; completed changes are not rolled back")
+      }
+      RequestError::Node(NodeError::Closed) => Self::server_error("Node is closed"),
       RequestError::Node(_) => Self::internal(),
     }
   }
@@ -43,11 +61,7 @@ pub(super) fn state_error(error: StateQueryError) -> RpcError {
 
 pub(super) fn state_selection_error(error: StateSelectionError) -> RpcError {
   match error {
-    StateSelectionError::Unavailable(error) => RpcError {
-      code: -32602,
-      message: error.to_string(),
-      data: None,
-    },
+    StateSelectionError::Unavailable(error) => RpcError::invalid_params_message(error.to_string()),
     StateSelectionError::UnknownBlock(_) => RpcError::invalid_params(),
     StateSelectionError::Fork(error) => fork_error(error),
   }
@@ -60,26 +74,16 @@ pub(super) fn fee_query_error(error: FeeQueryError) -> RpcError {
     FeeQueryError::Preparation(BlockPreparationError::State(error)) => state_error(error.into()),
     error @ (FeeQueryError::Preparation(BlockPreparationError::Time(_))
     | FeeQueryError::Preparation(BlockPreparationError::PositionExhausted(_))
-    | FeeQueryError::SuggestionOverflow) => RpcError {
-      code: -32000,
-      message: error.to_string(),
-      data: None,
-    },
+    | FeeQueryError::SuggestionOverflow) => RpcError::server_error(error.to_string()),
   }
 }
 
 pub(super) fn fork_error(error: ForkReadError) -> RpcError {
   match error {
-    ForkReadError::PivotAssumption => RpcError {
-      code: -32602,
-      message: "pivot chain assumption failed".into(),
-      data: None,
-    },
-    ForkReadError::Closed => RpcError {
-      code: -32000,
-      message: "Node is closed".into(),
-      data: None,
-    },
+    ForkReadError::PivotAssumption => {
+      RpcError::invalid_params_message("pivot chain assumption failed")
+    }
+    ForkReadError::Closed => RpcError::server_error("Node is closed"),
     ForkReadError::ServiceStopped => RpcError::internal(),
     ForkReadError::OfflineUnavailable => processing_error(&error.to_string()),
     _ => processing_error("Remote query failed"),

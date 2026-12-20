@@ -7,22 +7,16 @@ use primitives::transaction::TransactionError;
 use serde_json::Value;
 
 use crate::{
-  rpc::protocol::RpcError,
+  rpc::{
+    error::{state_access_error, state_selection_error},
+    protocol::RpcError,
+  },
   runtime::{RuntimeSimulationError, RuntimeTraceError, RuntimeTransactionError, StateQueryError},
   state::StateError,
 };
 use xcfx_execution::simulation::{SimulationError, SimulationFailure};
 
 pub(super) use crate::rpc::error::{fork_error, state_error};
-use crate::rpc::error::{state_access_error, state_selection_error};
-
-pub(super) fn invalid_params(error: impl std::fmt::Display) -> RpcError {
-  RpcError {
-    code: -32602,
-    message: error.to_string(),
-    data: None,
-  }
-}
 
 fn invalid_transaction(error: TransactionError) -> RpcError {
   let code = match error {
@@ -48,11 +42,7 @@ pub(in crate::rpc) fn transaction_error(error: RuntimeTransactionError) -> RpcEr
     RuntimeTransactionError::State(error) => {
       state_access_error(error, "Transaction state access failed")
     }
-    RuntimeTransactionError::InvalidInput(message) => RpcError {
-      code: -32602,
-      message,
-      data: None,
-    },
+    RuntimeTransactionError::InvalidInput(message) => RpcError::invalid_params_message(message),
   }
 }
 
@@ -65,17 +55,13 @@ pub(super) fn simulation_error(error: RuntimeSimulationError) -> RpcError {
 
 fn map_simulation_error(error: SimulationError) -> RpcError {
   match error {
-    SimulationError::InvalidInput(message) => invalid_params(message),
+    SimulationError::InvalidInput(message) => RpcError::invalid_params_message(message),
     SimulationError::Transaction(error) => invalid_transaction(error),
     SimulationError::State(error) => {
       state_access_error(StateError::from(error), "Simulation state access failed")
     }
     SimulationError::Execution(error) => execution_error(*error),
-    SimulationError::Limit(message) => RpcError {
-      code: -32000,
-      message,
-      data: None,
-    },
+    SimulationError::Limit(message) => RpcError::server_error(message),
   }
 }
 
@@ -122,16 +108,10 @@ pub(super) fn execution_error(error: SimulationFailure) -> RpcError {
       message: "insufficient funds for gas * price + value".into(),
       data: None,
     },
-    SimulationFailure::Drop(TxDropError::NotEnoughGasLimit { expected, got }) => RpcError {
-      code: -32000,
-      message: format!("not enough gas: required {expected}, got {got}"),
-      data: None,
-    },
-    error => RpcError {
-      code: -32000,
-      message: error.to_string(),
-      data: None,
-    },
+    SimulationFailure::Drop(TxDropError::NotEnoughGasLimit { expected, got }) => {
+      RpcError::server_error(format!("not enough gas: required {expected}, got {got}"))
+    }
+    error => RpcError::server_error(error.to_string()),
   }
 }
 
@@ -139,11 +119,7 @@ pub(super) fn trace_error(error: RuntimeTraceError) -> RpcError {
   match error {
     RuntimeTraceError::TransactionNotFound
     | RuntimeTraceError::BlockNotFound
-    | RuntimeTraceError::Unavailable(_) => RpcError {
-      code: -32000,
-      message: error.to_string(),
-      data: None,
-    },
+    | RuntimeTraceError::Unavailable(_) => RpcError::server_error(error.to_string()),
     RuntimeTraceError::State(error) => state_error(StateQueryError::State(error)),
   }
 }

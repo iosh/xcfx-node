@@ -439,7 +439,9 @@ impl EspaceRequest {
       }
       Self::DebugTraceTransaction(hash, options) => {
         let Some(options) = options else {
-          return Operation::Immediate(Err(error::invalid_params(params::MISSING_TRACER_ERROR)));
+          return Operation::Immediate(Err(protocol::RpcError::invalid_params_message(
+            params::MISSING_TRACER_ERROR,
+          )));
         };
         let tracer = options.into_tracer();
         return Operation::on_node(
@@ -449,7 +451,9 @@ impl EspaceRequest {
       }
       Self::DebugTraceCall(request, block, options) => {
         let Some(options) = options else {
-          return Operation::Immediate(Err(error::invalid_params(params::MISSING_TRACER_ERROR)));
+          return Operation::Immediate(Err(protocol::RpcError::invalid_params_message(
+            params::MISSING_TRACER_ERROR,
+          )));
         };
         let request = request.into();
         let selector = state_selector(block.unwrap_or_default(), true);
@@ -466,7 +470,9 @@ impl EspaceRequest {
       }
       Self::DebugTraceBlockByNumber(block, options) => {
         let Some(options) = options else {
-          return Operation::Immediate(Err(error::invalid_params(params::MISSING_TRACER_ERROR)));
+          return Operation::Immediate(Err(protocol::RpcError::invalid_params_message(
+            params::MISSING_TRACER_ERROR,
+          )));
         };
         let selector = EspaceBlockSelector::Epoch(epoch_selector(block));
         let tracer = options.into_tracer();
@@ -481,7 +487,9 @@ impl EspaceRequest {
       }
       Self::DebugTraceBlockByHash(hash, options) => {
         let Some(options) = options else {
-          return Operation::Immediate(Err(error::invalid_params(params::MISSING_TRACER_ERROR)));
+          return Operation::Immediate(Err(protocol::RpcError::invalid_params_message(
+            params::MISSING_TRACER_ERROR,
+          )));
         };
         let selector = EspaceBlockSelector::Hash(hash);
         let tracer = options.into_tracer();
@@ -520,7 +528,7 @@ impl EspaceRequest {
       }
       Self::TraceCall(request, trace_types, block, state, block_overrides) => {
         if trace_types.is_empty() || trace_types.iter().any(|kind| kind != "trace") {
-          return Operation::Immediate(Err(error::invalid_params(
+          return Operation::Immediate(Err(protocol::RpcError::invalid_params_message(
             "only traceType \"trace\" is supported in trace_call",
           )));
         }

@@ -12,7 +12,11 @@ use primitives::Action;
 use serde_json::json;
 
 use crate::{
-  rpc::{error::state_error, operation::RpcResult},
+  rpc::{
+    error::{CheckedError, state_error},
+    operation::RpcResult,
+    protocol::RpcError,
+  },
   runtime::{
     AccountPoolTransactions, CorePoolStatus, PoolAccountInfo, PoolContent, PoolTransactionInfo,
     PoolTransactionStatus, QueuedReason,
@@ -21,10 +25,7 @@ use crate::{
 };
 use xcfx_execution::runtime_transaction::RuntimeTransaction;
 
-use super::{
-  convert::pending_transaction,
-  error::{self, CheckedError},
-};
+use super::{convert::pending_transaction, error};
 
 pub(super) fn status(result: StateResult<CorePoolStatus>) -> RpcResult {
   let (ready, retained) = result
@@ -44,7 +45,7 @@ pub(super) fn nonce_range(
   result: Result<Option<(U256, U256)>, UnexpectedRpcAddressNetwork>,
 ) -> RpcResult {
   let (min_nonce, max_nonce) = result
-    .map_err(error::invalid)?
+    .map_err(|error| RpcError::invalid_params_message(error.to_string()))?
     .unwrap_or((U256::MAX, U256::zero()));
 
   Ok(json!(TxPoolPendingNonceRange {

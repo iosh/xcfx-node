@@ -74,15 +74,10 @@ mod tests {
   use super::build_info;
 
   #[test]
-  fn reports_product_and_conflux_versions() {
+  fn reports_build_info() {
     let info = build_info();
     assert!(!info.version.is_empty());
     assert!(!info.conflux_version.is_empty());
-  }
-
-  #[test]
-  fn reports_compilation_identity() {
-    let info = build_info();
     assert!(info.target.starts_with(std::env::consts::ARCH));
   }
 }

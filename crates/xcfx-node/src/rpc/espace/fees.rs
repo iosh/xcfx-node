@@ -9,12 +9,13 @@ use crate::{
   rpc::{
     error::fee_query_error as query_error,
     operation::{Operation, RpcResult},
+    protocol::RpcError,
   },
   runtime::FeeQueryError,
 };
 use xcfx_fork::fee_history::{FeeHistory, RewardPercentiles};
 
-use super::{block_selector, error::invalid_params};
+use super::block_selector;
 
 pub(super) fn history(
   block_count: U64,
@@ -27,7 +28,9 @@ pub(super) fn history(
   }
   let percentiles = match RewardPercentiles::new(percentiles.unwrap_or_default()) {
     Ok(percentiles) => percentiles,
-    Err(error) => return Operation::Immediate(Err(invalid_params(error))),
+    Err(error) => {
+      return Operation::Immediate(Err(RpcError::invalid_params_message(error.to_string())));
+    }
   };
   let selector = block_selector(newest_block);
   Operation::on_node(

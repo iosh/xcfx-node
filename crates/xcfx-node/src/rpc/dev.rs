@@ -5,17 +5,22 @@ mod params;
 
 use std::time::Duration;
 
-use cfx_types::{H256, Space, U256};
+use cfx_rpc_cfx_types::address::UnexpectedRpcAddressNetwork;
+use cfx_types::{AddressWithSpace, H256, Space, U256};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
   config::MiningMode,
-  node::{MineRequest, MineTiming},
+  node::{MineRequest, MineTiming, NodeCall, StateControlError},
+  runtime::ReorgError,
 };
 
-use super::{error::state_error, operation::Operation, protocol, protocol::RpcError};
-use error::CheckedError;
+use super::{
+  error::{CheckedError, state_error},
+  operation::Operation,
+  protocol::{self, RpcError},
+};
 pub(super) use espace::EspaceDevRequest;
 use params::{
   AccountAddress, BlockTransaction, CreateBlockParams, EvmMineInput, NumericU64, NumericU256,
@@ -300,68 +305,21 @@ impl<A: Into<AccountAddress>, T: Into<TransactionInput>> DevRequest<A, T> {
         |node| node.remove_block_timestamp_interval(),
         |removed| Ok(json!(removed)),
       ),
-      Self::SetBalance(address, balance) => {
-        let address = address.into();
-        Operation::on_node(
-          move |node| {
-            let address = address.into_address_with_space(&node.network())?;
-            node
-              .set_balance(address, balance.0)
-              .map_err(CheckedError::Inner)
-          },
-          |result| result.map(|()| Value::Null).map_err(error::state_control),
-        )
-      }
-      Self::AddBalance(address, amount) => {
-        let address = address.into();
-        Operation::on_node(
-          move |node| {
-            let address = address.into_address_with_space(&node.network())?;
-            node
-              .add_balance(address, amount.0)
-              .map_err(CheckedError::Inner)
-          },
-          |result| result.map(|()| Value::Null).map_err(error::state_control),
-        )
-      }
-      Self::SetNonce(address, nonce) => {
-        let address = address.into();
-        Operation::on_node(
-          move |node| {
-            let address = address.into_address_with_space(&node.network())?;
-            node
-              .set_nonce(address, nonce.0)
-              .map_err(CheckedError::Inner)
-          },
-          |result| result.map(|()| Value::Null).map_err(error::state_control),
-        )
-      }
+      Self::SetBalance(address, balance) => state_control_op(address, move |node, address| {
+        node.set_balance(address, balance.0)
+      }),
+      Self::AddBalance(address, amount) => state_control_op(address, move |node, address| {
+        node.add_balance(address, amount.0)
+      }),
+      Self::SetNonce(address, nonce) => state_control_op(address, move |node, address| {
+        node.set_nonce(address, nonce.0)
+      }),
       Self::ImpersonateAccount(address) => {
-        let address = address.into();
-        Operation::on_node(
-          move |node| {
-            let address = address.into_address_with_space(&node.network())?;
-            node.impersonate_account(address);
-            Ok(())
-          },
-          |result: Result<(), cfx_rpc_cfx_types::address::UnexpectedRpcAddressNetwork>| {
-            result.map(|()| Value::Null).map_err(error::invalid)
-          },
-        )
+        account_action_op(address, |node, address| node.impersonate_account(address))
       }
-      Self::StopImpersonatingAccount(address) => {
-        let address = address.into();
-        Operation::on_node(
-          move |node| {
-            let address = address.into_address_with_space(&node.network())?;
-            node.stop_impersonating_account(address);
-            Ok(())
-          },
-          |result: Result<(), cfx_rpc_cfx_types::address::UnexpectedRpcAddressNetwork>| {
-            result.map(|()| Value::Null).map_err(error::invalid)
-          },
-        )
-      }
+      Self::StopImpersonatingAccount(address) => account_action_op(address, |node, address| {
+        node.stop_impersonating_account(address);
+      }),
       Self::AutoImpersonateAccount(enabled) => Operation::on_node(
         move |node| node.set_auto_impersonation(enabled),
         |()| Ok(Value::Null),
@@ -385,19 +343,9 @@ impl<A: Into<AccountAddress>, T: Into<TransactionInput>> DevRequest<A, T> {
       Self::DropAllTransactions => {
         Operation::on_node(|node| node.drop_all_transactions(), |()| Ok(Value::Null))
       }
-      Self::RemovePoolTransactions(address) => {
-        let address = address.into();
-        Operation::on_node(
-          move |node| {
-            let address = address.into_address_with_space(&node.network())?;
-            node.drop_account_transactions(address);
-            Ok(())
-          },
-          |result: Result<(), cfx_rpc_cfx_types::address::UnexpectedRpcAddressNetwork>| {
-            result.map(|()| Value::Null).map_err(error::invalid)
-          },
-        )
-      }
+      Self::RemovePoolTransactions(address) => account_action_op(address, |node, address| {
+        node.drop_account_transactions(address);
+      }),
       Self::SetCoinbase(address) => {
         let address = address.into();
         Operation::on_node(
@@ -406,21 +354,17 @@ impl<A: Into<AccountAddress>, T: Into<TransactionInput>> DevRequest<A, T> {
             node.set_author(address);
             Ok(())
           },
-          |result: Result<(), cfx_rpc_cfx_types::address::UnexpectedRpcAddressNetwork>| {
-            result.map(|()| Value::Null).map_err(error::invalid)
+          |result: Result<(), UnexpectedRpcAddressNetwork>| {
+            result
+              .map(|()| Value::Null)
+              .map_err(|error| RpcError::invalid_params_message(error.to_string()))
           },
         )
       }
-      Self::Rollback(depth) => Operation::on_node(
-        move |node| {
-          let network = node.network();
-          (node.rollback(depth.map_or(1, |depth| depth.0)), network)
-        },
-        move |(result, network)| {
-          result
-            .map(|()| Value::Null)
-            .map_err(|error| error::reorg(error, space, network))
-        },
+      Self::Rollback(depth) => reorg_op(
+        space,
+        move |node| node.rollback(depth.map_or(1, |depth| depth.0)),
+        |()| Value::Null,
       ),
       Self::Reorg(depth, transactions) => {
         let transactions: Vec<_> = transactions
@@ -483,28 +427,69 @@ impl<A: Into<AccountAddress>, T: Into<TransactionInput>> DevRequest<A, T> {
           },
         )
       }
-      Self::SetPivot(hash) => Operation::on_node(
-        move |node| {
-          let network = node.network();
-          (node.switch_pivot(hash), network)
-        },
-        move |(result, network)| {
-          result
-            .map(|change| json!(convert::chain_change(&change)))
-            .map_err(|error| error::reorg(error, space, network))
-        },
+      Self::SetPivot(hash) => reorg_op(
+        space,
+        move |node| node.switch_pivot(hash),
+        |change| json!(convert::chain_change(&change)),
       ),
-      Self::MineWithReferees(referees) => Operation::on_node(
-        move |node| {
-          let network = node.network();
-          (node.mine_with_referees(referees), network)
-        },
-        move |(result, network)| {
-          result
-            .map(|hash| json!(hash))
-            .map_err(|error| error::reorg(error, space, network))
-        },
+      Self::MineWithReferees(referees) => reorg_op(
+        space,
+        move |node| node.mine_with_referees(referees),
+        |hash| json!(hash),
       ),
     }
   }
+}
+
+fn state_control_op(
+  address: impl Into<AccountAddress>,
+  apply: impl FnOnce(&mut NodeCall<'_, '_>, AddressWithSpace) -> Result<(), StateControlError>
+  + Send
+  + 'static,
+) -> Operation {
+  let address = address.into();
+  Operation::on_node(
+    move |node| {
+      let address = address.into_address_with_space(&node.network())?;
+      apply(node, address).map_err(CheckedError::Inner)
+    },
+    |result| result.map(|()| Value::Null).map_err(error::state_control),
+  )
+}
+
+fn account_action_op(
+  address: impl Into<AccountAddress>,
+  apply: impl FnOnce(&mut NodeCall<'_, '_>, AddressWithSpace) + Send + 'static,
+) -> Operation {
+  let address = address.into();
+  Operation::on_node(
+    move |node| {
+      let address = address.into_address_with_space(&node.network())?;
+      apply(node, address);
+      Ok(())
+    },
+    |result: Result<(), UnexpectedRpcAddressNetwork>| {
+      result
+        .map(|()| Value::Null)
+        .map_err(|error| RpcError::invalid_params_message(error.to_string()))
+    },
+  )
+}
+
+fn reorg_op<T: Send + 'static>(
+  space: Space,
+  run: impl FnOnce(&mut NodeCall<'_, '_>) -> Result<T, ReorgError> + Send + 'static,
+  encode: impl FnOnce(T) -> Value + Send + 'static,
+) -> Operation {
+  Operation::on_node(
+    move |node| {
+      let network = node.network();
+      (run(node), network)
+    },
+    move |(result, network)| {
+      result
+        .map(encode)
+        .map_err(|error| error::reorg(error, space, network))
+    },
+  )
 }

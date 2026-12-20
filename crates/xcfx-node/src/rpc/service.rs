@@ -613,3 +613,104 @@ fn serialize_response(response: Option<Response>) -> Option<String> {
     serde_json::to_string(&response).expect("RPC responses contain serializable JSON values")
   })
 }
+
+#[cfg(test)]
+mod tests {
+  use cfx_addr::{EncodingOptions, Network, cfx_addr_decode, cfx_addr_encode};
+  use cfx_types::Space;
+  use serde_json::{Value, json};
+
+  use super::RpcService;
+  use crate::{
+    config::NodeConfig,
+    signing::{AccountSource, MnemonicAccountConfig},
+  };
+
+  async fn call(service: &RpcService, space: Space, method: &str, params: Value) -> Value {
+    let payload = serde_json::to_vec(&json!({
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": method,
+      "params": params,
+    }))
+    .expect("request should serialize");
+    let raw = service
+      .handle()
+      .request(space, payload)
+      .await
+      .expect("request should succeed")
+      .expect("request with id should return a response");
+    serde_json::from_str(&raw).expect("response should be valid JSON")
+  }
+
+  #[tokio::test(flavor = "current_thread")]
+  async fn dispatches_core_dev_and_espace_requests_in_process() {
+    let mut config = NodeConfig::default();
+    config.accounts.source = AccountSource::Mnemonic(MnemonicAccountConfig {
+      count: 1,
+      ..Default::default()
+    });
+    let service = RpcService::start(config)
+      .await
+      .expect("rpc service should start");
+
+    let accounts = call(&service, Space::Native, "cfx_accounts", json!([])).await;
+    let account = accounts["result"][0]
+      .as_str()
+      .expect("default node should expose Core accounts")
+      .to_owned();
+    let decoded = cfx_addr_decode(&account).expect("Core account should be valid CIP-37");
+    let wrong_network = cfx_addr_encode(
+      &decoded.parsed_address_bytes,
+      Network::Main,
+      EncodingOptions::QrCode,
+    )
+    .expect("encoding mainnet address should succeed");
+
+    let bad_core = call(
+      &service,
+      Space::Native,
+      "cfx_getBalance",
+      json!([wrong_network]),
+    )
+    .await;
+    assert_eq!(bad_core["error"]["code"], json!(-32602));
+
+    let bad_dev = call(
+      &service,
+      Space::Native,
+      "xcfx_setBalance",
+      json!([wrong_network, "0x1234"]),
+    )
+    .await;
+    assert_eq!(bad_dev["error"]["code"], json!(-32602));
+
+    let set_balance = call(
+      &service,
+      Space::Native,
+      "xcfx_setBalance",
+      json!([account, "0x1234"]),
+    )
+    .await;
+    assert_eq!(set_balance["result"], Value::Null);
+
+    let balance = call(&service, Space::Native, "cfx_getBalance", json!([account])).await;
+    assert_eq!(balance["result"], json!("0x1234"));
+
+    let espace_block = call(&service, Space::Ethereum, "eth_blockNumber", json!([])).await;
+    assert_eq!(espace_block["result"], json!("0x1"));
+
+    let missing_tracer = call(
+      &service,
+      Space::Ethereum,
+      "debug_traceBlockByNumber",
+      json!(["latest"]),
+    )
+    .await;
+    assert_eq!(missing_tracer["error"]["code"], json!(-32602));
+
+    let closed = service.close();
+    drop(service);
+    closed.await.expect("rpc service should close cleanly");
+  }
+}

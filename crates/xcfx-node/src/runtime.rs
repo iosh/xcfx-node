@@ -20,9 +20,7 @@ use crate::{
   execution::{DeferredStateValidity, TransactionExecutionDisposition, execute_ordered_epoch},
   genesis::{GenesisError, GenesisHeaderInput, execute_genesis_with_pos},
   pos::GenesisPosDefinition,
-  production_environment::{
-    ProductionDefaults, ProductionEnvironment, ProductionTimeError, block_gas_limit_bounds,
-  },
+  production_environment::{ProductionDefaults, ProductionEnvironment, ProductionTimeError},
   rewards::PendingRewardSettlement,
   signing::{ImpersonationState, SigningKeys},
   state::{
@@ -758,47 +756,12 @@ impl NodeRuntime {
       prepared.into_parts();
     let parent = Arc::clone(self.runtime_state.history.execution_head());
     let parent_block = parent.record().execution_parent();
-    let block_timestamp = runtime_block.header().timestamp();
-    let block_gas_limit = *runtime_block.header().gas_limit();
-
-    let block_difficulty = *runtime_block.header().difficulty();
-
-    assert!(
-      !block_difficulty.is_zero(),
-      "block difficulty must be non-zero",
-    );
-
-    assert!(
-      block_timestamp >= parent_block.timestamp,
-      "block timestamp {block_timestamp} must not be lower than parent timestamp {}",
-      parent_block.timestamp,
-    );
-
-    let (gas_lower, gas_upper) = block_gas_limit_bounds(
-      parent_block.gas_limit,
-      runtime_block.header().height(),
-      self.chain_spec.machine().params(),
-    )
-    .expect("the execution parent must have a representable gas limit range");
-
-    assert!(
-      block_gas_limit >= gas_lower && block_gas_limit <= gas_upper,
-      "block gas limit {block_gas_limit} must be within [{gas_lower}, {gas_upper}]",
-    );
-
     let start_block_number = parent.record().next_epoch_start_block_number();
     let execution_state = Arc::clone(self.runtime_state.effective_state.state());
-    let expected_commitment = match deferred_commitment {
-      Some(commitment) => commitment,
-      None => self
-        .runtime_state
-        .history
-        .deferred_commitment_for_header_height(runtime_block.header().height())?,
-    };
     let deferred_state_validity = DeferredStateValidity::from_header(
       runtime_block.header(),
       parent.record().deferred_state_validity(),
-      &expected_commitment,
+      &deferred_commitment,
     );
     let pending_reward = PendingRewardSettlement::prepare(
       &self.runtime_state.history,

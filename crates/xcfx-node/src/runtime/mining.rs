@@ -72,7 +72,7 @@ pub(super) struct PreparedBlock {
   block: RuntimeBlock,
   next_environment: ProductionEnvironment,
   transactions_to_drop: Vec<RuntimeTransaction>,
-  deferred_commitment: Option<ExecutionCommitment>,
+  deferred_commitment: ExecutionCommitment,
 }
 
 impl PreparedBlock {
@@ -101,7 +101,7 @@ impl PreparedBlock {
       block,
       next_environment,
       transactions_to_drop,
-      deferred_commitment: Some(deferred_commitment),
+      deferred_commitment,
     })
   }
 
@@ -111,7 +111,7 @@ impl PreparedBlock {
     RuntimeBlock,
     ProductionEnvironment,
     Vec<RuntimeTransaction>,
-    Option<ExecutionCommitment>,
+    ExecutionCommitment,
   ) {
     (
       self.block,

@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::{
   rpc::{
-    error::{fork_error, state_selection_error},
+    error::{CheckedError, fork_error, state_selection_error},
     operation::RpcResult,
     protocol::RpcError,
   },
@@ -21,10 +21,7 @@ use crate::{
 };
 use xcfx_fork::service::ForkReadError;
 
-use super::{
-  convert,
-  error::{self, CheckedError},
-};
+use super::{convert, error};
 
 pub(super) fn encode_block_rewards(
   (result, network): (Result<CoreBlockRewards, CoreBlockRewardsError>, Network),
