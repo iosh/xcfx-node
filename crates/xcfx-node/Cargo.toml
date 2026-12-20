@@ -34,16 +34,9 @@ primitives.workspace = true
 solidity-abi.workspace = true
 
 alloy-dyn-abi.workspace = true
-alloy-rpc-types-eth.workspace = true
-anstream.workspace = true
-anstyle.workspace = true
-axum.workspace = true
 coins-bip32.workspace = true
 coins-bip39.workspace = true
 flate2.workspace = true
-futures-util.workspace = true
-hyper.workspace = true
-hyper-util.workspace = true
 imbl.workspace = true
 keccak-hash.workspace = true
 reqwest.workspace = true
@@ -54,9 +47,6 @@ serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tokio-util.workspace = true
-tower-http.workspace = true
-tracing-appender.workspace = true
 
 [dev-dependencies]
 hex-literal.workspace = true

@@ -244,7 +244,7 @@ impl EspaceProjection {
 /// Pins one local epoch's eSpace block, independently of later history changes.
 /// This view does not imply that the epoch is visible to a particular RPC query.
 #[derive(Clone)]
-pub(crate) struct EspaceBlockView {
+pub struct EspaceBlockView {
   epoch: Arc<EpochRecord>,
 }
 
@@ -258,24 +258,24 @@ impl EspaceBlockView {
     self.epoch.local_artifacts()
   }
 
-  pub(crate) fn hash(&self) -> H256 {
+  pub fn hash(&self) -> H256 {
     self.epoch.epoch_id()
   }
 
   /// An eSpace block number is its epoch height, not a Core block number.
-  pub(crate) fn epoch_height(&self) -> BlockHeight {
+  pub fn epoch_height(&self) -> BlockHeight {
     self.epoch.epoch_height()
   }
 
-  pub(crate) fn pivot_header(&self) -> &BlockHeader {
+  pub fn pivot_header(&self) -> &BlockHeader {
     self.artifacts().pivot_runtime_block().header()
   }
 
-  pub(crate) fn total_gas_limit(&self) -> U256 {
+  pub fn total_gas_limit(&self) -> U256 {
     self.artifacts().espace.total_gas_limit
   }
 
-  pub(crate) fn gas_used(&self) -> U256 {
+  pub fn gas_used(&self) -> U256 {
     self
       .artifacts()
       .espace
@@ -284,11 +284,11 @@ impl EspaceBlockView {
       .map_or(U256::zero(), ProjectedTransaction::accumulated_gas_used)
   }
 
-  pub(crate) fn logs_bloom(&self) -> &Bloom {
+  pub fn logs_bloom(&self) -> &Bloom {
     &self.artifacts().espace.bloom
   }
 
-  pub(crate) fn transaction_at(&self, transaction_index: usize) -> Option<EspaceTransactionView> {
+  pub fn transaction_at(&self, transaction_index: usize) -> Option<EspaceTransactionView> {
     self
       .artifacts()
       .espace
@@ -300,7 +300,7 @@ impl EspaceBlockView {
     })
   }
 
-  pub(crate) fn transactions(&self) -> impl ExactSizeIterator<Item = EspaceTransactionView> + '_ {
+  pub fn transactions(&self) -> impl ExactSizeIterator<Item = EspaceTransactionView> + '_ {
     (0..self.artifacts().espace.transactions.len()).map(move |transaction_index| {
       EspaceTransactionView {
         block: self.clone(),
@@ -312,27 +312,27 @@ impl EspaceBlockView {
 
 /// Phantom signatures encode query identity and never establish pool admission.
 #[derive(Clone, Copy)]
-pub(crate) enum EspaceTransactionRef<'a> {
+pub enum EspaceTransactionRef<'a> {
   Original(&'a RuntimeTransaction),
   Phantom(&'a SignedTransaction),
 }
 
 impl EspaceTransactionRef<'_> {
-  pub(crate) fn hash(&self) -> H256 {
+  pub fn hash(&self) -> H256 {
     match self {
       Self::Original(transaction) => transaction.hash(),
       Self::Phantom(transaction) => transaction.hash(),
     }
   }
 
-  pub(crate) fn sender(&self) -> cfx_types::Address {
+  pub fn sender(&self) -> cfx_types::Address {
     match self {
       Self::Original(transaction) => transaction.sender(),
       Self::Phantom(transaction) => transaction.sender,
     }
   }
 
-  pub(crate) fn transaction(&self) -> &primitives::Transaction {
+  pub fn transaction(&self) -> &primitives::Transaction {
     match self {
       Self::Original(transaction) => transaction.transaction(),
       Self::Phantom(transaction) => &transaction.unsigned,
@@ -343,44 +343,44 @@ impl EspaceTransactionRef<'_> {
 /// Borrows eSpace receipt fields while keeping cumulative gas in projected order.
 /// The raw receipt stays private so its block-local cumulative value cannot leak.
 #[derive(Clone, Copy)]
-pub(crate) struct EspaceReceiptRef<'a> {
+pub struct EspaceReceiptRef<'a> {
   receipt: &'a Receipt,
   accumulated_gas_used: U256,
   execution_error_message: Option<&'a str>,
 }
 
 impl<'a> EspaceReceiptRef<'a> {
-  pub(crate) fn accumulated_gas_used(&self) -> U256 {
+  pub fn accumulated_gas_used(&self) -> U256 {
     self.accumulated_gas_used
   }
 
-  pub(crate) fn gas_fee(&self) -> U256 {
+  pub fn gas_fee(&self) -> U256 {
     self.receipt.gas_fee
   }
 
-  pub(crate) fn burnt_gas_fee(&self) -> Option<U256> {
+  pub fn burnt_gas_fee(&self) -> Option<U256> {
     self.receipt.burnt_gas_fee
   }
 
-  pub(crate) fn outcome_status(&self) -> TransactionStatus {
+  pub fn outcome_status(&self) -> TransactionStatus {
     self.receipt.outcome_status
   }
 
-  pub(crate) fn logs(&self) -> &'a [LogEntry] {
+  pub fn logs(&self) -> &'a [LogEntry] {
     &self.receipt.logs
   }
 
-  pub(crate) fn logs_bloom(&self) -> &'a Bloom {
+  pub fn logs_bloom(&self) -> &'a Bloom {
     &self.receipt.log_bloom
   }
 
-  pub(crate) fn execution_error_message(&self) -> Option<&'a str> {
+  pub fn execution_error_message(&self) -> Option<&'a str> {
     self.execution_error_message
   }
 }
 
 #[derive(Clone)]
-pub(crate) struct EspaceTransactionView {
+pub struct EspaceTransactionView {
   block: EspaceBlockView,
   transaction_index: usize,
 }
@@ -390,29 +390,29 @@ impl EspaceTransactionView {
     &self.block.artifacts().espace.transactions[self.transaction_index]
   }
 
-  pub(crate) fn block(&self) -> &EspaceBlockView {
+  pub fn block(&self) -> &EspaceBlockView {
     &self.block
   }
 
   /// Position in the entire epoch's eSpace sequence, including phantom entries.
-  pub(crate) fn transaction_index(&self) -> usize {
+  pub fn transaction_index(&self) -> usize {
     self.transaction_index
   }
 
-  pub(crate) fn hash(&self) -> H256 {
+  pub fn hash(&self) -> H256 {
     self.projected().hash(self.block.artifacts())
   }
 
-  pub(crate) fn transaction(&self) -> EspaceTransactionRef<'_> {
+  pub fn transaction(&self) -> EspaceTransactionRef<'_> {
     self.projected().transaction(self.block.artifacts())
   }
 
-  pub(crate) fn receipt(&self) -> EspaceReceiptRef<'_> {
+  pub fn receipt(&self) -> EspaceReceiptRef<'_> {
     self.projected().receipt(self.block.artifacts())
   }
 
   /// Gas attributed to this entry by adjacent projected cumulative values.
-  pub(crate) fn gas_used(&self) -> U256 {
+  pub fn gas_used(&self) -> U256 {
     let previous_gas = self
       .transaction_index
       .checked_sub(1)
@@ -423,7 +423,7 @@ impl EspaceTransactionView {
   }
 
   /// The first log's index in the entire epoch's eSpace sequence.
-  pub(crate) fn first_log_index(&self) -> usize {
+  pub fn first_log_index(&self) -> usize {
     self.projected().first_log_index()
   }
 }

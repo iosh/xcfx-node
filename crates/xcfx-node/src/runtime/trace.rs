@@ -20,7 +20,7 @@ use xcfx_execution::trace::{
 use super::{EpochSelector, EspaceBlockSelector, NodeRuntime};
 
 #[derive(Debug, Error)]
-pub(crate) enum RuntimeTraceError {
+pub enum RuntimeTraceError {
   #[error("transaction not found")]
   TransactionNotFound,
 

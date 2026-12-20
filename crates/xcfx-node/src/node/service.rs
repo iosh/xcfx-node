@@ -38,7 +38,7 @@ const COMMAND_QUEUE_CAPACITY: usize = 64;
 
 /// The instance-internal fact stream. Its consumer must drain it promptly;
 /// bounded per-subscription buffering belongs downstream.
-pub(crate) type NodeEvents = mpsc::UnboundedReceiver<NodeEvent>;
+pub type NodeEvents = mpsc::UnboundedReceiver<NodeEvent>;
 
 type IoTask = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
@@ -85,7 +85,7 @@ impl NodeService {
   /// Starts an instance with a caller-supplied IO service consuming node events.
   /// Startup failure awaits resource cleanup; dropping this future also initiates
   /// cleanup, which continues independently of the caller.
-  pub(crate) async fn start_with_io<F, Fut>(
+  pub async fn start_with_io<F, Fut>(
     mut config: NodeConfig,
     io_service: F,
   ) -> Result<Self, NodeStartError>
@@ -276,7 +276,7 @@ impl NodeHandle {
   }
 
   /// Creates a grouped request and its cancellation signals before admission.
-  pub(crate) fn request<T: Send + 'static>(
+  pub fn request<T: Send + 'static>(
     &self,
     tasks: Vec<(usize, NodeTask<T>)>,
     cancellation: Cancellation,
@@ -314,7 +314,7 @@ impl NodeHandle {
   }
 
   /// Publishes already reserved work under the same boundary as instance stop.
-  pub(crate) fn admit<T>(
+  pub fn admit<T>(
     &self,
     permit: mpsc::Permit<'_, T>,
     value: T,
@@ -323,23 +323,20 @@ impl NodeHandle {
     self.lifecycle.admit(permit, value, cancellation)
   }
 
-  pub(crate) fn fail_io_service(&self, source: Option<Arc<JoinError>>) {
+  pub fn fail_io_service(&self, source: Option<Arc<JoinError>>) {
     self.lifecycle.fail(NodeError::IoServiceStopped(source));
   }
 
   /// Runs an instance task on its IO runtime and includes it in cleanup.
   /// The task must react to `stopped()` and must not retain a service owner.
-  pub(crate) fn spawn_io(
-    &self,
-    task: impl Future<Output = ()> + Send + 'static,
-  ) -> Result<(), NodeError> {
+  pub fn spawn_io(&self, task: impl Future<Output = ()> + Send + 'static) -> Result<(), NodeError> {
     self.lifecycle.admit_io(&self.io_tasks, Box::pin(task))
   }
 }
 
 /// Owns one batch's admission and execution. Dropping an unfinished request
 /// signals cancellation; a returned result disarms that guard.
-pub(crate) struct NodeRequest<T> {
+pub struct NodeRequest<T> {
   handle: NodeHandle,
   id: MessageId,
   calls: Vec<Call<T>>,
@@ -348,11 +345,11 @@ pub(crate) struct NodeRequest<T> {
 }
 
 impl<T: Send + 'static> NodeRequest<T> {
-  pub(crate) fn id(&self) -> MessageId {
+  pub fn id(&self) -> MessageId {
     self.id
   }
 
-  pub(crate) fn call_cancellations(&self) -> impl Iterator<Item = (usize, Cancellation)> + '_ {
+  pub fn call_cancellations(&self) -> impl Iterator<Item = (usize, Cancellation)> + '_ {
     self
       .calls
       .iter()
@@ -362,7 +359,7 @@ impl<T: Send + 'static> NodeRequest<T> {
   /// Waits for queue capacity, all task results, and the message's automatic mining.
   /// After admission, cancellation is resolved by the worker so partial mining
   /// results survive in the batch reply. Notifications also await completion.
-  pub(crate) async fn execute(mut self) -> BatchResult<T> {
+  pub async fn execute(mut self) -> BatchResult<T> {
     let result = self.admit_and_wait().await;
     self.cancel_on_drop = false;
     result

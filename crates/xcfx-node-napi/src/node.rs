@@ -9,7 +9,7 @@ use napi::{
   bindgen_prelude::{Function, PromiseRaw},
 };
 use napi_derive::napi;
-use xcfx_node::RpcService;
+use xcfx_rpc::RpcService;
 
 use crate::{
   callback::MessageCallback,

@@ -9,11 +9,11 @@ use xcfx_execution::runtime_transaction::RuntimeTransaction;
 use super::NodeCall;
 
 impl NodeCall<'_, '_> {
-  pub(crate) fn core_pool_status(&self) -> StateResult<CorePoolStatus> {
+  pub fn core_pool_status(&self) -> StateResult<CorePoolStatus> {
     self.worker.node.runtime().core_pool_status()
   }
 
-  pub(crate) fn core_pool_transaction_at_nonce(
+  pub fn core_pool_transaction_at_nonce(
     &self,
     address: Address,
     nonce: U256,
@@ -26,7 +26,7 @@ impl NodeCall<'_, '_> {
       .cloned()
   }
 
-  pub(crate) fn core_pending_nonce_range(&self, address: Address) -> Option<(U256, U256)> {
+  pub fn core_pending_nonce_range(&self, address: Address) -> Option<(U256, U256)> {
     self
       .worker
       .node
@@ -34,7 +34,7 @@ impl NodeCall<'_, '_> {
       .pool_pending_nonce_range(address.with_native_space())
   }
 
-  pub(crate) fn core_pool_account_info(&self, address: Address) -> StateResult<PoolAccountInfo> {
+  pub fn core_pool_account_info(&self, address: Address) -> StateResult<PoolAccountInfo> {
     self
       .worker
       .node
@@ -42,10 +42,7 @@ impl NodeCall<'_, '_> {
       .pool_account_info(address.with_native_space())
   }
 
-  pub(crate) fn core_pool_transaction_info(
-    &self,
-    hash: H256,
-  ) -> StateResult<Option<PoolTransactionInfo>> {
+  pub fn core_pool_transaction_info(&self, hash: H256) -> StateResult<Option<PoolTransactionInfo>> {
     self.worker.node.runtime().pool_transaction_info(hash)
   }
 }

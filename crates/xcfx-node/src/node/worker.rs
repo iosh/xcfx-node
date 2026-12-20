@@ -4,7 +4,7 @@ mod core;
 mod dev;
 mod reorg;
 pub use dev::StateControlError;
-pub(crate) use reorg::ReorgExecutionError;
+pub use reorg::ReorgExecutionError;
 
 use std::{
   panic::{AssertUnwindSafe, catch_unwind},
@@ -497,7 +497,7 @@ impl NodeCall<'_, '_> {
     self.worker.node.info(self.worker.scheduler.mode())
   }
 
-  pub(crate) fn metadata(&self) -> NodeMetadata {
+  pub fn metadata(&self) -> NodeMetadata {
     self.worker.node.metadata()
   }
 
@@ -523,7 +523,7 @@ impl NodeCall<'_, '_> {
 
   /// Orders one connection observation change against this thread's facts.
   /// The IO consumer applies it before processing any subsequent fact.
-  pub(crate) fn observation_boundary(&self, request: ObservationRequest) {
+  pub fn observation_boundary(&self, request: ObservationRequest) {
     let runtime = self.worker.node.runtime();
     let result = match request {
       ObservationRequest::Chain => Ok(Observation::Chain {
@@ -547,43 +547,36 @@ impl NodeCall<'_, '_> {
     });
   }
 
-  pub(crate) fn logs(
-    &self,
-    input: LogFilterInput,
-  ) -> Result<Vec<LocalizedLogEntry>, LogQueryError> {
+  pub fn logs(&self, input: LogFilterInput) -> Result<Vec<LocalizedLogEntry>, LogQueryError> {
     self.worker.node.runtime().query_logs(input)
   }
 
-  pub(crate) fn new_log_filter(&mut self, input: LogFilterInput) -> Result<H128, LogQueryError> {
+  pub fn new_log_filter(&mut self, input: LogFilterInput) -> Result<H128, LogQueryError> {
     self
       .worker
       .filters
       .new_logs(self.worker.node.runtime(), input)
   }
 
-  pub(crate) fn new_block_filter(&mut self, space: Space) -> H128 {
+  pub fn new_block_filter(&mut self, space: Space) -> H128 {
     self
       .worker
       .filters
       .new_blocks(self.worker.node.runtime(), space)
   }
 
-  pub(crate) fn new_pending_transaction_filter(&mut self, kind: PendingTransactionFilter) -> H128 {
+  pub fn new_pending_transaction_filter(&mut self, kind: PendingTransactionFilter) -> H128 {
     self.worker.filters.new_pending(kind)
   }
 
-  pub(crate) fn filter_changes(
-    &mut self,
-    space: Space,
-    id: H128,
-  ) -> Result<FilterChanges, LogQueryError> {
+  pub fn filter_changes(&mut self, space: Space, id: H128) -> Result<FilterChanges, LogQueryError> {
     self
       .worker
       .filters
       .changes(self.worker.node.runtime(), space, id)
   }
 
-  pub(crate) fn filter_logs(
+  pub fn filter_logs(
     &mut self,
     space: Space,
     id: H128,
@@ -594,7 +587,7 @@ impl NodeCall<'_, '_> {
       .logs(self.worker.node.runtime(), space, id)
   }
 
-  pub(crate) fn uninstall_filter(&mut self, space: Space, id: H128) -> bool {
+  pub fn uninstall_filter(&mut self, space: Space, id: H128) -> bool {
     self.worker.filters.uninstall(space, id)
   }
 
@@ -773,7 +766,7 @@ impl NodeCall<'_, '_> {
       .espace_storage_at(address, position, selector)
   }
 
-  pub(crate) fn espace_block(
+  pub fn espace_block(
     &self,
     selector: EspaceBlockSelector,
     full_transactions: bool,
@@ -785,14 +778,14 @@ impl NodeCall<'_, '_> {
       .espace_block(selector, full_transactions)
   }
 
-  pub(crate) fn espace_transaction_by_hash(
+  pub fn espace_transaction_by_hash(
     &self,
     hash: H256,
   ) -> Result<Option<EspaceTransaction>, ForkReadError> {
     self.worker.node.runtime().espace_transaction_by_hash(hash)
   }
 
-  pub(crate) fn espace_transaction_by_sender_and_nonce(
+  pub fn espace_transaction_by_sender_and_nonce(
     &self,
     address: Address,
     nonce: U256,
@@ -804,7 +797,7 @@ impl NodeCall<'_, '_> {
       .espace_transaction_by_sender_and_nonce(address, nonce)
   }
 
-  pub(crate) fn espace_transaction_by_block_and_index(
+  pub fn espace_transaction_by_block_and_index(
     &self,
     selector: EspaceBlockSelector,
     index: usize,
@@ -816,23 +809,23 @@ impl NodeCall<'_, '_> {
       .espace_transaction_by_block_and_index(selector, index)
   }
 
-  pub(crate) fn espace_block_receipts(
+  pub fn espace_block_receipts(
     &self,
     selector: EspaceBlockSelector,
   ) -> Result<Option<EspaceBlockReceipts>, ForkReadError> {
     self.worker.node.runtime().espace_block_receipts(selector)
   }
 
-  pub(crate) fn pool_transaction_counts(&self, space: Space) -> StateResult<PoolTransactionCounts> {
+  pub fn pool_transaction_counts(&self, space: Space) -> StateResult<PoolTransactionCounts> {
     self.worker.node.runtime().pool_transaction_counts(space)
   }
 
-  pub(crate) fn pool_content(&self, scope: PoolQueryScope) -> StateResult<PoolContent> {
+  pub fn pool_content(&self, scope: PoolQueryScope) -> StateResult<PoolContent> {
     self.worker.node.runtime().pool_content(scope)
   }
 
   /// Captures owned pool results before automatic mining or another message can run.
-  pub(crate) fn pool_account_transactions(
+  pub fn pool_account_transactions(
     &self,
     address: AddressWithSpace,
     start_nonce: Option<U256>,
@@ -850,7 +843,7 @@ impl NodeCall<'_, '_> {
   ///
   /// # Errors
   /// Propagates remote read failures; an unavailable local receipt never triggers IO.
-  pub(crate) fn espace_transaction_receipt_by_hash(
+  pub fn espace_transaction_receipt_by_hash(
     &self,
     hash: &H256,
   ) -> Result<Option<EspaceReceipt>, ForkReadError> {
@@ -959,7 +952,7 @@ impl NodeCall<'_, '_> {
       .espace_debug_trace_call(request, selector, overrides, tracer)
   }
 
-  pub(crate) fn espace_debug_trace_transaction(
+  pub fn espace_debug_trace_transaction(
     &self,
     tx_hash: H256,
     tracer: GethTracer,
@@ -971,7 +964,7 @@ impl NodeCall<'_, '_> {
       .espace_debug_trace_transaction(tx_hash, tracer)
   }
 
-  pub(crate) fn espace_debug_trace_block(
+  pub fn espace_debug_trace_block(
     &self,
     selector: EspaceBlockSelector,
     tracer: GethTracer,
@@ -983,14 +976,14 @@ impl NodeCall<'_, '_> {
       .espace_debug_trace_block(selector, tracer)
   }
 
-  pub(crate) fn espace_trace_transaction(
+  pub fn espace_trace_transaction(
     &self,
     tx_hash: H256,
   ) -> Result<Option<Vec<EspaceLocalizedTrace>>, RuntimeTraceError> {
     self.worker.node.runtime().espace_trace_transaction(tx_hash)
   }
 
-  pub(crate) fn espace_trace_block(
+  pub fn espace_trace_block(
     &self,
     selector: EspaceBlockSelector,
   ) -> Result<Option<Vec<EspaceLocalizedTrace>>, RuntimeTraceError> {
@@ -1010,21 +1003,21 @@ impl NodeCall<'_, '_> {
       .espace_trace_call(request, selector, overrides)
   }
 
-  pub(crate) fn core_trace_transaction(
+  pub fn core_trace_transaction(
     &self,
     tx_hash: H256,
   ) -> Result<Option<Vec<CoreLocalizedTrace>>, RuntimeTraceError> {
     self.worker.node.runtime().core_trace_transaction(tx_hash)
   }
 
-  pub(crate) fn core_trace_block(
+  pub fn core_trace_block(
     &self,
     block_hash: H256,
   ) -> Result<Option<Vec<CoreLocalizedTrace>>, RuntimeTraceError> {
     self.worker.node.runtime().core_trace_block(block_hash)
   }
 
-  pub(crate) fn core_trace_epoch(
+  pub fn core_trace_epoch(
     &self,
     selector: EpochSelector,
   ) -> Result<Option<Vec<CoreLocalizedTrace>>, RuntimeTraceError> {

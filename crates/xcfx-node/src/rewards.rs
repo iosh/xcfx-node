@@ -62,16 +62,16 @@ pub(crate) struct PendingRewardSettlement {
 
 /// Settled reward amounts for one block, retained with the epoch that paid them.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct BlockReward {
-  pub(crate) hash: H256,
-  pub(crate) author: Address,
-  pub(crate) total_reward: U256,
-  pub(crate) base_reward: U256,
-  pub(crate) tx_fee: U256,
+pub struct BlockReward {
+  pub hash: H256,
+  pub author: Address,
+  pub total_reward: U256,
+  pub base_reward: U256,
+  pub tx_fee: U256,
 }
 
 /// Reward results settled during a paying epoch for the delayed epoch `height - 12`.
-pub(crate) struct SettledEpochReward {
+pub struct SettledEpochReward {
   blocks: Vec<BlockReward>,
 }
 
@@ -80,7 +80,7 @@ impl SettledEpochReward {
     Self { blocks }
   }
 
-  pub(crate) fn blocks(&self) -> &[BlockReward] {
+  pub fn blocks(&self) -> &[BlockReward] {
     &self.blocks
   }
 }

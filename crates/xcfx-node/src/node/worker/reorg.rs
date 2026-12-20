@@ -13,7 +13,7 @@ use crate::{
 use super::NodeCall;
 
 #[derive(Debug, Error)]
-pub(crate) enum ReorgExecutionError {
+pub enum ReorgExecutionError {
   #[error(transparent)]
   Reorg(#[from] ReorgError),
   #[error(transparent)]
@@ -42,7 +42,7 @@ impl NodeCall<'_, '_> {
     self.worker.history_changed(self.id, change, inserted)
   }
 
-  pub(crate) fn create_branch_block(
+  pub fn create_branch_block(
     &mut self,
     parent: H256,
     referees: Vec<H256>,
@@ -72,18 +72,18 @@ impl NodeCall<'_, '_> {
     }
   }
 
-  pub(crate) fn switch_pivot(&mut self, pivot: H256) -> Result<Arc<ChainChange>, ReorgError> {
+  pub fn switch_pivot(&mut self, pivot: H256) -> Result<Arc<ChainChange>, ReorgError> {
     let change = self.worker.node.runtime_mut().switch_pivot(pivot)?;
     Ok(self.publish_chain_change(change))
   }
 
-  pub(crate) fn rollback(&mut self, depth: u64) -> Result<(), ReorgError> {
+  pub fn rollback(&mut self, depth: u64) -> Result<(), ReorgError> {
     let change = self.worker.node.runtime_mut().rollback(depth)?;
     self.publish_chain_change(change);
     Ok(())
   }
 
-  pub(crate) fn reorg(
+  pub fn reorg(
     &mut self,
     depth: u64,
     transactions: Vec<(BlockTransactionInput, u64)>,
@@ -120,7 +120,7 @@ impl NodeCall<'_, '_> {
     Ok(())
   }
 
-  pub(crate) fn mine_with_referees(&mut self, referees: Vec<H256>) -> Result<H256, ReorgError> {
+  pub fn mine_with_referees(&mut self, referees: Vec<H256>) -> Result<H256, ReorgError> {
     let outcome = self
       .worker
       .node

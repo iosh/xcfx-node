@@ -142,11 +142,33 @@ impl From<ProductionEnvironment> for ProductionInfo {
 }
 
 /// A session's mined head and available checkpoints, captured before later operations.
-pub(crate) struct NodeMetadata {
-  pub(crate) instance_id: H256,
-  pub(crate) chain: ChainInfo,
-  pub(crate) fork: Option<ForkInfo>,
-  pub(crate) snapshots: Vec<CheckpointInfo>,
+pub struct NodeMetadata {
+  instance_id: H256,
+  chain: ChainInfo,
+  fork: Option<ForkInfo>,
+  snapshots: Vec<CheckpointInfo>,
+}
+
+impl NodeMetadata {
+  /// Instance session identifier at the capture boundary.
+  pub fn instance_id(&self) -> H256 {
+    self.instance_id
+  }
+
+  /// Chain positions and identities captured at the same boundary.
+  pub fn chain(&self) -> &ChainInfo {
+    &self.chain
+  }
+
+  /// Fixed remote baseline, if this instance is in fork mode.
+  pub fn fork(&self) -> Option<&ForkInfo> {
+    self.fork.as_ref()
+  }
+
+  /// Live checkpoints available at the capture boundary.
+  pub fn snapshots(&self) -> &[CheckpointInfo] {
+    &self.snapshots
+  }
 }
 
 /// The fixed remote baseline and its source identity, without endpoint credentials.

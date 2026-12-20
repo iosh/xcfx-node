@@ -2,7 +2,7 @@
 
 mod core;
 
-pub(crate) use core::{CorePoolStatus, PoolAccountInfo, PoolTransactionInfo};
+pub use core::{CorePoolStatus, PoolAccountInfo, PoolTransactionInfo};
 
 use xcfx_state::State;
 
@@ -24,14 +24,14 @@ use super::NodeRuntime;
 /// Nonce and cumulative sender-cost readiness under one Runtime state version.
 /// Pending transactions still require protocol, packing-height, and budget checks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PoolTransactionStatus {
+pub enum PoolTransactionStatus {
   Pending,
   Queued(QueuedReason),
 }
 
 /// The first condition preventing an account's nonce sequence from advancing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum QueuedReason {
+pub enum QueuedReason {
   NonceGap {
     expected_nonce: U256,
   },
@@ -44,7 +44,7 @@ pub(crate) enum QueuedReason {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum PoolQueryScope {
+pub enum PoolQueryScope {
   All,
   Space(Space),
   Account(AddressWithSpace),
@@ -52,30 +52,30 @@ pub(crate) enum PoolQueryScope {
 
 /// Counts derived from one state version and the retained pool.
 #[derive(Default)]
-pub(crate) struct PoolTransactionCounts {
+pub struct PoolTransactionCounts {
   pending: usize,
   queued: usize,
 }
 
 impl PoolTransactionCounts {
-  pub(crate) fn pending(&self) -> usize {
+  pub fn pending(&self) -> usize {
     self.pending
   }
 
-  pub(crate) fn queued(&self) -> usize {
+  pub fn queued(&self) -> usize {
     self.queued
   }
 }
 
 /// Owned transaction handles classified before the Runtime can change.
 #[derive(Default)]
-pub(crate) struct PoolContent {
+pub struct PoolContent {
   pending: Vec<RuntimeTransaction>,
   queued: Vec<RuntimeTransaction>,
 }
 
 impl PoolContent {
-  pub(crate) fn into_parts(self) -> (Vec<RuntimeTransaction>, Vec<RuntimeTransaction>) {
+  pub fn into_parts(self) -> (Vec<RuntimeTransaction>, Vec<RuntimeTransaction>) {
     (self.pending, self.queued)
   }
 }
@@ -83,22 +83,22 @@ impl PoolContent {
 /// Account transactions captured under one Runtime state and pool view.
 /// The first status and total count describe candidates before the limit is applied.
 #[derive(Default)]
-pub(crate) struct AccountPoolTransactions {
+pub struct AccountPoolTransactions {
   transactions: Vec<RuntimeTransaction>,
   first_status: Option<PoolTransactionStatus>,
   total_count: usize,
 }
 
 impl AccountPoolTransactions {
-  pub(crate) fn transactions(&self) -> &[RuntimeTransaction] {
+  pub fn transactions(&self) -> &[RuntimeTransaction] {
     &self.transactions
   }
 
-  pub(crate) fn first_status(&self) -> Option<PoolTransactionStatus> {
+  pub fn first_status(&self) -> Option<PoolTransactionStatus> {
     self.first_status
   }
 
-  pub(crate) fn total_count(&self) -> usize {
+  pub fn total_count(&self) -> usize {
     self.total_count
   }
 }

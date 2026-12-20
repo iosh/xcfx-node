@@ -98,7 +98,7 @@ impl NodeCall<'_, '_> {
     self.apply_state_controls(&batch)
   }
 
-  pub(crate) fn apply_state_controls(
+  fn apply_state_controls(
     &mut self,
     batch: &StateControlBatch,
   ) -> Result<(), StateControlPreparationError> {

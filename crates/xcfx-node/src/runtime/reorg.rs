@@ -19,23 +19,23 @@ use xcfx_execution::{
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ChainChangeReason {
+pub enum ChainChangeReason {
   Advance,
   Reorg,
   Revert,
   Reset,
 }
 
-pub(crate) enum PoolDropReason {
+pub enum PoolDropReason {
   Invalid,
   ExecutionRejected,
   StaleNonce,
   ReplacedBy(H256),
 }
 
-pub(crate) struct PoolDrop {
-  pub(crate) hash: H256,
-  pub(crate) reason: PoolDropReason,
+pub struct PoolDrop {
+  pub hash: H256,
+  pub reason: PoolDropReason,
 }
 
 /// Changed suffixes of two epoch histories sharing the same initial view.
@@ -43,7 +43,7 @@ pub(crate) struct PoolDrop {
 /// Both suffixes are ordered by increasing epoch height. When applied to
 /// visible prefixes, removal describes visibility loss, not necessarily
 /// removal from the active chain.
-pub(crate) struct EpochHistoryChange {
+pub struct EpochHistoryChange {
   common_ancestor: Arc<EpochRecord>,
   removed: Vec<Arc<EpochRecord>>,
   added: Vec<Arc<EpochRecord>>,
@@ -94,23 +94,23 @@ impl EpochHistoryChange {
     }
   }
 
-  pub(crate) fn common_ancestor(&self) -> &Arc<EpochRecord> {
+  pub fn common_ancestor(&self) -> &Arc<EpochRecord> {
     &self.common_ancestor
   }
 
-  pub(crate) fn old_head(&self) -> &Arc<EpochRecord> {
+  pub fn old_head(&self) -> &Arc<EpochRecord> {
     self.removed.last().unwrap_or(&self.common_ancestor)
   }
 
-  pub(crate) fn new_head(&self) -> &Arc<EpochRecord> {
+  pub fn new_head(&self) -> &Arc<EpochRecord> {
     self.added.last().unwrap_or(&self.common_ancestor)
   }
 
-  pub(crate) fn removed(&self) -> &[Arc<EpochRecord>] {
+  pub fn removed(&self) -> &[Arc<EpochRecord>] {
     &self.removed
   }
 
-  pub(crate) fn added(&self) -> &[Arc<EpochRecord>] {
+  pub fn added(&self) -> &[Arc<EpochRecord>] {
     &self.added
   }
 }
@@ -120,7 +120,7 @@ impl EpochHistoryChange {
 /// The visible history pins results that become queryable even when their epochs
 /// belong to the unchanged active prefix. These are domain facts; consumers apply
 /// their own reporting cursor and Space-specific notification rules.
-pub(crate) struct ChainChange {
+pub struct ChainChange {
   reason: ChainChangeReason,
   history: EpochHistoryChange,
   visible_history: EpochHistoryChange,
@@ -185,35 +185,35 @@ impl ChainChange {
     }
   }
 
-  pub(crate) fn reason(&self) -> ChainChangeReason {
+  pub fn reason(&self) -> ChainChangeReason {
     self.reason
   }
 
-  pub(crate) fn history(&self) -> &EpochHistoryChange {
+  pub fn history(&self) -> &EpochHistoryChange {
     &self.history
   }
 
-  pub(crate) fn visible_history(&self) -> &EpochHistoryChange {
+  pub fn visible_history(&self) -> &EpochHistoryChange {
     &self.visible_history
   }
 
-  pub(crate) fn reinserted(&self) -> &[H256] {
+  pub fn reinserted(&self) -> &[H256] {
     &self.reinserted
   }
 
-  pub(crate) fn dropped(&self) -> &[PoolDrop] {
+  pub fn dropped(&self) -> &[PoolDrop] {
     &self.dropped
   }
 
   /// Newly registered blocks, pinned to their published execution positions.
-  pub(crate) fn accepted_blocks(&self) -> &[MinedBlockView] {
+  pub fn accepted_blocks(&self) -> &[MinedBlockView] {
     &self.accepted_blocks
   }
 }
 
 /// An external transaction declaration for a locally constructed block.
 /// System transactions cannot enter through this input.
-pub(crate) enum BlockTransactionInput {
+pub enum BlockTransactionInput {
   Raw(Vec<u8>),
   Request(Box<TransactionRequest>),
 }
@@ -417,7 +417,7 @@ impl PreparedBranch {
 }
 
 #[derive(Debug, Error)]
-pub(crate) enum ReorgError {
+pub enum ReorgError {
   #[error(transparent)]
   Transaction(#[from] TransactionError),
   #[error(transparent)]

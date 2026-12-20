@@ -15,13 +15,13 @@ use xcfx_execution::runtime_transaction::RuntimeTransaction;
 use xcfx_fork::service::ForkReadError;
 
 /// Normalized input plus the address network retained by Core's wire decoder.
-pub(crate) struct LogFilterInput {
+pub struct LogFilterInput {
   filter: LogFilter,
   address_network: Option<Network>,
 }
 
 impl LogFilterInput {
-  pub(crate) fn new(filter: LogFilter, address_network: Option<Network>) -> Self {
+  pub fn new(filter: LogFilter, address_network: Option<Network>) -> Self {
     Self {
       filter,
       address_network,
@@ -48,7 +48,7 @@ impl From<LogFilter> for LogFilterInput {
 }
 
 #[derive(Debug, Error)]
-pub(crate) enum LogQueryError {
+pub enum LogQueryError {
   #[error(transparent)]
   Filter(#[from] FilterError),
   #[error(transparent)]
@@ -62,14 +62,14 @@ pub(crate) enum LogQueryError {
 /// Core queries count within each original block; incremental reports count
 /// across the epoch. An eSpace virtual block spans one epoch in both cases.
 #[derive(Clone, Copy)]
-pub(crate) enum LogIndexScope {
+pub enum LogIndexScope {
   Block,
   Epoch,
 }
 
 /// Assigns positions before matching and clones only matching entries.
 /// A consumer can stop projection without materializing the remaining logs.
-pub(crate) fn visit_local_logs(
+pub fn visit_local_logs(
   view: &Arc<EpochRecord>,
   filter: &LogFilterParams,
   index_scope: LogIndexScope,
@@ -142,24 +142,24 @@ pub(crate) fn visit_local_logs(
 /// The installation position prevents replay after a visibility-only retreat;
 /// `first_reported` limits retractions to results observed by this consumer.
 #[derive(Clone)]
-pub(crate) struct EpochCursor {
+pub struct EpochCursor {
   last_epoch: u64,
   first_reported: Option<u64>,
 }
 
 impl EpochCursor {
-  pub(crate) fn new(last_epoch: u64) -> Self {
+  pub fn new(last_epoch: u64) -> Self {
     Self {
       last_epoch,
       first_reported: None,
     }
   }
 
-  pub(crate) fn next_epoch(&self) -> Option<u64> {
+  pub fn next_epoch(&self) -> Option<u64> {
     self.last_epoch.checked_add(1)
   }
 
-  pub(crate) fn report(&mut self, epoch: u64) -> bool {
+  pub fn report(&mut self, epoch: u64) -> bool {
     if epoch <= self.last_epoch {
       return false;
     }
@@ -170,7 +170,7 @@ impl EpochCursor {
 
   /// Returns only previously reported epochs, newest first, while the change
   /// still pins their old execution results.
-  pub(crate) fn retract(&mut self, change: &ChainChange) -> Vec<Arc<EpochRecord>> {
+  pub fn retract(&mut self, change: &ChainChange) -> Vec<Arc<EpochRecord>> {
     let removed = change
       .history()
       .removed()
@@ -202,20 +202,20 @@ impl EpochCursor {
   }
 }
 
-pub(crate) struct LogChanges {
-  pub(crate) reverted_from: Option<u64>,
-  pub(crate) removed: Vec<LocalizedLogEntry>,
-  pub(crate) added: Vec<LocalizedLogEntry>,
+pub struct LogChanges {
+  pub reverted_from: Option<u64>,
+  pub removed: Vec<LocalizedLogEntry>,
+  pub added: Vec<LocalizedLogEntry>,
 }
 
-pub(crate) enum FilterChanges {
+pub enum FilterChanges {
   Hashes(Vec<H256>),
   EspaceTransactions(Vec<RuntimeTransaction>),
   Logs(LogChanges),
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum PendingTransactionFilter {
+pub enum PendingTransactionFilter {
   Hashes(Space),
   FullEspace,
 }

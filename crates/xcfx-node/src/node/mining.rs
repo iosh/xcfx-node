@@ -77,7 +77,7 @@ pub enum MiningError {
 pub struct InvalidMiningInterval;
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum MiningCause {
+pub enum MiningCause {
   Manual(CallId),
   Automatic(MessageId),
   Interval,

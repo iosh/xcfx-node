@@ -25,7 +25,7 @@ use xcfx_fork::{
 use super::NodeCall;
 
 impl NodeCall<'_, '_> {
-  pub(crate) fn core_block_rewards(
+  pub fn core_block_rewards(
     &self,
     selector: EpochSelector,
   ) -> Result<CoreBlockRewards, CoreBlockRewardsError> {
@@ -240,7 +240,7 @@ impl NodeCall<'_, '_> {
     self.worker.node.runtime().core_confirmation_risk(hash)
   }
 
-  pub(crate) fn core_block(
+  pub fn core_block(
     &self,
     selector: CoreBlockSelector,
     full: bool,
@@ -248,7 +248,7 @@ impl NodeCall<'_, '_> {
     self.worker.node.runtime().core_block(selector, full)
   }
 
-  pub(crate) fn core_block_with_pivot(
+  pub fn core_block_with_pivot(
     &self,
     hash: H256,
     pivot: H256,
@@ -261,21 +261,18 @@ impl NodeCall<'_, '_> {
       .core_block_with_pivot(hash, pivot, epoch_height)
   }
 
-  pub(crate) fn core_transaction_by_hash(
+  pub fn core_transaction_by_hash(
     &self,
     hash: H256,
   ) -> Result<Option<CoreTransaction>, ForkReadError> {
     self.worker.node.runtime().core_transaction_by_hash(hash)
   }
 
-  pub(crate) fn core_transaction_receipt(
-    &self,
-    hash: H256,
-  ) -> Result<Option<CoreReceipt>, ForkReadError> {
+  pub fn core_transaction_receipt(&self, hash: H256) -> Result<Option<CoreReceipt>, ForkReadError> {
     self.worker.node.runtime().core_transaction_receipt(hash)
   }
 
-  pub(crate) fn core_epoch_receipts(
+  pub fn core_epoch_receipts(
     &self,
     selector: StateSelector,
     include_espace: bool,
@@ -287,14 +284,14 @@ impl NodeCall<'_, '_> {
       .core_epoch_receipts(selector, include_espace)
   }
 
-  pub(crate) fn core_debug_epoch(
+  pub fn core_debug_epoch(
     &self,
     epoch_height: u64,
   ) -> Result<CoreDebugTransactions, CoreEpochQueryError> {
     self.worker.node.runtime().core_debug_epoch(epoch_height)
   }
 
-  pub(crate) fn core_debug_block(
+  pub fn core_debug_block(
     &self,
     hash: H256,
   ) -> Result<Option<CoreDebugTransactions>, ForkReadError> {

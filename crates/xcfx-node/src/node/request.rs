@@ -15,17 +15,17 @@ use super::{
 
 /// Scoped to one node's execution stream, independently of JSON-RPC IDs.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct MessageId(pub(super) u64);
+pub struct MessageId(pub(super) u64);
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct CallId {
-  pub(crate) message: MessageId,
-  pub(crate) index: usize,
+pub struct CallId {
+  pub message: MessageId,
+  pub index: usize,
 }
 
 /// A one-way signal. Dropping a clone does not cancel other users' work.
 #[derive(Clone, Default)]
-pub(crate) struct Cancellation(Arc<CancellationState>);
+pub struct Cancellation(Arc<CancellationState>);
 
 #[derive(Default)]
 struct CancellationState {
@@ -34,17 +34,17 @@ struct CancellationState {
 }
 
 impl Cancellation {
-  pub(crate) fn cancel(&self) {
+  pub fn cancel(&self) {
     if !self.0.cancelled.swap(true, Ordering::AcqRel) {
       self.0.changed.notify_waiters();
     }
   }
 
-  pub(crate) fn is_cancelled(&self) -> bool {
+  pub fn is_cancelled(&self) -> bool {
     self.0.cancelled.load(Ordering::Acquire)
   }
 
-  pub(crate) async fn cancelled(&self) {
+  pub async fn cancelled(&self) {
     loop {
       let changed = self.0.changed.notified();
       tokio::pin!(changed);
@@ -58,11 +58,11 @@ impl Cancellation {
 }
 
 /// A synchronous task may run scoped node operations and return an owned value.
-pub(crate) type NodeTask<T> = Box<dyn FnOnce(&mut NodeCall<'_, '_>) -> T + Send>;
+pub type NodeTask<T> = Box<dyn FnOnce(&mut NodeCall<'_, '_>) -> T + Send>;
 
 /// An outer error means the batch could not be started or delivered. Once started,
 /// every task has a result in input order; operation-specific errors remain in `T`.
-pub(crate) type BatchResult<T> = Result<Vec<Result<T, RequestError>>, RequestError>;
+pub type BatchResult<T> = Result<Vec<Result<T, RequestError>>, RequestError>;
 
 /// Failure to admit or complete an operation on a node.
 #[derive(Clone, Debug, Error)]

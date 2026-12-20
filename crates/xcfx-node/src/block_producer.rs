@@ -59,7 +59,7 @@ impl BlockParent {
 /// A Runtime block keeps local transaction identity separate from the
 /// optional standard fork representation.
 #[derive(Clone, Debug)]
-pub(crate) struct RuntimeBlock {
+pub struct RuntimeBlock {
   representation: BlockRepresentation,
   transactions: Vec<RuntimeTransaction>,
 }
@@ -124,7 +124,7 @@ impl RuntimeBlock {
   }
 
   /// Returns the standard fork block, if this Runtime block has one.
-  pub(crate) fn standard_block(&self) -> Option<&Block> {
+  pub fn standard_block(&self) -> Option<&Block> {
     match &self.representation {
       BlockRepresentation::Standard(block) => Some(block),
       BlockRepresentation::Local(_) => None,
@@ -132,7 +132,7 @@ impl RuntimeBlock {
   }
 
   /// Returns the block header for either block representation.
-  pub(crate) fn header(&self) -> &BlockHeader {
+  pub fn header(&self) -> &BlockHeader {
     match &self.representation {
       BlockRepresentation::Standard(block) => &block.block_header,
       BlockRepresentation::Local(header) => header,
@@ -140,10 +140,10 @@ impl RuntimeBlock {
   }
 
   /// Returns the Runtime block identity derived from its header.
-  pub(crate) fn hash(&self) -> cfx_types::H256 {
+  pub fn hash(&self) -> cfx_types::H256 {
     self.header().hash()
   }
-  pub(crate) fn transactions(&self) -> &[RuntimeTransaction] {
+  pub fn transactions(&self) -> &[RuntimeTransaction] {
     &self.transactions
   }
 

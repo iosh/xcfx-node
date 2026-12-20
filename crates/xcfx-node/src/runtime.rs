@@ -39,7 +39,7 @@ pub(crate) use epoch_positions::{EpochPosition, EpochPositionSource, EpochPositi
 pub use fees::FeeQueryError;
 use imbl::OrdMap;
 pub use mining::{BlockPreparationError, RuntimeBlockProductionError};
-pub(crate) use pool::{
+pub use pool::{
   AccountPoolTransactions, CorePoolStatus, PoolAccountInfo, PoolContent, PoolQueryScope,
   PoolTransactionCounts, PoolTransactionInfo, PoolTransactionStatus, QueuedReason,
 };
@@ -51,10 +51,10 @@ pub use query::{
   EspaceBlock, EspaceBlockReceipts, EspaceBlockSelector, EspaceReceipt, EspaceTransaction,
   NodeLimits, StateQueryError, StateSelectionError, StateSelector, StateUnavailable,
 };
-pub(crate) use reorg::PoolDropReason;
-pub(crate) use reorg::{
-  BlockRegistration, BlockTransactionInput, BranchBlockRequest, ChainChange, ChainChangeReason,
-  ReorgError,
+pub(crate) use reorg::{BlockRegistration, BranchBlockRequest};
+pub use reorg::{
+  BlockTransactionInput, ChainChange, ChainChangeReason, EpochHistoryChange, PoolDrop,
+  PoolDropReason, ReorgError,
 };
 pub use simulation::RuntimeSimulationError;
 use std::{
@@ -66,7 +66,7 @@ use std::{
   },
 };
 use thiserror::Error;
-pub(crate) use trace::RuntimeTraceError;
+pub use trace::RuntimeTraceError;
 pub use transactions::RuntimeTransactionError;
 use xcfx_execution::{
   chain_spec::ChainSpec, runtime_transaction::RuntimeTransaction,
@@ -107,9 +107,23 @@ pub(crate) struct TransactionPoolUpdates {
 }
 
 /// Facts exposed after one Runtime transition has updated history, indexes, and the pool.
-pub(crate) struct RuntimeCommitOutcome {
+pub struct RuntimeCommitOutcome {
   pub(crate) change: ChainChange,
   pub(crate) transaction_pool_updates: TransactionPoolUpdates,
+}
+
+impl RuntimeCommitOutcome {
+  /// Published history, visibility, and pool reconciliation changes.
+  pub fn change(&self) -> &ChainChange {
+    &self.change
+  }
+
+  /// Pool transactions dropped while preparing this block.
+  pub fn dropped_during_preparation(&self) -> &[RuntimeTransaction] {
+    &self
+      .transaction_pool_updates
+      .transactions_dropped_during_preparation
+  }
 }
 
 fn open_state_version(version: &Arc<StateVersion>) -> StateResult<State<'static>> {

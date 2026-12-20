@@ -14,12 +14,12 @@ use xcfx_fork::service::HiddenWhitelistRead;
 
 use super::{CallId, MiningCause, MiningError};
 
-pub(crate) enum ObservationRequest {
+pub enum ObservationRequest {
   Chain,
   Logs(LogFilterInput),
 }
 
-pub(crate) enum Observation {
+pub enum Observation {
   Chain {
     network: Network,
     mined_epoch: u64,
@@ -34,7 +34,7 @@ pub(crate) enum Observation {
 
 /// One stream orders connection observation changes against committed facts.
 /// The consumer must drain it independently of response and notification output.
-pub(crate) enum NodeEvent {
+pub enum NodeEvent {
   /// The first fact after successful initialization, before any Runtime operation.
   Ready {
     network: Network,

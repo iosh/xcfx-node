@@ -11,7 +11,7 @@ use napi::{
   bindgen_prelude::spawn,
   tokio::{sync::mpsc, task::JoinHandle},
 };
-use xcfx_node::{Connection, ConnectionHandle};
+use xcfx_rpc::{Connection, ConnectionHandle};
 
 use crate::callback::MessageCallback;
 

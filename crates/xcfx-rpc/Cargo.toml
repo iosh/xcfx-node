@@ -1,0 +1,57 @@
+[package]
+name = "xcfx-rpc"
+description = "JSON-RPC protocol and optional HTTP/WS server for xcfx-node"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["server"]
+server = [
+  "dep:axum",
+  "dep:futures-util",
+  "dep:hyper",
+  "dep:hyper-util",
+  "dep:tokio-util",
+  "dep:tower-http",
+]
+
+[dependencies]
+xcfx-execution.workspace = true
+xcfx-fork.workspace = true
+xcfx-node.workspace = true
+xcfx-rpc-client.workspace = true
+xcfx-state.workspace = true
+
+cfx-addr.workspace = true
+cfx-executor.workspace = true
+cfx-rpc-cfx-types.workspace = true
+cfx-rpc-eth-types.workspace = true
+cfx-types.workspace = true
+cfx-vm-types.workspace = true
+cfxkey.workspace = true
+primitives.workspace = true
+solidity-abi.workspace = true
+
+alloy-dyn-abi.workspace = true
+alloy-rpc-types-eth.workspace = true
+anstream.workspace = true
+anstyle.workspace = true
+keccak-hash.workspace = true
+reqwest.workspace = true
+rlp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing-appender.workspace = true
+
+axum = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+hyper = { workspace = true, optional = true }
+hyper-util = { workspace = true, optional = true }
+tokio-util = { workspace = true, optional = true }
+tower-http = { workspace = true, optional = true }

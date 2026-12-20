@@ -7,38 +7,38 @@ use xcfx_execution::runtime_transaction::RuntimeTransaction;
 
 use super::{NodeRuntime, PoolQueryScope, PoolTransactionStatus};
 
-pub(crate) struct CorePoolStatus {
+pub struct CorePoolStatus {
   ready_accounts: usize,
   retained_transactions: usize,
 }
 
 impl CorePoolStatus {
-  pub(crate) fn into_parts(self) -> (usize, usize) {
+  pub fn into_parts(self) -> (usize, usize) {
     (self.ready_accounts, self.retained_transactions)
   }
 }
 
-pub(crate) struct PoolAccountInfo {
+pub struct PoolAccountInfo {
   state_nonce: U256,
   pending_count: usize,
   first_pending: Option<(U256, H256)>,
 }
 
 impl PoolAccountInfo {
-  pub(crate) fn into_parts(self) -> (U256, usize, Option<(U256, H256)>) {
+  pub fn into_parts(self) -> (U256, usize, Option<(U256, H256)>) {
     (self.state_nonce, self.pending_count, self.first_pending)
   }
 }
 
 /// Pool reconciliation and state publication leave no separate stale account cache.
-pub(crate) struct PoolTransactionInfo {
+pub struct PoolTransactionInfo {
   nonce: U256,
   balance: U256,
   balance_enough: bool,
 }
 
 impl PoolTransactionInfo {
-  pub(crate) fn into_parts(self) -> (U256, U256, bool) {
+  pub fn into_parts(self) -> (U256, U256, bool) {
     (self.nonce, self.balance, self.balance_enough)
   }
 }

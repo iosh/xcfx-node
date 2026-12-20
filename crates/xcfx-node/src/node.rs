@@ -9,18 +9,15 @@ mod request;
 mod service;
 mod worker;
 
-pub(crate) use event::{NodeEvent, Observation, ObservationRequest};
-pub(crate) use info::NodeMetadata;
-pub use info::{ForkInfo, NodeInfo, ProductionInfo};
+pub use event::{NodeEvent, Observation, ObservationRequest};
+pub use info::{ForkInfo, NodeInfo, NodeMetadata, ProductionInfo};
 pub use lifecycle::NodeStatus;
-pub(crate) use mining::MiningCause;
-pub use mining::{InvalidMiningInterval, MineRequest, MineTiming, MiningError, MiningOutcome};
-pub use request::RequestError;
-pub(crate) use request::{BatchResult, CallId, Cancellation, MessageId, NodeTask};
-pub(crate) use service::NodeEvents;
-pub use service::{NodeHandle, NodeService};
-pub(crate) use worker::ReorgExecutionError;
-pub use worker::{NodeCall, StateControlError};
+pub use mining::{
+  InvalidMiningInterval, MineRequest, MineTiming, MiningCause, MiningError, MiningOutcome,
+};
+pub use request::{BatchResult, CallId, Cancellation, MessageId, NodeTask, RequestError};
+pub use service::{NodeEvents, NodeHandle, NodeRequest, NodeService};
+pub use worker::{NodeCall, ReorgExecutionError, StateControlError};
 
 use std::{
   collections::BTreeMap,

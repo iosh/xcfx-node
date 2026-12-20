@@ -5,7 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use futures_util::FutureExt;
 use napi::{Env, bindgen_prelude::PromiseRaw};
 use napi_derive::napi;
-use xcfx_node::{EndpointUrls, Listener, ListenerUrls};
+use xcfx_rpc::{EndpointUrls, Listener, ListenerUrls};
 
 use crate::error::{NativeResult, close_failed, internal_panic, into_js_error, listener_failed};
 

@@ -4,8 +4,9 @@ mod espace;
 mod graph;
 mod history;
 
-pub(crate) use espace::{EspaceBlockView, EspaceTransactionRef, EspaceTransactionView};
-pub(crate) use graph::{BlockGraph, GraphError, OrderedEpoch};
+pub use espace::{EspaceBlockView, EspaceReceiptRef, EspaceTransactionRef, EspaceTransactionView};
+pub use graph::GraphError;
+pub(crate) use graph::{BlockGraph, OrderedEpoch};
 pub(crate) use history::{ChainHistory, ChainHistoryCheckpoint, latest_state_height};
 
 use std::{collections::BTreeMap, sync::Arc};
@@ -272,7 +273,7 @@ pub(crate) struct EpochExecutionView {
 }
 
 /// Block and receipt history retained independently of executable state versions.
-pub(crate) struct EpochRecord {
+pub struct EpochRecord {
   source: EpochSource,
 }
 
@@ -499,7 +500,7 @@ impl EpochRecord {
     }
   }
 
-  pub(crate) fn epoch_id(&self) -> H256 {
+  pub fn epoch_id(&self) -> H256 {
     match &self.source {
       EpochSource::ForkBase(client) => client.base().pivot_hash,
       EpochSource::Executed(artifacts) => artifacts.pivot_runtime_block().hash(),
@@ -514,9 +515,23 @@ impl EpochRecord {
     }
   }
 
+  /// Whether this local epoch executed at least one transaction.
+  pub fn has_executed_transactions(&self) -> bool {
+    self
+      .artifacts()
+      .is_some_and(EpochArtifacts::has_executed_transactions)
+  }
+
+  /// Local blocks in epoch-hash order (skipped blocks followed by ordered blocks, pivot last).
+  pub fn ordered_block_hashes(&self) -> Option<impl Iterator<Item = H256> + '_> {
+    self
+      .artifacts()
+      .map(|artifacts| artifacts.all_blocks().map(RuntimeBlock::hash))
+  }
+
   /// Pins each local block to this epoch's execution view, including skipped blocks.
   /// A Fork Base has no local blocks. This does not establish RPC visibility.
-  pub(crate) fn blocks(self: &Arc<Self>) -> impl Iterator<Item = MinedBlockView> + '_ {
+  pub fn blocks(self: &Arc<Self>) -> impl Iterator<Item = MinedBlockView> + '_ {
     self.artifacts().into_iter().flat_map(move |artifacts| {
       (0..artifacts.ordered_blocks.len())
         .map(BlockIndex::Ordered)
@@ -530,7 +545,7 @@ impl EpochRecord {
 
   /// Pins the local eSpace projection. A Fork Base has no local block artifacts.
   /// Availability here does not establish visibility for a standard RPC method.
-  pub(crate) fn espace_block(self: &Arc<Self>) -> Option<EspaceBlockView> {
+  pub fn espace_block(self: &Arc<Self>) -> Option<EspaceBlockView> {
     EspaceBlockView::new(Arc::clone(self))
   }
 
@@ -540,7 +555,7 @@ impl EpochRecord {
       .expect("local history indexes must reference a locally executed epoch")
   }
 
-  pub(crate) fn epoch_height(&self) -> BlockHeight {
+  pub fn epoch_height(&self) -> BlockHeight {
     match &self.source {
       EpochSource::ForkBase(client) => client.base().epoch_height,
       EpochSource::Executed(artifacts) => artifacts.pivot_runtime_block().header().height(),
@@ -617,7 +632,7 @@ impl EpochHistoryView {
 }
 
 #[derive(Clone)]
-pub(crate) struct MinedBlockView {
+pub struct MinedBlockView {
   epoch: Arc<EpochRecord>,
   block_index: BlockIndex,
 }
@@ -638,20 +653,20 @@ impl MinedBlockView {
     block.expect("an indexed block must exist in its retained epoch view")
   }
 
-  pub(crate) fn runtime_block(&self) -> &RuntimeBlock {
+  pub fn runtime_block(&self) -> &RuntimeBlock {
     self.epoch_block().runtime_block()
   }
 
-  pub(crate) fn hash(&self) -> H256 {
+  pub fn hash(&self) -> H256 {
     self.runtime_block().hash()
   }
 
-  pub(crate) fn transactions(&self) -> &[RuntimeTransaction] {
+  pub fn transactions(&self) -> &[RuntimeTransaction] {
     self.runtime_block().transactions()
   }
 
   /// Native gas consumed in this block; Genesis has zero and skipped blocks have none.
-  pub(crate) fn core_gas_used(&self) -> Option<U256> {
+  pub fn core_gas_used(&self) -> Option<U256> {
     let block = self.epoch_block();
     block.block_receipts()?;
     Some(
@@ -662,7 +677,7 @@ impl MinedBlockView {
     )
   }
 
-  pub(crate) fn transaction_at(&self, index: usize) -> Option<MinedTransactionView> {
+  pub fn transaction_at(&self, index: usize) -> Option<MinedTransactionView> {
     self.transactions().get(index)?;
     Some(MinedTransactionView {
       block: self.clone(),
@@ -671,11 +686,11 @@ impl MinedBlockView {
   }
 
   /// Every block receipt refers to the execution commitment of its containing epoch.
-  pub(crate) fn epoch_state_root(&self) -> Option<H256> {
+  pub fn epoch_state_root(&self) -> Option<H256> {
     self.epoch.local_artifacts().commitment().state_root
   }
 
-  pub(crate) fn epoch_base_price(&self) -> Option<cfx_types::SpaceMap<U256>> {
+  pub fn epoch_base_price(&self) -> Option<cfx_types::SpaceMap<U256>> {
     self.epoch.execution_parent().base_price
   }
 
@@ -683,17 +698,17 @@ impl MinedBlockView {
     &self.epoch_block().core_transaction_indices
   }
 
-  pub(crate) fn epoch_height(&self) -> BlockHeight {
+  pub fn epoch_height(&self) -> BlockHeight {
     self.epoch.epoch_height()
   }
 
   /// Pivot hash of the epoch containing this block in the retained view.
-  pub(crate) fn epoch_id(&self) -> H256 {
+  pub fn epoch_id(&self) -> H256 {
     self.epoch.epoch_id()
   }
 
   /// Core execution-order number; skipped blocks have no number.
-  pub(crate) fn block_number(&self) -> Option<BlockNumber> {
+  pub fn block_number(&self) -> Option<BlockNumber> {
     match self.block_index {
       BlockIndex::Ordered(index) => {
         Some(self.epoch.local_artifacts().start_block_number + index as u64)
@@ -704,17 +719,17 @@ impl MinedBlockView {
 }
 
 #[derive(Clone)]
-pub(crate) struct MinedTransactionView {
+pub struct MinedTransactionView {
   block: MinedBlockView,
   transaction_index: usize,
 }
 
 impl MinedTransactionView {
-  pub(crate) fn block(&self) -> &MinedBlockView {
+  pub fn block(&self) -> &MinedBlockView {
     &self.block
   }
 
-  pub(crate) fn transaction(&self) -> &RuntimeTransaction {
+  pub fn transaction(&self) -> &RuntimeTransaction {
     self
       .block
       .runtime_block()
@@ -724,7 +739,7 @@ impl MinedTransactionView {
   }
 
   /// Native-only block position; an eSpace transaction has no Core index.
-  pub(crate) fn core_transaction_index(&self) -> Option<usize> {
+  pub fn core_transaction_index(&self) -> Option<usize> {
     self
       .block
       .core_transaction_indices()
@@ -734,17 +749,17 @@ impl MinedTransactionView {
 
   /// Retained execution result without a current-history visibility check.
   /// Genesis transactions and transactions in skipped blocks have no receipts.
-  pub(crate) fn receipt(&self) -> Option<TransactionReceiptView> {
+  pub fn receipt(&self) -> Option<TransactionReceiptView> {
     TransactionReceiptView::new(self.clone())
   }
 
-  pub(crate) fn hash(&self) -> H256 {
+  pub fn hash(&self) -> H256 {
     self.transaction().hash()
   }
 }
 
 #[derive(Clone)]
-pub(crate) struct TransactionReceiptView {
+pub struct TransactionReceiptView {
   transaction: MinedTransactionView,
 }
 
@@ -759,19 +774,19 @@ impl TransactionReceiptView {
     Some(Self { transaction })
   }
 
-  pub(crate) fn transaction(&self) -> &MinedTransactionView {
+  pub fn transaction(&self) -> &MinedTransactionView {
     &self.transaction
   }
 
-  pub(crate) fn receipt(&self) -> &Receipt {
+  pub fn receipt(&self) -> &Receipt {
     self.receipt_ref().receipt()
   }
 
-  pub(crate) fn execution_error_message(&self) -> Option<&str> {
+  pub fn execution_error_message(&self) -> Option<&str> {
     self.receipt_ref().execution_error_message()
   }
 
-  pub(crate) fn gas_used(&self) -> U256 {
+  pub fn gas_used(&self) -> U256 {
     self.receipt_ref().gas_used()
   }
 
@@ -787,7 +802,7 @@ impl TransactionReceiptView {
 
 /// Pins the paying epoch across subsequent branch changes and response conversion.
 #[derive(Clone)]
-pub(crate) struct SettledRewardView {
+pub struct SettledRewardView {
   paying_epoch: Arc<EpochRecord>,
 }
 
@@ -797,7 +812,7 @@ impl SettledRewardView {
     Some(Self { paying_epoch })
   }
 
-  pub(crate) fn reward(&self) -> &SettledEpochReward {
+  pub fn reward(&self) -> &SettledEpochReward {
     self
       .paying_epoch
       .artifacts()

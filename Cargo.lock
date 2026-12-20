@@ -7449,10 +7449,6 @@ name = "xcfx-node"
 version = "0.0.0"
 dependencies = [
  "alloy-dyn-abi",
- "alloy-rpc-types-eth",
- "anstream",
- "anstyle",
- "axum",
  "cfx-addr",
  "cfx-executor",
  "cfx-internal-common",
@@ -7471,10 +7467,7 @@ dependencies = [
  "diem-crypto",
  "diem-types",
  "flate2",
- "futures-util",
  "hex-literal",
- "hyper",
- "hyper-util",
  "imbl",
  "keccak-hash",
  "pow-types",
@@ -7489,9 +7482,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
- "tokio-util",
- "tower-http",
- "tracing-appender",
  "xcfx-execution",
  "xcfx-fork",
  "xcfx-rpc-client",
@@ -7510,6 +7500,45 @@ dependencies = [
  "napi-derive",
  "openssl",
  "xcfx-node",
+ "xcfx-rpc",
+]
+
+[[package]]
+name = "xcfx-rpc"
+version = "0.0.0"
+dependencies = [
+ "alloy-dyn-abi",
+ "alloy-rpc-types-eth",
+ "anstream",
+ "anstyle",
+ "axum",
+ "cfx-addr",
+ "cfx-executor",
+ "cfx-rpc-cfx-types",
+ "cfx-rpc-eth-types",
+ "cfx-types",
+ "cfx-vm-types",
+ "cfxkey",
+ "futures-util",
+ "hyper",
+ "hyper-util",
+ "keccak-hash",
+ "primitives",
+ "reqwest",
+ "rlp 0.6.1",
+ "serde",
+ "serde_json",
+ "solidity-abi",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-util",
+ "tower-http",
+ "tracing-appender",
+ "xcfx-execution",
+ "xcfx-fork",
+ "xcfx-node",
+ "xcfx-rpc-client",
+ "xcfx-state",
 ]
 
 [[package]]

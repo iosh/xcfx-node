@@ -2,7 +2,7 @@
 
 use napi::bindgen_prelude::Either;
 use napi_derive::napi;
-use xcfx_node::{Cors, ListenOptions};
+use xcfx_rpc::{Cors, ListenOptions};
 
 use crate::{
   error::{NativeResult, invalid_config},

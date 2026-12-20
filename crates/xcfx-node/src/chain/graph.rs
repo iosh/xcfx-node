@@ -13,7 +13,7 @@ use thiserror::Error;
 use crate::block_producer::{BlockParent, RuntimeBlock};
 
 #[derive(Debug, Error)]
-pub(crate) enum GraphError {
+pub enum GraphError {
   #[error("unknown local block {0:?}")]
   UnknownBlock(H256),
   #[error("block does not extend its parent at the next height")]

@@ -1,25 +1,66 @@
-//! Local Conflux development node runtime, state persistence, and Core/eSpace RPC servers.
+//! Local Conflux development node engine and state persistence.
 
 mod block_producer;
 mod chain;
 mod config;
 mod execution;
 mod genesis;
-mod logs;
+pub mod logs;
 mod mpt;
 mod node;
 mod pos;
 mod production_environment;
 mod rewards;
-mod rpc;
 mod runtime;
-mod server;
 mod signing;
 mod state;
 mod state_file;
 mod state_overlay;
 mod transaction_pool;
 mod transaction_selector;
+
+/// Read-only chain views and block/transaction/receipt/trace query results.
+pub mod query {
+  pub use crate::block_producer::RuntimeBlock;
+  pub use crate::chain::{
+    EpochRecord, EspaceBlockView, EspaceReceiptRef, EspaceTransactionRef, EspaceTransactionView,
+    MinedBlockView, MinedTransactionView, SettledRewardView, TransactionReceiptView,
+  };
+  pub use crate::node::NodeMetadata;
+  pub use crate::rewards::{BlockReward, SettledEpochReward};
+  pub use crate::runtime::{
+    CheckpointInfo, CoreBlock, CoreBlockQueryError, CoreBlockRewards, CoreBlockRewardsError,
+    CoreBlockSelector, CoreDebugTransactions, CoreEpochReceipts, CoreReceipt, CoreTransaction,
+    EspaceBlock, EspaceBlockReceipts, EspaceReceipt, EspaceTransaction, RuntimeTraceError,
+  };
+}
+
+/// Transaction pool inspection snapshots and query scopes.
+pub mod pool {
+  pub use crate::runtime::{
+    AccountPoolTransactions, CorePoolStatus, PoolAccountInfo, PoolContent, PoolDrop,
+    PoolDropReason, PoolQueryScope, PoolTransactionCounts, PoolTransactionInfo,
+    PoolTransactionStatus, QueuedReason,
+  };
+}
+
+/// Local reorg inputs, chain-change diffs, and error types.
+pub mod reorg {
+  pub use crate::chain::GraphError;
+  pub use crate::node::ReorgExecutionError;
+  pub use crate::runtime::{
+    BlockTransactionInput, ChainChange, ChainChangeReason, EpochHistoryChange, ReorgError,
+  };
+}
+
+/// Low-level IO runtime, batched execution, cancellation, and ordered event hooks for protocol hosts.
+pub mod host {
+  pub use crate::node::{
+    BatchResult, CallId, Cancellation, MessageId, MiningCause, NodeEvent, NodeEvents, NodeRequest,
+    NodeTask, Observation, ObservationRequest,
+  };
+  pub use crate::runtime::RuntimeCommitOutcome;
+}
 
 pub use config::{AccountConfig, ForkOptions, LogColor, MiningMode, NodeConfig};
 pub use node::{
@@ -28,19 +69,17 @@ pub use node::{
   RequestError, ResetError, ResetForkRequest, StateControlError,
 };
 pub use production_environment::ProductionTimeError;
-pub use rpc::{Connection, ConnectionHandle, RpcService};
 pub use runtime::{
   BlockPreparationError, ChainInfo, CheckpointId, CoreEpochQueryError, CoreStorageRootError,
   EpochSelector, EspaceBlockSelector, FeeQueryError, NodeLimits, RuntimeBlockProductionError,
   RuntimeSimulationError, RuntimeTransactionError, StateQueryError, StateSelectionError,
   StateSelector, StateUnavailable,
 };
-pub use server::{Cors, EndpointUrls, ListenError, ListenOptions, Listener, ListenerUrls};
 pub use signing::{
   AccountConfigError, AccountSource, DerivationPathPrefix, MessageSigningError,
   MnemonicAccountConfig, MnemonicPhrase, SigningKeyConflict,
 };
-pub use state::StateError;
+pub use state::{StateError, StateResult};
 pub use state_file::{StateDumpError, StateFileConfig, StateLoadError};
 pub use state_overlay::{StateControlPreparationError, StateControlValidationError};
 pub use xcfx_execution::chain_spec::ChainIds;
