@@ -9,14 +9,18 @@ mod state;
 use cfx_rpc_cfx_types::{
   BlockHashOrEpochNumber, Bytes, EpochNumber, EstimateGasAndCollateralResponse, RpcAddress,
 };
-use cfx_types::{BigEndianHash, H128, H256, H520, Space, U64, U256};
+use cfx_types::{AddressSpaceUtil, BigEndianHash, H128, H256, H520, Space, U64, U256};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::logs::PendingTransactionFilter;
-use crate::runtime::CoreBlockSelector;
+use crate::{
+  logs::PendingTransactionFilter,
+  runtime::{CoreBlockSelector, PoolQueryScope},
+};
+use error::CheckedError;
 pub(super) use error::transaction_error;
 pub(super) use params::CoreTransactionRequest;
+use xcfx_fork::native_state::BalanceCheckRequest;
 
 use super::{
   connection::SubscriptionId,
@@ -309,7 +313,17 @@ impl CoreRequest {
         let selector = params::epoch_selector(epoch.unwrap_or(EpochNumber::LatestState));
 
         Operation::on_node(
-          move |node| node.core_admin_at(address, selector),
+          move |node| {
+            let network = node.network();
+            let result = params::check_address(address, &network)
+              .map_err(CheckedError::Network)
+              .and_then(|address| {
+                node
+                  .core_admin_at(address, selector)
+                  .map_err(CheckedError::Inner)
+              });
+            (result, network)
+          },
           state::encode_admin,
         )
       }
@@ -318,7 +332,17 @@ impl CoreRequest {
         let selector = params::epoch_selector(epoch.unwrap_or(EpochNumber::LatestState));
 
         Operation::on_node(
-          move |node| node.core_sponsor_info_at(address, selector),
+          move |node| {
+            let network = node.network();
+            let result = params::check_address(address, &network)
+              .map_err(CheckedError::Network)
+              .and_then(|address| {
+                node
+                  .core_sponsor_info_at(address, selector)
+                  .map_err(CheckedError::Inner)
+              });
+            (result, network)
+          },
           state::encode_sponsor_info,
         )
       }
@@ -327,7 +351,12 @@ impl CoreRequest {
         let selector = params::epoch_selector(epoch.unwrap_or(EpochNumber::LatestState));
 
         Operation::on_node(
-          move |node| node.core_staking_balance_at(address, selector),
+          move |node| {
+            let address = params::check_address(address, &node.network())?;
+            node
+              .core_staking_balance_at(address, selector)
+              .map_err(CheckedError::Inner)
+          },
           state::encode_result,
         )
       }
@@ -336,7 +365,12 @@ impl CoreRequest {
         let selector = params::epoch_selector(epoch.unwrap_or(EpochNumber::LatestState));
 
         Operation::on_node(
-          move |node| node.core_deposit_list_at(address, selector),
+          move |node| {
+            let address = params::check_address(address, &node.network())?;
+            node
+              .core_deposit_list_at(address, selector)
+              .map_err(CheckedError::Inner)
+          },
           state::encode_result,
         )
       }
@@ -345,7 +379,12 @@ impl CoreRequest {
         let selector = params::epoch_selector(epoch.unwrap_or(EpochNumber::LatestState));
 
         Operation::on_node(
-          move |node| node.core_vote_list_at(address, selector),
+          move |node| {
+            let address = params::check_address(address, &node.network())?;
+            node
+              .core_vote_list_at(address, selector)
+              .map_err(CheckedError::Inner)
+          },
           state::encode_result,
         )
       }
@@ -354,7 +393,12 @@ impl CoreRequest {
         let selector = params::epoch_selector(epoch.unwrap_or(EpochNumber::LatestState));
 
         Operation::on_node(
-          move |node| node.core_collateral_for_storage_at(address, selector),
+          move |node| {
+            let address = params::check_address(address, &node.network())?;
+            node
+              .core_collateral_for_storage_at(address, selector)
+              .map_err(CheckedError::Inner)
+          },
           state::encode_result,
         )
       }
@@ -363,7 +407,17 @@ impl CoreRequest {
         let selector = params::epoch_selector(epoch.unwrap_or(EpochNumber::LatestState));
 
         Operation::on_node(
-          move |node| node.core_account_at(address, selector),
+          move |node| {
+            let network = node.network();
+            let result = params::check_address(address, &network)
+              .map_err(CheckedError::Network)
+              .and_then(|address| {
+                node
+                  .core_account_at(address, selector)
+                  .map_err(CheckedError::Inner)
+              });
+            (result, network)
+          },
           state::encode_account,
         )
       }
@@ -439,14 +493,19 @@ impl CoreRequest {
 
         Operation::on_node(
           move |node| {
-            node.core_check_balance_at(
+            let network = node.network();
+            let account = params::check_address(account, &network)?;
+            let contract = params::check_address(contract, &network)?;
+            let request = BalanceCheckRequest {
               account,
               contract,
               gas_limit,
               gas_price,
               storage_limit,
-              selector,
-            )
+            };
+            node
+              .core_check_balance_at(request, selector)
+              .map_err(CheckedError::Inner)
           },
           state::encode_balance_check,
         )
@@ -456,7 +515,12 @@ impl CoreRequest {
         let selector = params::epoch_selector(epoch.unwrap_or(EpochNumber::LatestState));
 
         Operation::on_node(
-          move |node| node.core_storage_root(address, selector),
+          move |node| {
+            let address = params::check_address(address, &node.network())?;
+            node
+              .core_storage_root(address, selector)
+              .map_err(CheckedError::Inner)
+          },
           |result| result.map(|root| json!(root)).map_err(error::storage_root),
         )
       }
@@ -526,47 +590,83 @@ impl CoreRequest {
       Self::BlockRewardInfo(epoch) => {
         let selector = params::epoch_selector(epoch);
         Operation::on_node(
-          move |node| node.core_block_rewards(selector),
+          move |node| {
+            let network = node.network();
+            (node.core_block_rewards(selector), network)
+          },
           query::encode_block_rewards,
         )
       }
       Self::BlockByHash(hash, full) => Operation::on_node(
-        move |node| node.core_block(CoreBlockSelector::Hash(hash), full),
+        move |node| {
+          let network = node.network();
+          (
+            node.core_block(CoreBlockSelector::Hash(hash), full),
+            network,
+          )
+        },
         move |result| query::encode_block(result, full),
       ),
       Self::BlockByEpoch(epoch, full) => {
         let selector = CoreBlockSelector::Epoch(params::epoch_selector(epoch));
         Operation::on_node(
-          move |node| node.core_block(selector, full),
+          move |node| {
+            let network = node.network();
+            (node.core_block(selector, full), network)
+          },
           move |result| query::encode_block(result, full),
         )
       }
       Self::BlockByNumber(number, full) => Operation::on_node(
-        move |node| node.core_block(CoreBlockSelector::Number(number.as_u64()), full),
+        move |node| {
+          let network = node.network();
+          (
+            node.core_block(CoreBlockSelector::Number(number.as_u64()), full),
+            network,
+          )
+        },
         move |result| query::encode_block(result, full),
       ),
       Self::BlockWithPivot(hash, pivot, epoch) => Operation::on_node(
-        move |node| node.core_block_with_pivot(hash, pivot, epoch.as_u64()),
+        move |node| {
+          let network = node.network();
+          (
+            node.core_block_with_pivot(hash, pivot, epoch.as_u64()),
+            network,
+          )
+        },
         query::encode_block_with_pivot,
       ),
       Self::TransactionByHash(hash) => Operation::on_node(
-        move |node| node.core_transaction_by_hash(hash),
+        move |node| {
+          let network = node.network();
+          (node.core_transaction_by_hash(hash), network)
+        },
         query::encode_transaction,
       ),
       Self::TransactionReceipt(hash) => Operation::on_node(
-        move |node| node.core_transaction_receipt(hash),
+        move |node| {
+          let network = node.network();
+          (node.core_transaction_receipt(hash), network)
+        },
         query::encode_receipt,
       ),
       Self::EpochReceipts(selector, include_espace) => {
         let selector = params::state_selector(Some(selector));
         let include_espace = include_espace.unwrap_or(false);
         Operation::on_node(
-          move |node| node.core_epoch_receipts(selector, include_espace),
+          move |node| {
+            let network = node.network();
+            (node.core_epoch_receipts(selector, include_espace), network)
+          },
           move |result| query::encode_epoch_receipts(result, include_espace),
         )
       }
       Self::Accounts => Operation::on_node(
-        |node| node.core_accounts(),
+        |node| {
+          let network = node.network();
+          (node.accounts(Space::Native), network)
+        },
         |(accounts, network)| {
           Ok(json!(
             accounts
@@ -585,19 +685,50 @@ impl CoreRequest {
         },
       ),
       Self::SendTransaction(request, _password) => Operation::on_node(
-        move |node| node.core_send_transaction(request.into()),
-        |result| result.map(|hash| json!(hash)).map_err(error::transaction),
+        move |node| {
+          let network = node.network();
+          let result = request
+            .into_request(&network)
+            .map_err(CheckedError::Network)
+            .and_then(|request| {
+              node
+                .submit_transaction_request(request)
+                .map_err(CheckedError::Inner)
+            });
+          (result, network)
+        },
+        |(result, network)| {
+          result
+            .map(|hash| json!(hash))
+            .map_err(|error| error::transaction(error, network))
+        },
       ),
       Self::SignTransaction(request, _password) => Operation::on_node(
-        move |node| node.core_sign_transaction(request.into()),
-        |result| {
+        move |node| {
+          let network = node.network();
+          let result = request
+            .into_request(&network)
+            .map_err(CheckedError::Network)
+            .and_then(|request| {
+              node
+                .sign_transaction_request(request)
+                .map_err(CheckedError::Inner)
+            });
+          (result, network)
+        },
+        |(result, network)| {
           result
             .map(|raw| json!(Bytes::new(raw)))
-            .map_err(error::transaction)
+            .map_err(|error| error::transaction(error, network))
         },
       ),
       Self::Sign(data, address, _password) => Operation::on_node(
-        move |node| node.core_sign_message(address, &data.0),
+        move |node| {
+          let address = params::check_address(address, &node.network())?;
+          node
+            .sign_message(address.with_native_space(), &data.0)
+            .map_err(CheckedError::Inner)
+        },
         |result| {
           result
             .map(|signature| json!(H520::from(signature)))
@@ -607,11 +738,22 @@ impl CoreRequest {
       Self::Call(request, selector) => {
         let selector = params::state_selector(selector);
         Operation::on_node(
-          move |node| node.core_call(request.into(), selector),
-          |result| {
+          move |node| {
+            let network = node.network();
+            let result = request
+              .into_request(&network)
+              .map_err(CheckedError::Network)
+              .and_then(|request| {
+                node
+                  .core_call(request, selector)
+                  .map_err(CheckedError::Inner)
+              });
+            (result, network)
+          },
+          |(result, network)| {
             result
               .map(|output| json!(Bytes::new(output)))
-              .map_err(error::call)
+              .map_err(|error| error::call(error, network))
           },
         )
       }
@@ -620,8 +762,19 @@ impl CoreRequest {
           epoch.unwrap_or(EpochNumber::LatestState),
         ));
         Operation::on_node(
-          move |node| node.core_estimate(request.into(), selector),
-          |result| {
+          move |node| {
+            let network = node.network();
+            let result = request
+              .into_request(&network)
+              .map_err(CheckedError::Network)
+              .and_then(|request| {
+                node
+                  .core_estimate(request, selector)
+                  .map_err(CheckedError::Inner)
+              });
+            (result, network)
+          },
+          |(result, network)| {
             result
               .map(|estimate| {
                 json!(EstimateGasAndCollateralResponse {
@@ -631,7 +784,7 @@ impl CoreRequest {
                   storage_collateralized: estimate.storage_limit.into(),
                 })
               })
-              .map_err(error::estimate)
+              .map_err(|error| error::estimate(error, network))
           },
         )
       }
@@ -649,21 +802,36 @@ impl CoreRequest {
       Self::Balance(address, selector) => {
         let selector = params::state_selector(selector);
         Operation::on_node(
-          move |node| node.core_balance_at(address, selector),
+          move |node| {
+            let address = params::check_address(address, &node.network())?;
+            node
+              .core_balance_at(address, selector)
+              .map_err(CheckedError::Inner)
+          },
           state::encode_result,
         )
       }
       Self::Nonce(address, selector) => {
         let selector = params::state_selector(selector);
         Operation::on_node(
-          move |node| node.core_nonce_at(address, selector),
+          move |node| {
+            let address = params::check_address(address, &node.network())?;
+            node
+              .core_nonce_at(address, selector)
+              .map_err(CheckedError::Inner)
+          },
           state::encode_result,
         )
       }
       Self::Code(address, selector) => {
         let selector = params::state_selector(selector);
         Operation::on_node(
-          move |node| node.core_code_at(address, selector),
+          move |node| {
+            let address = params::check_address(address, &node.network())?;
+            node
+              .core_code_at(address, selector)
+              .map_err(CheckedError::Inner)
+          },
           state::encode_code,
         )
       }
@@ -671,7 +839,12 @@ impl CoreRequest {
         let selector = params::state_selector(selector);
         let position = H256::from_uint(&position);
         Operation::on_node(
-          move |node| node.core_storage_at(address, position, selector),
+          move |node| {
+            let address = params::check_address(address, &node.network())?;
+            node
+              .core_storage_at(address, position, selector)
+              .map_err(CheckedError::Inner)
+          },
           state::encode_result,
         )
       }
@@ -724,9 +897,14 @@ impl CoreRequest {
       Self::PoolStatus => Operation::on_node(|node| node.core_pool_status(), pool::status),
 
       Self::PoolTransaction(address, nonce) => Operation::on_node(
-        move |node| node.core_pool_transaction_at_nonce(address, nonce),
-        |result| {
-          let (transaction, network) = result.map_err(error::invalid)?;
+        move |node| {
+          let network = node.network();
+          let result = params::check_address(address, &network)
+            .map(|address| node.core_pool_transaction_at_nonce(address, nonce));
+          (result, network)
+        },
+        |(result, network)| {
+          let transaction = result.map_err(error::invalid)?;
 
           Ok(json!(transaction.map(|transaction| {
             convert::pending_transaction(&transaction, network)
@@ -735,7 +913,10 @@ impl CoreRequest {
       ),
 
       Self::PendingNonceRange(address) => Operation::on_node(
-        move |node| node.core_pending_nonce_range(address),
+        move |node| {
+          let address = params::check_address(address, &node.network())?;
+          Ok(node.core_pending_nonce_range(address))
+        },
         pool::nonce_range,
       ),
 
@@ -745,7 +926,12 @@ impl CoreRequest {
       ),
 
       Self::AccountPendingInfo(address) => Operation::on_node(
-        move |node| node.core_pool_account_info(address),
+        move |node| {
+          let address = params::check_address(address, &node.network())?;
+          node
+            .core_pool_account_info(address)
+            .map_err(CheckedError::Inner)
+        },
         pool::account_info,
       ),
 
@@ -755,23 +941,63 @@ impl CoreRequest {
         });
 
         Operation::on_node(
-          move |node| node.core_pool_account_transactions(address, start_nonce, limit),
+          move |node| {
+            let network = node.network();
+            let result = params::check_address(address, &network)
+              .map_err(CheckedError::Network)
+              .and_then(|address| {
+                node
+                  .pool_account_transactions(address.with_native_space(), start_nonce, limit)
+                  .map_err(CheckedError::Inner)
+              });
+            (result, network)
+          },
           pool::account_transactions,
         )
       }
 
       Self::InspectPool(address) => Operation::on_node(
-        move |node| node.core_pool_content(address),
+        move |node| {
+          let network = node.network();
+          let result = match address {
+            None => Ok(PoolQueryScope::All),
+            Some(address) => params::check_address(address, &network)
+              .map(|address| PoolQueryScope::Account(address.with_native_space())),
+          }
+          .map_err(CheckedError::Network)
+          .and_then(|scope| node.pool_content(scope).map_err(CheckedError::Inner));
+          (result, network)
+        },
         |result| pool::content(result, true),
       ),
 
       Self::PoolContent(address) => Operation::on_node(
-        move |node| node.core_pool_content(address),
+        move |node| {
+          let network = node.network();
+          let result = match address {
+            None => Ok(PoolQueryScope::All),
+            Some(address) => params::check_address(address, &network)
+              .map(|address| PoolQueryScope::Account(address.with_native_space())),
+          }
+          .map_err(CheckedError::Network)
+          .and_then(|scope| node.pool_content(scope).map_err(CheckedError::Inner));
+          (result, network)
+        },
         |result| pool::content(result, false),
       ),
 
       Self::PoolAccountTransactions(address) => Operation::on_node(
-        move |node| node.core_pool_content(Some(address)),
+        move |node| {
+          let network = node.network();
+          let result = params::check_address(address, &network)
+            .map_err(CheckedError::Network)
+            .and_then(|address| {
+              node
+                .pool_content(PoolQueryScope::Account(address.with_native_space()))
+                .map_err(CheckedError::Inner)
+            });
+          (result, network)
+        },
         pool::debug_account_transactions,
       ),
 
@@ -780,17 +1006,28 @@ impl CoreRequest {
       Self::CurrentSyncPhase => Operation::Immediate(Ok(json!("NormalSyncPhase"))),
 
       Self::DebugTransactionsByEpoch(epoch) => Operation::on_node(
-        move |node| node.core_debug_epoch(epoch.as_u64()),
+        move |node| {
+          let network = node.network();
+          (node.core_debug_epoch(epoch.as_u64()), network)
+        },
         query::encode_debug_epoch,
       ),
 
       Self::DebugTransactionsByBlock(hash) => Operation::on_node(
-        move |node| node.core_debug_block(hash),
+        move |node| {
+          let network = node.network();
+          (node.core_debug_block(hash), network)
+        },
         query::encode_debug_block,
       ),
 
       Self::PendingNonce(address) => Operation::on_node(
-        move |node| node.native_pending_nonce(address),
+        move |node| {
+          let address = params::check_address(address, &node.network())?;
+          node
+            .core_pending_nonce(address)
+            .map_err(CheckedError::Inner)
+        },
         query::encode_pending_nonce,
       ),
     }

@@ -11,7 +11,7 @@ pub(crate) mod snapshot_mpt;
 pub(crate) mod state_proof;
 pub(crate) mod state_version;
 
-pub(crate) use error::{StateError, StateResult};
+pub use error::{StateError, StateResult};
 
 #[cfg(test)]
 pub(crate) mod execution_tests;

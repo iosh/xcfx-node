@@ -1,11 +1,13 @@
 use std::fmt;
 
+use cfx_addr::Network;
+use cfx_rpc_cfx_types::address::UnexpectedRpcAddressNetwork;
 use cfx_types::Space;
 use serde_json::json;
 use xcfx_state::balance::BalanceChangeError;
 
 use crate::{
-  node::{AccountControlError, ChainControlError, MiningError, MiningOutcome, ResetError},
+  node::{MiningError, MiningOutcome, ReorgExecutionError, ResetError, StateControlError},
   rpc::{error::state_access_error, protocol::RpcError},
   runtime::{
     BlockPreparationError, ReorgError, RuntimeBlockProductionError, RuntimeTransactionError,
@@ -14,12 +16,41 @@ use crate::{
   state_overlay::StateControlPreparationError,
 };
 
-pub(super) fn chain_control(error: ChainControlError, space: Space) -> RpcError {
-  let (error, network) = match error {
-    ChainControlError::Network(error) => return invalid(error),
-    ChainControlError::Request(error) => return RpcError::from(&error),
-    ChainControlError::Operation { error, network } => (*error, network),
-  };
+pub(super) enum CheckedError<E> {
+  Network(UnexpectedRpcAddressNetwork),
+  Inner(E),
+}
+
+impl<E> From<UnexpectedRpcAddressNetwork> for CheckedError<E> {
+  fn from(error: UnexpectedRpcAddressNetwork) -> Self {
+    Self::Network(error)
+  }
+}
+
+pub(super) fn reorg_execution(
+  error: CheckedError<ReorgExecutionError>,
+  space: Space,
+  network: Network,
+) -> RpcError {
+  match error {
+    CheckedError::Network(error) => invalid(error),
+    CheckedError::Inner(ReorgExecutionError::Request(error)) => RpcError::from(&error),
+    CheckedError::Inner(ReorgExecutionError::Reorg(error)) => reorg(error, space, network),
+  }
+}
+
+pub(super) fn checked_reorg(
+  error: CheckedError<ReorgError>,
+  space: Space,
+  network: Network,
+) -> RpcError {
+  match error {
+    CheckedError::Network(error) => invalid(error),
+    CheckedError::Inner(error) => reorg(error, space, network),
+  }
+}
+
+pub(super) fn reorg(error: ReorgError, space: Space, network: Network) -> RpcError {
   let transaction = |error| match space {
     Space::Native => crate::rpc::core::transaction_error(error, network),
     Space::Ethereum => crate::rpc::espace::transaction_error(error),
@@ -87,11 +118,11 @@ pub(super) fn reset(error: ResetError) -> RpcError {
   }
 }
 
-pub(super) fn state_control(error: AccountControlError) -> RpcError {
+pub(super) fn state_control(error: CheckedError<StateControlError>) -> RpcError {
   match error {
-    AccountControlError::Network(error) => invalid(error),
-    AccountControlError::Validation(error) => invalid(error),
-    AccountControlError::Preparation(error) => state_control_preparation(error),
+    CheckedError::Network(error) => invalid(error),
+    CheckedError::Inner(StateControlError::Validation(error)) => invalid(error),
+    CheckedError::Inner(StateControlError::Preparation(error)) => state_control_preparation(error),
   }
 }
 

@@ -116,7 +116,7 @@ fn validate_address(address: AddressWithSpace) -> Result<(), StateControlValidat
 
 /// Input errors detectable before candidate preparation.
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
-pub(crate) enum StateControlValidationError {
+pub enum StateControlValidationError {
   #[error(
     "transfer must use the same Space: from {}, to {}",
     display_address(*from),
@@ -143,7 +143,7 @@ pub(crate) enum StateControlValidationError {
 
 /// Errors discovered while preparing controls against a private candidate.
 #[derive(Debug, Error)]
-pub(crate) enum StateControlPreparationError {
+pub enum StateControlPreparationError {
   #[error(transparent)]
   State(#[from] StateError),
 

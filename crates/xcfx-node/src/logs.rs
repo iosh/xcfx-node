@@ -41,6 +41,12 @@ impl LogFilterInput {
   }
 }
 
+impl From<LogFilter> for LogFilterInput {
+  fn from(filter: LogFilter) -> Self {
+    Self::new(filter, None)
+  }
+}
+
 #[derive(Debug, Error)]
 pub(crate) enum LogQueryError {
   #[error(transparent)]

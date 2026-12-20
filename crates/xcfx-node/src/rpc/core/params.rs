@@ -1,22 +1,30 @@
-//! Core wire input normalization; instance-dependent checks remain on the worker.
+//! Core wire input normalization; instance-dependent network checks run on the worker.
 
+use cfx_addr::Network;
 use cfx_rpc_cfx_types::{
-  BlockHashOrEpochNumber, EpochNumber, TransactionRequest as RpcTransactionRequest,
+  BlockHashOrEpochNumber, EpochNumber, RpcAddress, TransactionRequest as RpcTransactionRequest,
   access_list::to_primitive_access_list,
+  address::{UnexpectedRpcAddressNetwork, check_rpc_address_network},
 };
+use cfx_types::Address;
 use primitives::Action;
 use serde::{
   Deserialize,
   de::{Error as _, value::Error},
 };
 
-use crate::{
-  node::NativeTransactionRequest,
-  runtime::{EpochSelector, StateSelector},
-};
+use crate::runtime::{EpochSelector, StateSelector};
 use xcfx_execution::transaction_request::{
   NativeTransactionType, RequestSpace, TransactionRequest,
 };
+
+pub(super) fn check_address(
+  address: RpcAddress,
+  expected: &Network,
+) -> Result<Address, UnexpectedRpcAddressNetwork> {
+  check_rpc_address_network(Some(address.network), expected)?;
+  Ok(address.hex_address)
+}
 
 pub(super) fn state_selector(selector: Option<BlockHashOrEpochNumber>) -> StateSelector {
   match selector {
@@ -44,9 +52,24 @@ pub(super) fn epoch_selector(epoch: EpochNumber) -> EpochSelector {
   }
 }
 
+/// Normalized Core transaction request carrying its decoded CIP-37 network until
+/// the executing node validates it against the active network ID.
 #[derive(Deserialize)]
 #[serde(try_from = "RpcTransactionRequest")]
-pub(in crate::rpc) struct CoreTransactionRequest(NativeTransactionRequest);
+pub(in crate::rpc) struct CoreTransactionRequest {
+  request: TransactionRequest,
+  network: Option<Network>,
+}
+
+impl CoreTransactionRequest {
+  pub(in crate::rpc) fn into_request(
+    self,
+    expected: &Network,
+  ) -> Result<TransactionRequest, UnexpectedRpcAddressNetwork> {
+    check_rpc_address_network(self.network, expected)?;
+    Ok(self.request)
+  }
+}
 
 impl TryFrom<RpcTransactionRequest> for CoreTransactionRequest {
   type Error = Error;
@@ -105,12 +128,6 @@ impl TryFrom<RpcTransactionRequest> for CoreTransactionRequest {
       },
     };
 
-    Ok(Self(NativeTransactionRequest::new(request, network)))
-  }
-}
-
-impl From<CoreTransactionRequest> for NativeTransactionRequest {
-  fn from(value: CoreTransactionRequest) -> Self {
-    value.0
+    Ok(Self { request, network })
   }
 }

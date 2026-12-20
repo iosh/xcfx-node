@@ -22,16 +22,29 @@ mod transaction_pool;
 mod transaction_selector;
 
 pub use config::{AccountConfig, ForkOptions, LogColor, MiningMode, NodeConfig};
-pub use node::{ForkInfo, NodeError, NodeInfo, ProductionInfo, RequestError};
-pub use rpc::{Connection, ConnectionHandle, NodeStartError, RpcService};
-pub use runtime::{ChainInfo, NodeLimits};
+pub use node::{
+  ForkInfo, InvalidMiningInterval, MineRequest, MineTiming, MiningError, MiningOutcome, NodeCall,
+  NodeError, NodeHandle, NodeInfo, NodeService, NodeStartError, NodeStatus, ProductionInfo,
+  RequestError, ResetError, ResetForkRequest, StateControlError,
+};
+pub use production_environment::ProductionTimeError;
+pub use rpc::{Connection, ConnectionHandle, RpcService};
+pub use runtime::{
+  BlockPreparationError, ChainInfo, CheckpointId, CoreEpochQueryError, CoreStorageRootError,
+  EpochSelector, EspaceBlockSelector, FeeQueryError, NodeLimits, RuntimeBlockProductionError,
+  RuntimeSimulationError, RuntimeTransactionError, StateQueryError, StateSelectionError,
+  StateSelector, StateUnavailable,
+};
 pub use server::{Cors, EndpointUrls, ListenError, ListenOptions, Listener, ListenerUrls};
 pub use signing::{
-  AccountConfigError, AccountSource, DerivationPathPrefix, MnemonicAccountConfig, MnemonicPhrase,
-  SigningKeyConflict,
+  AccountConfigError, AccountSource, DerivationPathPrefix, MessageSigningError,
+  MnemonicAccountConfig, MnemonicPhrase, SigningKeyConflict,
 };
+pub use state::StateError;
 pub use state_file::{StateDumpError, StateFileConfig, StateLoadError};
+pub use state_overlay::{StateControlPreparationError, StateControlValidationError};
 pub use xcfx_execution::chain_spec::ChainIds;
+pub use xcfx_execution::transaction_request::TransactionRequest;
 pub use xcfx_fork::{base::ForkEpoch, service::ForkCacheConfig};
 pub use xcfx_rpc_client::HttpRpcConfig;
 

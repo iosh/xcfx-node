@@ -13,7 +13,7 @@ use primitives::{Action, BlockHeader, TransactionStatus};
 use crate::{
   block_producer::RuntimeBlock,
   chain::{MinedBlockView, MinedTransactionView, TransactionReceiptView},
-  node::{CoreBlock, CoreDebugTransactions, CoreEpochReceipts, CoreReceipt, CoreTransaction},
+  runtime::{CoreBlock, CoreDebugTransactions, CoreEpochReceipts, CoreReceipt, CoreTransaction},
 };
 use xcfx_execution::runtime_transaction::{RuntimeTransaction, created_contract_address};
 

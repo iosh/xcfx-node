@@ -33,7 +33,7 @@ use super::{
 
 /// Failures while preparing candidate inputs, before block construction or execution.
 #[derive(Debug, Error)]
-pub(crate) enum BlockPreparationError {
+pub enum BlockPreparationError {
   #[error(transparent)]
   State(#[from] StateError),
 
@@ -45,7 +45,7 @@ pub(crate) enum BlockPreparationError {
 }
 
 #[derive(Debug, Error)]
-pub(crate) enum RuntimeBlockProductionError {
+pub enum RuntimeBlockProductionError {
   #[error(transparent)]
   Preparation(#[from] BlockPreparationError),
 

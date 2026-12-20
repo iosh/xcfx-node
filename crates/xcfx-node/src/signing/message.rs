@@ -6,7 +6,7 @@ use thiserror::Error;
 use super::SigningKeys;
 
 #[derive(Debug, Error)]
-pub(crate) enum MessageSigningError {
+pub enum MessageSigningError {
   #[error("no signing key for {address:?}")]
   KeyNotFound { address: AddressWithSpace },
   #[error("invalid typed data: {0}")]

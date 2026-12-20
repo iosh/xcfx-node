@@ -9,14 +9,14 @@ use xcfx_fork::service::ForkReadError;
 /// callers observe one consistent remote-error path regardless of whether
 /// a read went through `xcfx_state::State` or a direct version query.
 #[derive(Debug, Error)]
-pub(crate) enum StateError {
+pub enum StateError {
   #[error(transparent)]
   Fork(#[from] ForkReadError),
   #[error(transparent)]
   Backend(cfx_statedb::Error),
 }
 
-pub(crate) type StateResult<T> = Result<T, StateError>;
+pub type StateResult<T> = Result<T, StateError>;
 
 impl From<cfx_statedb::Error> for StateError {
   fn from(error: cfx_statedb::Error) -> Self {

@@ -1,7 +1,7 @@
 mod accounts;
 mod message;
 
-pub(crate) use message::MessageSigningError;
+pub use message::MessageSigningError;
 
 pub use accounts::{
   AccountConfigError, AccountSource, DerivationPathPrefix, MnemonicAccountConfig, MnemonicPhrase,

@@ -26,7 +26,7 @@ use crate::{
 };
 
 use super::{
-  NodeError, NodeEvent, NodeStartError,
+  NodeError, NodeEvent, NodeInfo, NodeStartError,
   lifecycle::{Lifecycle, NodeStatus},
   mining::{interval_deadline, run_timer},
   request::{BatchResult, Call, Cancellation, Message, MessageId, NodeTask, RequestError, Work},
@@ -50,15 +50,42 @@ pub(super) struct StateWriter {
 
 /// The unique instance owner. Dropping it starts the same cleanup as `close`.
 /// Cloned handles and background tasks do not keep this owner alive.
-pub(crate) struct NodeService {
+pub struct NodeService {
   handle: NodeHandle,
 }
 
 impl NodeService {
-  /// Starts an instance without requiring a Tokio runtime on the calling thread.
+  /// Starts an embedded node instance with its own execution thread and IO runtime.
+  ///
+  /// The caller does not need to keep a Tokio runtime running for the instance.
+  /// Dropping the startup future initiates cleanup of resources already created.
+  ///
+  /// # Errors
+  ///
+  /// Configuration, account, genesis, fork or service failures are returned after
+  /// startup cleanup completes; no partially initialized instance is returned.
+  pub async fn start(config: NodeConfig) -> Result<Self, NodeStartError> {
+    Self::start_with_io(config, |node, mut events| async move {
+      loop {
+        tokio::select! {
+          biased;
+          _ = node.stopped() => break,
+          event = events.recv() => {
+            if event.is_none() {
+              node.stopped().await;
+              break;
+            }
+          }
+        }
+      }
+    })
+    .await
+  }
+
+  /// Starts an instance with a caller-supplied IO service consuming node events.
   /// Startup failure awaits resource cleanup; dropping this future also initiates
   /// cleanup, which continues independently of the caller.
-  pub(crate) async fn start<F, Fut>(
+  pub(crate) async fn start_with_io<F, Fut>(
     mut config: NodeConfig,
     io_service: F,
   ) -> Result<Self, NodeStartError>
@@ -74,7 +101,7 @@ impl NodeService {
     if let Some(state) = &mut config.state_file {
       state
         .make_paths_absolute()
-        .map_err(NodeStartError::StateFilePath)?;
+        .map_err(NodeStartError::state_file_path)?;
     }
     let lifecycle = Arc::new(Lifecycle::new());
     let (requests, receiver) = mpsc::channel(COMMAND_QUEUE_CAPACITY);
@@ -115,15 +142,12 @@ impl NodeService {
     {
       lifecycle.stop();
       lifecycle.finish(Ok(()));
-      return Err(NodeStartError::Thread {
-        thread: "IO",
-        source,
-      });
+      return Err(NodeStartError::thread("IO", source));
     }
 
     let result = started
       .await
-      .unwrap_or_else(|_| Err(NodeStartError::Service(lifecycle.unavailable())))
+      .unwrap_or_else(|_| Err(NodeStartError::service(lifecycle.unavailable())))
       // The service can fail while its successful receipt waits to be polled.
       .and_then(|()| lifecycle.check_ready().map_err(NodeStartError::from));
     match result {
@@ -139,12 +163,29 @@ impl NodeService {
     }
   }
 
-  pub(crate) fn handle(&self) -> NodeHandle {
+  /// Returns a cloneable handle without shutdown ownership.
+  pub fn handle(&self) -> NodeHandle {
     self.handle.clone()
   }
 
+  /// Captures effective settings and chain positions in one worker operation.
+  pub async fn info(&self) -> Result<NodeInfo, RequestError> {
+    self.handle.info().await
+  }
+
+  /// Atomically saves the current state and returns the actual output path.
+  ///
+  /// With no path this uses the configured dump target.
+  pub fn dump_state(
+    &self,
+    path: Option<PathBuf>,
+  ) -> impl Future<Output = Result<PathBuf, StateDumpError>> + Send + 'static + use<> {
+    let node = self.handle();
+    async move { node.dump_state(path).await }
+  }
+
   /// Synchronously closes admission. The current indivisible operation may finish.
-  pub(crate) fn stop(&self) {
+  pub fn stop(&self) {
     self.handle.lifecycle.stop();
   }
 
@@ -152,9 +193,7 @@ impl NodeService {
   /// Calling this closes admission even if the returned future is never polled.
   /// The returned future owns the lifecycle and can outlive the service owner.
   /// Cancelling the wait does not cancel cleanup; all waiters receive the same result.
-  pub(crate) fn close(
-    &self,
-  ) -> impl Future<Output = Result<(), NodeError>> + Send + 'static + use<> {
+  pub fn close(&self) -> impl Future<Output = Result<(), NodeError>> + Send + 'static + use<> {
     self.stop();
     let lifecycle = Arc::clone(&self.handle.lifecycle);
     async move { lifecycle.closed().await }
@@ -169,7 +208,7 @@ impl Drop for NodeService {
 
 /// A cloneable command producer with no access to the Runtime or shutdown ownership.
 #[derive(Clone)]
-pub(crate) struct NodeHandle {
+pub struct NodeHandle {
   requests: mpsc::Sender<Work>,
   lifecycle: Arc<Lifecycle>,
   next_message: Arc<AtomicU64>,
@@ -178,11 +217,19 @@ pub(crate) struct NodeHandle {
 }
 
 impl NodeHandle {
-  pub(crate) fn status(&self) -> NodeStatus {
+  pub fn status(&self) -> NodeStatus {
     self.lifecycle.status()
   }
 
-  pub(crate) async fn dump_state(&self, path: Option<PathBuf>) -> Result<PathBuf, StateDumpError> {
+  /// Captures effective settings and chain positions in one worker operation.
+  pub async fn info(&self) -> Result<NodeInfo, RequestError> {
+    self.call(|node| node.info()).await
+  }
+
+  /// Atomically saves the current state and returns the actual output path.
+  ///
+  /// With no path this uses the configured dump target.
+  pub async fn dump_state(&self, path: Option<PathBuf>) -> Result<PathBuf, StateDumpError> {
     self.check_ready().map_err(RequestError::from)?;
     let path = path
       .or_else(|| self.state_writer.path.clone())
@@ -214,9 +261,9 @@ impl NodeHandle {
   /// # Errors
   /// Returns admission, cancellation, or instance failures. Domain failures
   /// remain part of the operation's return type.
-  pub(crate) async fn call<T: Send + 'static>(
+  pub async fn call<T: Send + 'static>(
     &self,
-    task: impl FnOnce(NodeCall<'_, '_>) -> T + Send + 'static,
+    task: impl FnOnce(&mut NodeCall<'_, '_>) -> T + Send + 'static,
   ) -> Result<T, RequestError> {
     let results = self
       .request(vec![(0, Box::new(task))], Cancellation::default())
@@ -256,11 +303,13 @@ impl NodeHandle {
     }
   }
 
-  pub(crate) async fn stopped(&self) {
+  /// Completes once the node begins stopping, fails, or closes.
+  pub async fn stopped(&self) {
     self.lifecycle.stopped().await;
   }
 
-  pub(crate) fn check_ready(&self) -> Result<(), NodeError> {
+  /// Checks whether the node is currently ready to accept new operations.
+  pub fn check_ready(&self) -> Result<(), NodeError> {
     self.lifecycle.check_ready()
   }
 
@@ -405,7 +454,7 @@ impl IoProgress {
         }, if self.started.is_some() => {
           self.started = None;
           let result = result.unwrap_or_else(|_| {
-            Err(NodeStartError::Service(lifecycle.unavailable()))
+            Err(NodeStartError::service(lifecycle.unavailable()))
           });
           self.report_start(result, lifecycle);
         }
@@ -457,7 +506,7 @@ impl IoProgress {
     if let Some(started) = self.started.as_mut() {
       let result = started
         .await
-        .unwrap_or_else(|_| Err(NodeStartError::Service(lifecycle.unavailable())));
+        .unwrap_or_else(|_| Err(NodeStartError::service(lifecycle.unavailable())));
       self.started = None;
       self.report_start(result, lifecycle);
     }
@@ -515,7 +564,7 @@ fn run_io<F, Fut>(
       Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(NodeStartError::IoRuntime)?,
+        .map_err(NodeStartError::io_runtime)?,
     );
     let io = runtime
       .as_ref()
@@ -552,10 +601,7 @@ fn run_io<F, Fut>(
           let _ = finished.send(());
           result
         })
-        .map_err(|source| NodeStartError::Thread {
-          thread: "execution",
-          source,
-        })?,
+        .map_err(|source| NodeStartError::thread("execution", source))?,
     );
     progress.started = Some(starting);
     progress.finished = Some(finishing);
@@ -614,7 +660,7 @@ fn run_io<F, Fut>(
   }
   dispose_io(&mut runtime, &lifecycle);
   progress.report_start(
-    Err(NodeStartError::Service(lifecycle.unavailable())),
+    Err(NodeStartError::service(lifecycle.unavailable())),
     &lifecycle,
   );
   lifecycle.finish(Ok(()));
@@ -663,5 +709,47 @@ async fn run_state_timer(
 fn dispose_io(runtime: &mut Option<Runtime>, lifecycle: &Lifecycle) {
   if catch_unwind(AssertUnwindSafe(|| drop(runtime.take()))).is_err() {
     lifecycle.fail(NodeError::CleanupPanicked);
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use cfx_types::{Address, AddressSpaceUtil, U256};
+
+  use crate::{EpochSelector, NodeConfig, NodeError, NodeService, RequestError, StateSelector};
+
+  #[tokio::test(flavor = "current_thread")]
+  async fn start_runs_node_calls_and_closes_cleanly() {
+    let node = NodeService::start(NodeConfig::default())
+      .await
+      .expect("embedded node starts");
+    let handle = node.handle();
+    let account = Address::from([0x11; 20]);
+    let target_balance = U256::from(123_456u64);
+
+    handle
+      .call(move |node| node.set_balance(account.with_native_space(), target_balance))
+      .await
+      .expect("set_balance call")
+      .expect("set_balance succeeds");
+
+    let (epoch_height, balance) = handle
+      .call(move |node| {
+        let epoch_height = node.core_status().epoch_height();
+        let balance = node
+          .core_balance_at(account, StateSelector::Epoch(EpochSelector::LatestState))
+          .expect("balance read");
+        (epoch_height, balance)
+      })
+      .await
+      .expect("atomic state read");
+    assert!(epoch_height > 0);
+    assert_eq!(balance, target_balance);
+
+    node.close().await.expect("embedded node closes");
+    assert!(matches!(
+      handle.info().await,
+      Err(RequestError::Node(NodeError::Closed))
+    ));
   }
 }

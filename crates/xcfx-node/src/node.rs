@@ -12,17 +12,15 @@ mod worker;
 pub(crate) use event::{NodeEvent, Observation, ObservationRequest};
 pub(crate) use info::NodeMetadata;
 pub use info::{ForkInfo, NodeInfo, ProductionInfo};
-pub(crate) use mining::{MineRequest, MineTiming, MiningCause, MiningError, MiningOutcome};
+pub use lifecycle::NodeStatus;
+pub(crate) use mining::MiningCause;
+pub use mining::{InvalidMiningInterval, MineRequest, MineTiming, MiningError, MiningOutcome};
 pub use request::RequestError;
 pub(crate) use request::{BatchResult, CallId, Cancellation, MessageId, NodeTask};
-pub(crate) use service::{NodeEvents, NodeHandle, NodeService};
-pub(crate) use worker::{
-  AccountAddress, AccountControlError, ChainControlError, CoreBlock, CoreBlockQueryError,
-  CoreBlockRewards, CoreBlockRewardsError, CoreDebugTransactions, CoreEpochReceipts,
-  CoreEpochReceiptsError, CoreOperationError, CoreReceipt, CoreStateQueryError, CoreTransaction,
-  EspaceBlock, EspaceBlockReceipts, EspaceReceipt, EspaceTransaction, NativeNonceError,
-  NativeTransactionRequest, NodeCall, TransactionInput,
-};
+pub(crate) use service::NodeEvents;
+pub use service::{NodeHandle, NodeService};
+pub(crate) use worker::ReorgExecutionError;
+pub use worker::{NodeCall, StateControlError};
 
 use std::{
   collections::BTreeMap,
@@ -74,9 +72,57 @@ pub(crate) fn source_chain_ids(network: NetworkIdentity) -> ChainIds {
   }
 }
 
+/// Failure to start a node. Display text is safe for public diagnostics.
+/// Lower-level causes remain available through [`std::error::Error::source`].
+#[derive(Error)]
+#[error(transparent)]
+pub struct NodeStartError(Box<NodeStartErrorKind>);
+
+impl NodeStartError {
+  pub(crate) fn state_file_path(source: std::io::Error) -> Self {
+    Self(Box::new(NodeStartErrorKind::StateFilePath(source)))
+  }
+
+  pub(crate) fn thread(thread: &'static str, source: std::io::Error) -> Self {
+    Self(Box::new(NodeStartErrorKind::Thread { thread, source }))
+  }
+
+  pub(crate) fn io_runtime(source: std::io::Error) -> Self {
+    Self(Box::new(NodeStartErrorKind::IoRuntime(source)))
+  }
+
+  pub(crate) fn service(error: NodeError) -> Self {
+    Self(Box::new(NodeStartErrorKind::Service(error)))
+  }
+
+  fn with_service_failure(self, service_error: NodeError) -> Self {
+    match *self.0 {
+      // Close retains the first service failure and can enrich its join details.
+      // Use that final diagnosis instead of reporting the same failure twice.
+      NodeStartErrorKind::Service(_) => Self::service(service_error),
+      source => Self(Box::new(NodeStartErrorKind::WithServiceFailure {
+        source: Box::new(source),
+        service_error,
+      })),
+    }
+  }
+}
+
+impl<T: Into<NodeStartErrorKind>> From<T> for NodeStartError {
+  fn from(error: T) -> Self {
+    Self(Box::new(error.into()))
+  }
+}
+
+impl fmt::Debug for NodeStartError {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt::Display::fmt(self, formatter)
+  }
+}
+
 /// Startup stages with safe public text. Sources retain lower-level diagnostics.
 #[derive(Error)]
-pub(crate) enum NodeStartError {
+enum NodeStartErrorKind {
   #[error("could not resolve the configured state file path")]
   StateFilePath(#[source] std::io::Error),
   #[error("{0}")]
@@ -94,7 +140,7 @@ pub(crate) enum NodeStartError {
   #[error("{source}; node service also failed: {service_error}")]
   WithServiceFailure {
     #[source]
-    source: Box<NodeStartError>,
+    source: Box<NodeStartErrorKind>,
     service_error: NodeError,
   },
   #[error("configuration: {0}")]
@@ -131,21 +177,7 @@ pub(crate) enum NodeStartError {
   UnsupportedConfiguration(&'static str),
 }
 
-impl NodeStartError {
-  fn with_service_failure(self, service_error: NodeError) -> Self {
-    match self {
-      // Close retains the first service failure and can enrich its join details.
-      // Use that final diagnosis instead of reporting the same failure twice.
-      Self::Service(_) => Self::Service(service_error),
-      source => Self::WithServiceFailure {
-        source: Box::new(source),
-        service_error,
-      },
-    }
-  }
-}
-
-impl fmt::Debug for NodeStartError {
+impl fmt::Debug for NodeStartErrorKind {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     fmt::Display::fmt(self, formatter)
   }
@@ -181,15 +213,15 @@ impl fmt::Debug for NodeError {
 }
 
 /// Parameters for resetting a running node to a new remote fork baseline.
-pub(crate) struct ResetForkRequest {
-  pub(crate) endpoints: Option<(Url, Url)>,
-  pub(crate) epoch: ForkEpoch,
+pub struct ResetForkRequest {
+  pub endpoints: Option<(Url, Url)>,
+  pub epoch: ForkEpoch,
 }
 
 /// Failure while resetting a running node to a new fork baseline.
 /// On error, the node's previous Runtime and read service remain active.
 #[derive(Debug, Error)]
-pub(crate) enum ResetError {
+pub enum ResetError {
   #[error("fork endpoints are required when resetting a non-forked node")]
   MissingForkEndpoints,
   #[error("fork HTTP client construction failed")]
@@ -218,7 +250,7 @@ struct ForkResetConfig {
   events: Option<mpsc::WeakUnboundedSender<NodeEvent>>,
 }
 
-impl From<ForkPrepareError> for NodeStartError {
+impl From<ForkPrepareError> for NodeStartErrorKind {
   fn from(error: ForkPrepareError) -> Self {
     match error {
       ForkPrepareError::HttpClient(error) => Self::HttpClient(error),
@@ -444,10 +476,13 @@ impl Node {
           Ok(runtime) => runtime,
           Err(source) => {
             let cleanup_error = io.block_on(prepared.read_task.close()).err();
-            return Err(NodeStartError::ForkFunding {
-              source,
-              cleanup_error,
-            });
+            return Err(
+              NodeStartErrorKind::ForkFunding {
+                source,
+                cleanup_error,
+              }
+              .into(),
+            );
           }
         };
         Ok(Self {
@@ -499,7 +534,7 @@ impl Node {
           );
         }
         let client = ConfluxRpcClient::http(fork.core_url, fork.espace_url, &fork.http)
-          .map_err(NodeStartError::HttpClient)?;
+          .map_err(NodeStartErrorKind::HttpClient)?;
         let source = io.block_on(ForkRpc::connect(
           client,
           ForkEpoch::Number(base.epoch_height),

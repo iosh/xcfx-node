@@ -1,7 +1,5 @@
 use std::sync::Arc;
 
-use cfx_addr::Network;
-use cfx_rpc_cfx_types::address::{UnexpectedRpcAddressNetwork, check_rpc_address_network};
 use cfx_types::{H256, Space};
 use thiserror::Error;
 
@@ -11,61 +9,20 @@ use crate::{
     BlockRegistration, BlockTransactionInput, BranchBlockRequest, ChainChange, ReorgError,
   },
 };
-use xcfx_execution::transaction_request::TransactionRequest;
-use xcfx_fork::base::network;
 
-use super::{NodeCall, core::NativeTransactionRequest};
-
-/// Keeps Core address networks until the operation reaches the instance owner.
-pub(crate) enum TransactionInput {
-  Raw(Vec<u8>),
-  Native(NativeTransactionRequest),
-  Ethereum(TransactionRequest),
-}
+use super::NodeCall;
 
 #[derive(Debug, Error)]
-pub(crate) enum ChainControlError {
-  #[error("{0}")]
-  Network(UnexpectedRpcAddressNetwork),
-  #[error("{error}")]
-  Operation {
-    #[source]
-    error: Box<ReorgError>,
-    network: Network,
-  },
+pub(crate) enum ReorgExecutionError {
+  #[error(transparent)]
+  Reorg(#[from] ReorgError),
   #[error(transparent)]
   Request(#[from] RequestError),
 }
 
-impl ChainControlError {
-  fn operation(error: ReorgError, network: Network) -> Self {
-    Self::Operation {
-      error: Box::new(error),
-      network,
-    }
-  }
-}
-
-impl TransactionInput {
-  fn into_runtime(
-    self,
-    network: &Network,
-  ) -> Result<BlockTransactionInput, UnexpectedRpcAddressNetwork> {
-    match self {
-      Self::Raw(raw) => Ok(BlockTransactionInput::Raw(raw)),
-      Self::Native(input) => {
-        let (request, supplied_network) = input.into_parts();
-        check_rpc_address_network(supplied_network, network)?;
-        Ok(BlockTransactionInput::Request(Box::new(request)))
-      }
-      Self::Ethereum(request) => Ok(BlockTransactionInput::Request(Box::new(request))),
-    }
-  }
-}
-
 impl NodeCall<'_, '_> {
   /// Emits only published changes. A no-op does not wake chain consumers.
-  fn publish_chain_change(self, change: ChainChange) -> Arc<ChainChange> {
+  fn publish_chain_change(&mut self, change: ChainChange) -> Arc<ChainChange> {
     if change.history().removed().is_empty() && change.history().added().is_empty() {
       return Arc::new(change);
     }
@@ -86,33 +43,22 @@ impl NodeCall<'_, '_> {
   }
 
   pub(crate) fn create_branch_block(
-    self,
+    &mut self,
     parent: H256,
     referees: Vec<H256>,
-    transactions: Vec<TransactionInput>,
+    transactions: Vec<BlockTransactionInput>,
     timestamp: Option<u64>,
     space: Space,
-  ) -> Result<H256, ChainControlError> {
-    let network = network(self.worker.node.runtime().network_id());
-    let transactions = transactions
-      .into_iter()
-      .map(|input| input.into_runtime(&network))
-      .collect::<Result<_, _>>()
-      .map_err(ChainControlError::Network)?;
-    let registration = self
-      .worker
-      .node
-      .runtime_mut()
-      .create_branch_block(
-        BranchBlockRequest {
-          parent,
-          referees,
-          transactions,
-          timestamp,
-        },
-        space,
-      )
-      .map_err(|error| ChainControlError::operation(error, network))?;
+  ) -> Result<H256, ReorgError> {
+    let registration = self.worker.node.runtime_mut().create_branch_block(
+      BranchBlockRequest {
+        parent,
+        referees,
+        transactions,
+        timestamp,
+      },
+      space,
+    )?;
     match registration {
       BlockRegistration::Existing(hash) => Ok(hash),
       BlockRegistration::Added(block) => {
@@ -126,52 +72,30 @@ impl NodeCall<'_, '_> {
     }
   }
 
-  pub(crate) fn switch_pivot(self, pivot: H256) -> Result<Arc<ChainChange>, ChainControlError> {
-    let network = network(self.worker.node.runtime().network_id());
-    let change = self
-      .worker
-      .node
-      .runtime_mut()
-      .switch_pivot(pivot)
-      .map_err(|error| ChainControlError::operation(error, network))?;
+  pub(crate) fn switch_pivot(&mut self, pivot: H256) -> Result<Arc<ChainChange>, ReorgError> {
+    let change = self.worker.node.runtime_mut().switch_pivot(pivot)?;
     Ok(self.publish_chain_change(change))
   }
 
-  pub(crate) fn rollback(self, depth: u64) -> Result<Arc<ChainChange>, ChainControlError> {
-    let network = network(self.worker.node.runtime().network_id());
-    let change = self
-      .worker
-      .node
-      .runtime_mut()
-      .rollback(depth)
-      .map_err(|error| ChainControlError::operation(error, network))?;
-    Ok(self.publish_chain_change(change))
+  pub(crate) fn rollback(&mut self, depth: u64) -> Result<(), ReorgError> {
+    let change = self.worker.node.runtime_mut().rollback(depth)?;
+    self.publish_chain_change(change);
+    Ok(())
   }
 
   pub(crate) fn reorg(
-    self,
+    &mut self,
     depth: u64,
-    transactions: Vec<(TransactionInput, u64)>,
+    transactions: Vec<(BlockTransactionInput, u64)>,
     space: Space,
-  ) -> Result<(), ChainControlError> {
-    let network = network(self.worker.node.runtime().network_id());
-    let transactions = transactions
-      .into_iter()
-      .map(|(input, offset)| {
-        input
-          .into_runtime(&network)
-          .map(|transaction| (transaction, offset))
-      })
-      .collect::<Result<_, _>>()
-      .map_err(ChainControlError::Network)?;
-    let operation_error = |error| ChainControlError::operation(error, network);
+  ) -> Result<(), ReorgExecutionError> {
     let change = {
-      let Some(mut execution) = self
-        .worker
-        .node
-        .runtime_mut()
-        .begin_reorg(depth, transactions, space)
-        .map_err(operation_error)?
+      let Some(mut execution) =
+        self
+          .worker
+          .node
+          .runtime_mut()
+          .begin_reorg(depth, transactions, space)?
       else {
         return Ok(());
       };
@@ -181,11 +105,11 @@ impl NodeCall<'_, '_> {
           .lifecycle
           .begin(&[self.message_cancel, self.call_cancel])?;
         match execution.next() {
-          Some(result) => result.map_err(operation_error)?,
+          Some(result) => result?,
           None => break,
         }
       }
-      let prepared = execution.prepare_commit().map_err(operation_error)?;
+      let prepared = execution.prepare_commit()?;
       self
         .worker
         .lifecycle
@@ -196,14 +120,12 @@ impl NodeCall<'_, '_> {
     Ok(())
   }
 
-  pub(crate) fn mine_with_referees(self, referees: Vec<H256>) -> Result<H256, ChainControlError> {
-    let network = network(self.worker.node.runtime().network_id());
+  pub(crate) fn mine_with_referees(&mut self, referees: Vec<H256>) -> Result<H256, ReorgError> {
     let outcome = self
       .worker
       .node
       .runtime_mut()
-      .mine_with_referees(referees)
-      .map_err(|error| ChainControlError::operation(error, network))?;
+      .mine_with_referees(referees)?;
     let hash = outcome.change.history().new_head().epoch_id();
     self.worker.committed(MiningCause::Manual(self.id), outcome);
     Ok(hash)

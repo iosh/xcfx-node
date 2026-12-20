@@ -19,7 +19,7 @@ use crate::{
   config::NodeConfig,
   node::{
     BatchResult, CallId, Cancellation, MessageId, MiningCause, NodeError, NodeEvent, NodeEvents,
-    NodeHandle, NodeInfo, NodeService, RequestError,
+    NodeHandle, NodeInfo, NodeService, NodeStartError, RequestError,
   },
 };
 
@@ -36,12 +36,6 @@ use super::{
 const INGRESS_CAPACITY: usize = 64;
 
 type ExecutionResult = BatchResult<ResponseConversion>;
-
-/// Failure to start a node. Display text is safe for public diagnostics.
-/// Lower-level causes remain available through [`std::error::Error::source`].
-#[derive(Debug, thiserror::Error)]
-#[error(transparent)]
-pub struct NodeStartError(#[from] crate::node::NodeStartError);
 
 /// Owns one node's execution and RPC services.
 ///
@@ -96,7 +90,7 @@ impl RpcService {
     });
     let (commands, receiver) = mpsc::channel(INGRESS_CAPACITY);
     let (disconnects, disconnect_receiver) = mpsc::unbounded_channel();
-    let node = NodeService::start(config, move |node, facts| {
+    let node = NodeService::start_with_io(config, move |node, facts| {
       run(node, facts, receiver, disconnect_receiver, logging)
     })
     .await?;
@@ -131,7 +125,7 @@ impl RpcService {
   ///
   /// Returns the existing request error if the instance is closing or has failed.
   pub async fn info(&self) -> Result<NodeInfo, RequestError> {
-    self.node.handle().call(|node| node.info()).await
+    self.node.info().await
   }
 
   /// Atomically saves the current state and returns the actual output path.
@@ -141,8 +135,7 @@ impl RpcService {
     &self,
     path: Option<PathBuf>,
   ) -> impl Future<Output = Result<PathBuf, crate::StateDumpError>> + Send + 'static + use<> {
-    let node = self.node.handle();
-    async move { node.dump_state(path).await }
+    self.node.dump_state(path)
   }
 
   /// Stops admission immediately and returns an independently owned cleanup wait.

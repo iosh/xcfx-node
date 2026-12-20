@@ -57,8 +57,8 @@ impl Cancellation {
   }
 }
 
-/// A synchronous task may consume one scoped node operation and return an owned value.
-pub(crate) type NodeTask<T> = Box<dyn FnOnce(NodeCall<'_, '_>) -> T + Send>;
+/// A synchronous task may run scoped node operations and return an owned value.
+pub(crate) type NodeTask<T> = Box<dyn FnOnce(&mut NodeCall<'_, '_>) -> T + Send>;
 
 /// An outer error means the batch could not be started or delivered. Once started,
 /// every task has a result in input order; operation-specific errors remain in `T`.

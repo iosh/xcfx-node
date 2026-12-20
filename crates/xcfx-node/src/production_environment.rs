@@ -1,7 +1,8 @@
 //! Owns checkpointable inputs for local block production.
 
 mod time;
-pub(crate) use time::{BlockTimestamp, ProductionTimeError, current_unix_timestamp};
+pub use time::ProductionTimeError;
+pub(crate) use time::{BlockTimestamp, current_unix_timestamp};
 
 use std::cmp::{max, min};
 

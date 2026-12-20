@@ -2,27 +2,35 @@
 
 use cfx_addr::Network;
 use cfx_executor::executive::ExecutionError;
-use cfx_rpc_cfx_types::Bytes;
+use cfx_rpc_cfx_types::{Bytes, address::UnexpectedRpcAddressNetwork};
 use cfx_vm_types::Error as VmError;
 use serde_json::json;
 
 use crate::{
-  node::{
-    CoreBlockQueryError, CoreBlockRewardsError, CoreEpochReceiptsError, CoreOperationError,
-    CoreStateQueryError, NativeNonceError,
-  },
   rpc::{
     error::{fork_error, processing_error, state_access_error, state_error, state_selection_error},
     protocol::RpcError,
   },
   runtime::{
-    CoreBlockSelectionError, CoreEpochQueryError, CoreRewardSelectionError, CoreStorageRootError,
+    CoreBlockQueryError, CoreBlockRewardsError, CoreEpochQueryError, CoreStorageRootError,
     RuntimeSimulationError, RuntimeTransactionError, StateQueryError,
   },
   signing::MessageSigningError,
   state::StateError,
 };
 use xcfx_execution::simulation::{SimulationError, SimulationFailure};
+
+/// Outcome of a Core RPC operation that validated CIP-37 address networks first.
+pub(super) enum CheckedError<E> {
+  Network(UnexpectedRpcAddressNetwork),
+  Inner(E),
+}
+
+impl<E> From<UnexpectedRpcAddressNetwork> for CheckedError<E> {
+  fn from(error: UnexpectedRpcAddressNetwork) -> Self {
+    Self::Network(error)
+  }
+}
 
 pub(super) fn invalid(error: impl std::fmt::Display) -> RpcError {
   RpcError {
@@ -32,35 +40,26 @@ pub(super) fn invalid(error: impl std::fmt::Display) -> RpcError {
   }
 }
 
-fn operation<E>(
-  error: CoreOperationError<E>,
-  convert: impl FnOnce(E, Network) -> RpcError,
-) -> RpcError {
+pub(super) fn checked<E>(error: CheckedError<E>, map: impl FnOnce(E) -> RpcError) -> RpcError {
   match error {
-    CoreOperationError::Network(error) => invalid(error),
-    CoreOperationError::Operation { error, network } => convert(*error, network),
+    CheckedError::Network(error) => invalid(error),
+    CheckedError::Inner(error) => map(error),
   }
 }
 
-pub(super) fn state<E: Into<StateQueryError>>(error: CoreStateQueryError<E>) -> RpcError {
-  match error {
-    CoreStateQueryError::Network(error) => invalid(error),
-    CoreStateQueryError::Query(error) => state_error(error.into()),
-  }
+pub(super) fn state<E: Into<StateQueryError>>(error: CheckedError<E>) -> RpcError {
+  checked(error, |error| state_error(error.into()))
 }
 
-pub(super) fn storage_root(error: CoreStateQueryError<CoreStorageRootError>) -> RpcError {
-  match error {
-    CoreStateQueryError::Network(error) => invalid(error),
-    CoreStateQueryError::Query(CoreStorageRootError::Unavailable(error)) => {
-      state_selection_error(error.into())
-    }
-    CoreStateQueryError::Query(error @ CoreStorageRootError::Unsupported) => RpcError {
+pub(super) fn storage_root(error: CheckedError<CoreStorageRootError>) -> RpcError {
+  checked(error, |error| match error {
+    CoreStorageRootError::Unavailable(error) => state_selection_error(error.into()),
+    error @ CoreStorageRootError::Unsupported => RpcError {
       code: -32000,
       message: error.to_string(),
       data: None,
     },
-  }
+  })
 }
 
 pub(super) fn epoch(error: CoreEpochQueryError) -> RpcError {
@@ -73,43 +72,32 @@ pub(super) fn epoch(error: CoreEpochQueryError) -> RpcError {
 pub(super) fn reward(error: CoreBlockRewardsError) -> RpcError {
   match error {
     CoreBlockRewardsError::Fork(error) => fork_error(error),
-    CoreBlockRewardsError::Selection(
-      error @ CoreRewardSelectionError::HistoricalSettlementUnsupported,
-    ) => RpcError {
+    error @ CoreBlockRewardsError::HistoricalSettlementUnsupported => RpcError {
       code: -32000,
       message: error.to_string(),
       data: None,
     },
-    CoreBlockRewardsError::Selection(error) => invalid(error),
+    error => invalid(error),
   }
 }
 
 pub(super) fn block(error: CoreBlockQueryError) -> RpcError {
   match error {
-    CoreBlockQueryError::Selection(CoreBlockSelectionError::Epoch(_)) => RpcError::invalid_params(),
-    CoreBlockQueryError::Selection(error @ CoreBlockSelectionError::PivotAssumption) => {
-      invalid(error)
-    }
+    CoreBlockQueryError::Epoch(_) => RpcError::invalid_params(),
+    error @ CoreBlockQueryError::PivotAssumption => invalid(error),
     CoreBlockQueryError::Fork(error) => fork_error(error),
   }
 }
 
-pub(super) fn epoch_receipts(error: CoreEpochReceiptsError) -> RpcError {
-  match error {
-    CoreEpochReceiptsError::Selection(error) => state_selection_error(error),
-    CoreEpochReceiptsError::Fork(error) => fork_error(error),
-  }
+pub(super) fn pending_nonce(error: CheckedError<StateError>) -> RpcError {
+  checked(error, |error| state_error(error.into()))
 }
 
-pub(super) fn pending_nonce(error: NativeNonceError) -> RpcError {
-  match error {
-    NativeNonceError::Network(error) => invalid(error),
-    NativeNonceError::State(error) => state_error(error.into()),
-  }
-}
-
-pub(super) fn transaction(error: CoreOperationError<RuntimeTransactionError>) -> RpcError {
-  operation(error, transaction_error)
+pub(super) fn transaction(
+  error: CheckedError<RuntimeTransactionError>,
+  network: Network,
+) -> RpcError {
+  checked(error, |error| transaction_error(error, network))
 }
 
 pub(super) fn raw_transaction(error: RuntimeTransactionError) -> RpcError {
@@ -136,20 +124,16 @@ pub(in crate::rpc) fn transaction_error(
   }
 }
 
-pub(super) fn signing(error: CoreOperationError<MessageSigningError>) -> RpcError {
-  operation(error, |_, _| RpcError::internal())
+pub(super) fn signing(error: CheckedError<MessageSigningError>) -> RpcError {
+  checked(error, |_| RpcError::internal())
 }
 
-pub(super) fn call(error: CoreOperationError<RuntimeSimulationError>) -> RpcError {
-  operation(error, |error, network| {
-    runtime_simulation(error, network, false)
-  })
+pub(super) fn call(error: CheckedError<RuntimeSimulationError>, network: Network) -> RpcError {
+  checked(error, |error| runtime_simulation(error, network, false))
 }
 
-pub(super) fn estimate(error: CoreOperationError<RuntimeSimulationError>) -> RpcError {
-  operation(error, |error, network| {
-    runtime_simulation(error, network, true)
-  })
+pub(super) fn estimate(error: CheckedError<RuntimeSimulationError>, network: Network) -> RpcError {
+  checked(error, |error| runtime_simulation(error, network, true))
 }
 
 fn runtime_simulation(

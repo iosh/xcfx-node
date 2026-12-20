@@ -14,15 +14,13 @@ use xcfx_fork::{
   service::{ForkReadError, HistoryBlockId},
 };
 
-use super::{
-  BlockPreparationError, EpochSelector, EspaceBlockSelector, EspaceBlockSource, NodeRuntime,
-};
+use super::{BlockPreparationError, EpochSelector, EspaceBlockSelector, NodeRuntime};
 
 const MAX_BLOCK_COUNT: u64 = 1024;
 const PRIORITY_FEE_SAMPLE_COUNT: u64 = 300;
 
 #[derive(Debug, Error)]
-pub(crate) enum FeeQueryError {
+pub enum FeeQueryError {
   #[error("fee history block is unknown or unavailable")]
   UnknownBlock,
   #[error(transparent)]
@@ -77,18 +75,9 @@ impl NodeRuntime {
   }
 
   fn fee_history_end(&self, selector: EspaceBlockSelector) -> Result<u64, FeeQueryError> {
-    match self
-      .espace_block_source(selector)
-      .ok_or(FeeQueryError::UnknownBlock)?
-    {
-      EspaceBlockSource::Local(block) => Ok(block.epoch_height()),
-      EspaceBlockSource::Fork { client, selector } => match selector {
-        HistoryBlockId::Epoch(height) | HistoryBlockId::Number(height) => Ok(height),
-        HistoryBlockId::Hash(hash) => client
-          .history_epoch_by_hash(hash, true)?
-          .ok_or(FeeQueryError::UnknownBlock),
-      },
-    }
+    self
+      .espace_block_height(selector)?
+      .ok_or(FeeQueryError::UnknownBlock)
   }
 
   fn read_fee_history_range(

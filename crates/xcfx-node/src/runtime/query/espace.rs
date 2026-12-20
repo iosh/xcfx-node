@@ -1,24 +1,50 @@
-//! eSpace block and transaction sources, plus reads from shared state positions.
+//! eSpace block, transaction, and receipt queries, plus reads from shared state positions.
 
 use std::sync::Arc;
 
+use cfx_rpc_eth_types::{Receipt as EthereumReceipt, Transaction as EthereumTransaction};
 use cfx_types::{Address, AddressSpaceUtil, BigEndianHash, H256, Space, U256};
+use primitives::block::BlockHeight;
 use xcfx_state::State;
 
 use crate::chain::{EspaceBlockView, EspaceTransactionView};
 use xcfx_execution::runtime_transaction::RuntimeTransaction;
-use xcfx_fork::service::{ForkClient, HistoryBlockId};
+use xcfx_fork::service::{ForkClient, ForkReadError, HistoryBlockId};
+use xcfx_rpc_client::EthereumBlock;
 
 use super::{EpochSelector, NodeRuntime, StateQueryError, StateSelector, StateSource};
 
-#[derive(Clone, Copy)]
-pub(crate) enum EspaceBlockSelector {
+#[derive(Clone, Copy, Debug)]
+pub enum EspaceBlockSelector {
   Epoch(EpochSelector),
   Hash(H256),
 }
 
-/// Remote sources borrow the Runtime until NodeCall completes the read.
-pub(crate) enum EspaceBlockSource<'a> {
+/// An eSpace receipt captured during one node operation. Local results pin their
+/// epoch; remote results have already passed the fixed-prefix history checks.
+#[derive(Clone)]
+pub enum EspaceReceipt {
+  Local(EspaceTransactionView),
+  Fork(Arc<EthereumReceipt>),
+}
+
+pub enum EspaceBlock {
+  Local(EspaceBlockView),
+  Fork(Arc<EthereumBlock>),
+}
+
+pub enum EspaceTransaction {
+  Pool(RuntimeTransaction),
+  Local(EspaceTransactionView),
+  Fork(Arc<EthereumTransaction>),
+}
+
+pub enum EspaceBlockReceipts {
+  Local(EspaceBlockView),
+  Fork(Arc<[EthereumReceipt]>),
+}
+
+enum EspaceBlockTarget<'a> {
   Local(EspaceBlockView),
   Fork {
     client: &'a ForkClient,
@@ -26,24 +52,10 @@ pub(crate) enum EspaceBlockSource<'a> {
   },
 }
 
-/// Local identity lookup never requires a remote read.
-pub(crate) enum LocalEspaceTransactionSource<'a> {
-  Pool(&'a RuntimeTransaction),
-  Mined(EspaceTransactionView),
-}
-
-pub(crate) enum EspaceTransactionSource<'a> {
-  Local(LocalEspaceTransactionSource<'a>),
-  Fork { client: &'a ForkClient, hash: H256 },
-}
-
 impl NodeRuntime {
   /// Selects an executed eSpace block, including optimistic epochs. A block hash
   /// must identify an active pivot; known detached blocks never fall back remotely.
-  pub(crate) fn espace_block_source(
-    &self,
-    selector: EspaceBlockSelector,
-  ) -> Option<EspaceBlockSource<'_>> {
+  fn espace_block_target(&self, selector: EspaceBlockSelector) -> Option<EspaceBlockTarget<'_>> {
     let initial = self.reset_state.origin_record();
     let height = match selector {
       EspaceBlockSelector::Epoch(epoch) => self.epoch_height(epoch),
@@ -59,7 +71,7 @@ impl NodeRuntime {
           if self.runtime_state.graph.block(&hash).is_some() {
             return None;
           }
-          return initial.fork_client().map(|client| EspaceBlockSource::Fork {
+          return initial.fork_client().map(|client| EspaceBlockTarget::Fork {
             client,
             selector: HistoryBlockId::Hash(hash),
           });
@@ -70,7 +82,7 @@ impl NodeRuntime {
     if let Some(client) = initial.fork_client()
       && height <= client.base().epoch_height
     {
-      return Some(EspaceBlockSource::Fork {
+      return Some(EspaceBlockTarget::Fork {
         client,
         selector: HistoryBlockId::Epoch(height),
       });
@@ -80,33 +92,123 @@ impl NodeRuntime {
       .history
       .epoch_at_height(height)?
       .espace_block()
-      .map(EspaceBlockSource::Local)
+      .map(EspaceBlockTarget::Local)
+  }
+
+  pub(in crate::runtime) fn espace_block_height(
+    &self,
+    selector: EspaceBlockSelector,
+  ) -> Result<Option<BlockHeight>, ForkReadError> {
+    match self.espace_block_target(selector) {
+      None => Ok(None),
+      Some(EspaceBlockTarget::Local(block)) => Ok(Some(block.epoch_height())),
+      Some(EspaceBlockTarget::Fork { client, selector }) => match selector {
+        HistoryBlockId::Epoch(height) | HistoryBlockId::Number(height) => Ok(Some(height)),
+        HistoryBlockId::Hash(hash) => client.history_epoch_by_hash(hash, true),
+      },
+    }
+  }
+
+  pub(crate) fn espace_block(
+    &self,
+    selector: EspaceBlockSelector,
+    full_transactions: bool,
+  ) -> Result<Option<EspaceBlock>, ForkReadError> {
+    match self.espace_block_target(selector) {
+      None => Ok(None),
+      Some(EspaceBlockTarget::Local(block)) => Ok(Some(EspaceBlock::Local(block))),
+      Some(EspaceBlockTarget::Fork { client, selector }) => Ok(
+        client
+          .espace_block(selector, full_transactions)?
+          .map(EspaceBlock::Fork),
+      ),
+    }
+  }
+
+  pub(crate) fn espace_transaction_by_block_and_index(
+    &self,
+    selector: EspaceBlockSelector,
+    index: usize,
+  ) -> Result<Option<EspaceTransaction>, ForkReadError> {
+    match self.espace_block_target(selector) {
+      None => Ok(None),
+      Some(EspaceBlockTarget::Local(block)) => {
+        Ok(block.transaction_at(index).map(EspaceTransaction::Local))
+      }
+      Some(EspaceBlockTarget::Fork { client, selector }) => Ok(
+        client
+          .espace_transaction_by_block_and_index(selector, index)?
+          .map(EspaceTransaction::Fork),
+      ),
+    }
+  }
+
+  pub(crate) fn espace_block_receipts(
+    &self,
+    selector: EspaceBlockSelector,
+  ) -> Result<Option<EspaceBlockReceipts>, ForkReadError> {
+    match self.espace_block_target(selector) {
+      None => Ok(None),
+      Some(EspaceBlockTarget::Local(block)) => Ok(Some(EspaceBlockReceipts::Local(block))),
+      Some(EspaceBlockTarget::Fork { client, selector }) => Ok(
+        client
+          .espace_block_receipts(selector)?
+          .map(EspaceBlockReceipts::Fork),
+      ),
+    }
   }
 
   /// Pool and local identities shadow remote history, including other-Space entries.
-  pub(crate) fn espace_transaction_source(
+  pub(crate) fn espace_transaction_by_hash(
     &self,
     hash: H256,
-  ) -> Option<EspaceTransactionSource<'_>> {
+  ) -> Result<Option<EspaceTransaction>, ForkReadError> {
     if let Some(transaction) = self.pool_transaction_by_hash(hash) {
-      return (transaction.space() == Space::Ethereum).then_some(EspaceTransactionSource::Local(
-        LocalEspaceTransactionSource::Pool(transaction),
-      ));
+      return Ok(
+        (transaction.space() == Space::Ethereum)
+          .then(|| EspaceTransaction::Pool(transaction.clone())),
+      );
     }
     let history = &self.runtime_state.history;
     if let Some(transaction) = history.mined_espace_transaction_by_hash(&hash) {
-      return Some(EspaceTransactionSource::Local(
-        LocalEspaceTransactionSource::Mined(transaction),
-      ));
+      return Ok(Some(EspaceTransaction::Local(transaction)));
     }
     if history.contains_mined_transaction(&hash) {
-      return None;
+      return Ok(None);
     }
-    self
-      .reset_state
-      .origin_record()
-      .fork_client()
-      .map(|client| EspaceTransactionSource::Fork { client, hash })
+    match self.reset_state.origin_record().fork_client() {
+      Some(client) => Ok(
+        client
+          .espace_transaction_by_hash(hash)?
+          .map(EspaceTransaction::Fork),
+      ),
+      None => Ok(None),
+    }
+  }
+
+  /// Completes pool, local, and fixed-prefix receipt lookup without borrowing Runtime.
+  /// Pool entries and unavailable local receipts never fall back to remote IO.
+  pub(crate) fn espace_transaction_receipt_by_hash(
+    &self,
+    hash: &H256,
+  ) -> Result<Option<EspaceReceipt>, ForkReadError> {
+    if self.pool_transaction_by_hash(*hash).is_some() {
+      return Ok(None);
+    }
+    let history = &self.runtime_state.history;
+    if let Some(transaction) = history.mined_espace_transaction_by_hash(hash) {
+      return Ok(
+        (transaction.block().epoch_height() <= history.latest_state_height())
+          .then_some(EspaceReceipt::Local(transaction)),
+      );
+    }
+    if history.contains_mined_transaction(hash) {
+      return Ok(None);
+    }
+    match self.reset_state.origin_record().fork_client() {
+      Some(client) => Ok(client.espace_receipt(*hash)?.map(EspaceReceipt::Fork)),
+      None => Ok(None),
+    }
   }
 
   /// Finds a pool entry, otherwise the last active local projection match.
@@ -115,20 +217,20 @@ impl NodeRuntime {
     &self,
     sender: Address,
     nonce: U256,
-  ) -> Option<LocalEspaceTransactionSource<'_>> {
+  ) -> Option<EspaceTransaction> {
     if let Some(pooled) = self
       .runtime_state
       .transaction_pool
       .transactions_in_nonce_range(sender.with_evm_space(), nonce..=nonce)
       .next()
     {
-      return Some(LocalEspaceTransactionSource::Pool(pooled.transaction()));
+      return Some(EspaceTransaction::Pool(pooled.transaction().clone()));
     }
     self
       .runtime_state
       .history
       .mined_espace_transaction_by_sender_and_nonce(sender, nonce)
-      .map(LocalEspaceTransactionSource::Mined)
+      .map(EspaceTransaction::Local)
   }
 
   /// Local state begins at the funded Fork Base; earlier fields use its fixed remote prefix.

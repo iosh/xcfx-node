@@ -11,13 +11,15 @@ use serde_json::{Value, json};
 
 use crate::{
   config::MiningMode,
-  node::{AccountAddress, MineRequest, MineTiming, TransactionInput},
+  node::{MineRequest, MineTiming},
 };
 
 use super::{error::state_error, operation::Operation, protocol, protocol::RpcError};
+use error::CheckedError;
 pub(super) use espace::EspaceDevRequest;
 use params::{
-  BlockTransaction, CreateBlockParams, EvmMineInput, NumericU64, NumericU256, ResetOptions,
+  AccountAddress, BlockTransaction, CreateBlockParams, EvmMineInput, NumericU64, NumericU256,
+  ResetOptions, TransactionInput,
 };
 
 #[derive(Deserialize)]
@@ -263,20 +265,15 @@ impl<A: Into<AccountAddress>, T: Into<TransactionInput>> DevRequest<A, T> {
             return false;
           }
 
-          node.revert_to_checkpoint_sequence(id.as_u64()).is_some()
+          node.revert_to_checkpoint_sequence(id.as_u64())
         },
         |reverted| Ok(json!(reverted)),
       ),
       Self::Reset(options) => match options.and_then(|options| options.forking) {
-        None => Operation::on_node(
-          |node| {
-            node.reset();
-          },
-          |()| Ok(Value::Null),
-        ),
+        None => Operation::on_node(|node| node.reset(), |()| Ok(Value::Null)),
         Some(forking) => Operation::on_node(
           move |node| node.reset_to_fork(forking.0),
-          |result| result.map(|_| Value::Null).map_err(error::reset),
+          |result| result.map(|()| Value::Null).map_err(error::reset),
         ),
       },
       Self::IncreaseTime(increment) => Operation::on_node(
@@ -306,36 +303,63 @@ impl<A: Into<AccountAddress>, T: Into<TransactionInput>> DevRequest<A, T> {
       Self::SetBalance(address, balance) => {
         let address = address.into();
         Operation::on_node(
-          move |node| node.set_balance(address, balance.0),
+          move |node| {
+            let address = address.into_address_with_space(&node.network())?;
+            node
+              .set_balance(address, balance.0)
+              .map_err(CheckedError::Inner)
+          },
           |result| result.map(|()| Value::Null).map_err(error::state_control),
         )
       }
       Self::AddBalance(address, amount) => {
         let address = address.into();
         Operation::on_node(
-          move |node| node.add_balance(address, amount.0),
+          move |node| {
+            let address = address.into_address_with_space(&node.network())?;
+            node
+              .add_balance(address, amount.0)
+              .map_err(CheckedError::Inner)
+          },
           |result| result.map(|()| Value::Null).map_err(error::state_control),
         )
       }
       Self::SetNonce(address, nonce) => {
         let address = address.into();
         Operation::on_node(
-          move |node| node.set_nonce(address, nonce.0),
+          move |node| {
+            let address = address.into_address_with_space(&node.network())?;
+            node
+              .set_nonce(address, nonce.0)
+              .map_err(CheckedError::Inner)
+          },
           |result| result.map(|()| Value::Null).map_err(error::state_control),
         )
       }
       Self::ImpersonateAccount(address) => {
         let address = address.into();
         Operation::on_node(
-          move |node| node.impersonate_account(address),
-          |result| result.map(|()| Value::Null).map_err(error::invalid),
+          move |node| {
+            let address = address.into_address_with_space(&node.network())?;
+            node.impersonate_account(address);
+            Ok(())
+          },
+          |result: Result<(), cfx_rpc_cfx_types::address::UnexpectedRpcAddressNetwork>| {
+            result.map(|()| Value::Null).map_err(error::invalid)
+          },
         )
       }
       Self::StopImpersonatingAccount(address) => {
         let address = address.into();
         Operation::on_node(
-          move |node| node.stop_impersonating_account(address),
-          |result| result.map(|()| Value::Null).map_err(error::invalid),
+          move |node| {
+            let address = address.into_address_with_space(&node.network())?;
+            node.stop_impersonating_account(address);
+            Ok(())
+          },
+          |result: Result<(), cfx_rpc_cfx_types::address::UnexpectedRpcAddressNetwork>| {
+            result.map(|()| Value::Null).map_err(error::invalid)
+          },
         )
       }
       Self::AutoImpersonateAccount(enabled) => Operation::on_node(
@@ -364,36 +388,64 @@ impl<A: Into<AccountAddress>, T: Into<TransactionInput>> DevRequest<A, T> {
       Self::RemovePoolTransactions(address) => {
         let address = address.into();
         Operation::on_node(
-          move |node| node.drop_account_transactions(address),
-          |result| result.map(|()| Value::Null).map_err(error::invalid),
+          move |node| {
+            let address = address.into_address_with_space(&node.network())?;
+            node.drop_account_transactions(address);
+            Ok(())
+          },
+          |result: Result<(), cfx_rpc_cfx_types::address::UnexpectedRpcAddressNetwork>| {
+            result.map(|()| Value::Null).map_err(error::invalid)
+          },
         )
       }
       Self::SetCoinbase(address) => {
         let address = address.into();
         Operation::on_node(
-          move |node| node.set_author(address),
-          |result| result.map(|()| Value::Null).map_err(error::invalid),
+          move |node| {
+            let address = address.into_address(&node.network())?;
+            node.set_author(address);
+            Ok(())
+          },
+          |result: Result<(), cfx_rpc_cfx_types::address::UnexpectedRpcAddressNetwork>| {
+            result.map(|()| Value::Null).map_err(error::invalid)
+          },
         )
       }
       Self::Rollback(depth) => Operation::on_node(
-        move |node| node.rollback(depth.map_or(1, |depth| depth.0)),
-        move |result| {
+        move |node| {
+          let network = node.network();
+          (node.rollback(depth.map_or(1, |depth| depth.0)), network)
+        },
+        move |(result, network)| {
           result
-            .map(|_| Value::Null)
-            .map_err(|error| error::chain_control(error, space))
+            .map(|()| Value::Null)
+            .map_err(|error| error::reorg(error, space, network))
         },
       ),
       Self::Reorg(depth, transactions) => {
-        let transactions = transactions
+        let transactions: Vec<_> = transactions
           .into_iter()
-          .map(|(transaction, offset)| (transaction.into_node(), offset.0))
+          .map(|(transaction, offset)| (transaction.into_input(), offset.0))
           .collect();
         Operation::on_node(
-          move |node| node.reorg(depth.0, transactions, space),
-          move |result| {
+          move |node| {
+            let network = node.network();
+            let result = transactions
+              .into_iter()
+              .map(|(transaction, offset)| Ok((transaction.into_block_input(&network)?, offset)))
+              .collect::<Result<Vec<_>, _>>()
+              .map_err(CheckedError::Network)
+              .and_then(|transactions| {
+                node
+                  .reorg(depth.0, transactions, space)
+                  .map_err(CheckedError::Inner)
+              });
+            (result, network)
+          },
+          move |(result, network)| {
             result
               .map(|()| Value::Null)
-              .map_err(|error| error::chain_control(error, space))
+              .map_err(|error| error::reorg_execution(error, space, network))
           },
         )
       }
@@ -404,34 +456,53 @@ impl<A: Into<AccountAddress>, T: Into<TransactionInput>> DevRequest<A, T> {
           transactions,
           timestamp,
         } = params;
-        let transactions = transactions
+        let transactions: Vec<_> = transactions
           .into_iter()
-          .map(BlockTransaction::into_node)
+          .map(BlockTransaction::into_input)
           .collect();
         let timestamp = timestamp.map(|timestamp| timestamp.0);
         Operation::on_node(
-          move |node| node.create_branch_block(parent, referees, transactions, timestamp, space),
-          move |result| {
+          move |node| {
+            let network = node.network();
+            let result = transactions
+              .into_iter()
+              .map(|transaction| transaction.into_block_input(&network))
+              .collect::<Result<Vec<_>, _>>()
+              .map_err(CheckedError::Network)
+              .and_then(|transactions| {
+                node
+                  .create_branch_block(parent, referees, transactions, timestamp, space)
+                  .map_err(CheckedError::Inner)
+              });
+            (result, network)
+          },
+          move |(result, network)| {
             result
               .map(|hash| json!(hash))
-              .map_err(|error| error::chain_control(error, space))
+              .map_err(|error| error::checked_reorg(error, space, network))
           },
         )
       }
       Self::SetPivot(hash) => Operation::on_node(
-        move |node| node.switch_pivot(hash),
-        move |result| {
+        move |node| {
+          let network = node.network();
+          (node.switch_pivot(hash), network)
+        },
+        move |(result, network)| {
           result
             .map(|change| json!(convert::chain_change(&change)))
-            .map_err(|error| error::chain_control(error, space))
+            .map_err(|error| error::reorg(error, space, network))
         },
       ),
       Self::MineWithReferees(referees) => Operation::on_node(
-        move |node| node.mine_with_referees(referees),
-        move |result| {
+        move |node| {
+          let network = node.network();
+          (node.mine_with_referees(referees), network)
+        },
+        move |(result, network)| {
           result
             .map(|hash| json!(hash))
-            .map_err(|error| error::chain_control(error, space))
+            .map_err(|error| error::reorg(error, space, network))
         },
       ),
     }

@@ -24,7 +24,7 @@ use xcfx_fork::service::ForkReadError;
 use super::{NodeRuntime, open_state_version};
 
 #[derive(Debug, Error)]
-pub(crate) enum RuntimeTransactionError {
+pub enum RuntimeTransactionError {
   #[error(transparent)]
   Fork(#[from] ForkReadError),
   #[error(transparent)]

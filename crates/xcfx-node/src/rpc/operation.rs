@@ -78,7 +78,7 @@ impl ResponseCompletion {
 
 impl Operation {
   pub(super) fn on_node<T: Send + 'static>(
-    execute: impl FnOnce(NodeCall<'_, '_>) -> T + Send + 'static,
+    execute: impl FnOnce(&mut NodeCall<'_, '_>) -> T + Send + 'static,
     convert: impl FnOnce(T) -> RpcResult + Send + 'static,
   ) -> Self {
     Self::on_node_with_completion(execute, move |value| {
@@ -87,7 +87,7 @@ impl Operation {
   }
 
   pub(super) fn on_node_with_completion<T: Send + 'static>(
-    execute: impl FnOnce(NodeCall<'_, '_>) -> T + Send + 'static,
+    execute: impl FnOnce(&mut NodeCall<'_, '_>) -> T + Send + 'static,
     complete: impl FnOnce(T) -> ResponseCompletion + Send + 'static,
   ) -> Self {
     Self::OnNode(Box::new(move |node| {

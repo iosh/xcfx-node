@@ -3,13 +3,13 @@
 mod core;
 mod espace;
 
-pub(crate) use core::{
-  CoreBlockSelectionError, CoreBlockSelector, CoreBlockSource, CoreBlockWithPivotSource,
-  CoreDebugTransactionsSource, CoreEpochQueryError, CoreEpochReceiptsSource, CoreReceiptSource,
-  CoreRewardSelectionError, CoreRewardSource, CoreStorageRootError, CoreTransactionSource,
+pub use core::{
+  CoreBlock, CoreBlockQueryError, CoreBlockRewards, CoreBlockRewardsError, CoreBlockSelector,
+  CoreDebugTransactions, CoreEpochQueryError, CoreEpochReceipts, CoreReceipt, CoreStorageRootError,
+  CoreTransaction,
 };
-pub(crate) use espace::{
-  EspaceBlockSelector, EspaceBlockSource, EspaceTransactionSource, LocalEspaceTransactionSource,
+pub use espace::{
+  EspaceBlock, EspaceBlockReceipts, EspaceBlockSelector, EspaceReceipt, EspaceTransaction,
 };
 
 use std::{num::NonZeroUsize, sync::Arc};
@@ -20,9 +20,7 @@ use primitives::{BlockNumber, block::BlockHeight};
 use thiserror::Error;
 
 use crate::{
-  chain::{
-    EpochExecutionView, EpochHistoryView, EpochRecord, EspaceTransactionView, MinedBlockView,
-  },
+  chain::{EpochExecutionView, EpochHistoryView, EpochRecord, MinedBlockView},
   production_environment::ProductionEnvironment,
   state::StateError,
 };
@@ -135,15 +133,15 @@ impl NodeLimits {
 }
 
 /// Describes a live checkpoint without retaining its recoverable state.
-pub(crate) struct CheckpointInfo {
-  pub(crate) id: CheckpointId,
-  pub(crate) epoch_height: BlockHeight,
-  pub(crate) core_block_number: BlockNumber,
-  pub(crate) hash: H256,
+pub struct CheckpointInfo {
+  pub id: CheckpointId,
+  pub epoch_height: BlockHeight,
+  pub core_block_number: BlockNumber,
+  pub hash: H256,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum EpochSelector {
+pub enum EpochSelector {
   Number(BlockHeight),
   Earliest,
   LatestMined,
@@ -153,20 +151,20 @@ pub(crate) enum EpochSelector {
   Checkpoint,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum StateSelector {
+#[derive(Clone, Copy, Debug)]
+pub enum StateSelector {
   Epoch(EpochSelector),
   Hash { hash: H256, require_pivot: bool },
 }
 
 #[derive(Debug, Error)]
 #[error("state at epoch {epoch_height} is unavailable")]
-pub(crate) struct StateUnavailable {
-  pub(crate) epoch_height: BlockHeight,
+pub struct StateUnavailable {
+  pub epoch_height: BlockHeight,
 }
 
 #[derive(Debug, Error)]
-pub(crate) enum StateSelectionError {
+pub enum StateSelectionError {
   #[error(transparent)]
   Unavailable(#[from] StateUnavailable),
   #[error("unknown or inapplicable state block {0:?}")]
@@ -176,7 +174,7 @@ pub(crate) enum StateSelectionError {
 }
 
 #[derive(Debug, Error)]
-pub(crate) enum StateQueryError {
+pub enum StateQueryError {
   #[error(transparent)]
   Selection(#[from] StateSelectionError),
   #[error(transparent)]
@@ -201,13 +199,6 @@ enum StateSource<'a> {
     client: &'a ForkClient,
     epoch_height: BlockHeight,
   },
-}
-
-/// A receipt source selected under the current pool and history. A remote
-/// lookup borrows the Runtime and retains the hash to which that decision applies.
-pub(crate) enum EspaceReceiptSource<'a> {
-  Local(EspaceTransactionView),
-  Fork { client: &'a ForkClient, hash: H256 },
 }
 
 impl NodeRuntime {
@@ -339,26 +330,6 @@ impl NodeRuntime {
   /// Fork Base and earlier blocks require remote history; skipped blocks have no number.
   pub(crate) fn mined_block_by_number(&self, number: BlockNumber) -> Option<MinedBlockView> {
     self.runtime_state.history.mined_block_by_number(number)
-  }
-
-  /// Selects a complete eSpace receipt lookup without performing remote IO.
-  ///
-  /// Pool entries and local transactions without a visible eSpace receipt end
-  /// the lookup here. Only absence from both local indexes permits a Fork read.
-  pub(crate) fn espace_receipt_source(
-    &self,
-    transaction_hash: &H256,
-  ) -> Option<EspaceReceiptSource<'_>> {
-    match self.espace_transaction_source(*transaction_hash)? {
-      EspaceTransactionSource::Local(LocalEspaceTransactionSource::Pool(_)) => None,
-      EspaceTransactionSource::Local(LocalEspaceTransactionSource::Mined(transaction)) => {
-        (transaction.block().epoch_height() <= self.runtime_state.history.latest_state_height())
-          .then_some(EspaceReceiptSource::Local(transaction))
-      }
-      EspaceTransactionSource::Fork { client, hash } => {
-        Some(EspaceReceiptSource::Fork { client, hash })
-      }
-    }
   }
 
   pub(crate) fn latest_state_epoch(&self) -> Arc<EpochRecord> {

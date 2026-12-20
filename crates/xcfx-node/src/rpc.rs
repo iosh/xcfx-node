@@ -15,7 +15,7 @@ mod subscription;
 
 pub use connection::{Connection, ConnectionHandle};
 pub(crate) use service::RpcHandle;
-pub use service::{NodeStartError, RpcService};
+pub use service::RpcService;
 
 fn client_version() -> String {
   let info = crate::build_info();

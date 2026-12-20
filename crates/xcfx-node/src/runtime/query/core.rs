@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use cfx_rpc_cfx_types::{Block, Receipt, RewardInfo, Transaction};
 use cfx_types::{Address, AddressSpaceUtil, H256, Space, U256};
 use primitives::{BlockNumber, block::BlockHeight};
 use thiserror::Error;
@@ -17,19 +18,20 @@ use xcfx_execution::runtime_transaction::RuntimeTransaction;
 use xcfx_fork::{
   base::REWARD_EPOCH_DELAY,
   native_state,
-  service::{ForkClient, ForkReadError, HistoryBlockId},
+  service::{ForkEpochReceipts, ForkReadError, HistoryBlockId},
 };
 
 use super::{
-  EpochSelector, NodeRuntime, StateQueryError, StateSelector, StateSource, StateUnavailable,
+  EpochSelector, NodeRuntime, StateQueryError, StateSelectionError, StateSelector, StateSource,
+  StateUnavailable,
 };
 
 #[derive(Debug, Error)]
 #[error("epoch number exceeds the current chain head")]
-pub(crate) struct EpochNumberTooLarge;
+pub struct EpochNumberTooLarge;
 
 #[derive(Debug, Error)]
-pub(crate) enum CoreEpochQueryError {
+pub enum CoreEpochQueryError {
   #[error(transparent)]
   Epoch(#[from] EpochNumberTooLarge),
   #[error(transparent)]
@@ -37,103 +39,80 @@ pub(crate) enum CoreEpochQueryError {
 }
 
 #[derive(Debug, Error)]
-pub(crate) enum CoreRewardSelectionError {
+pub enum CoreBlockRewardsError {
   #[error(transparent)]
   Epoch(#[from] EpochNumberTooLarge),
   #[error("Reward not calculated yet!")]
   NotCalculated,
   #[error("historical rewards unpaid at the fork origin are not settled locally")]
   HistoricalSettlementUnsupported,
-}
-
-pub(crate) enum CoreRewardSource<'a> {
-  Empty,
-  Local(SettledRewardView),
-  Fork {
-    client: &'a ForkClient,
-    epoch_height: BlockHeight,
-  },
+  #[error(transparent)]
+  Fork(#[from] ForkReadError),
 }
 
 #[derive(Debug, Error)]
-pub(crate) enum CoreBlockSelectionError {
+pub enum CoreBlockQueryError {
   #[error(transparent)]
   Epoch(#[from] EpochNumberTooLarge),
   #[error("pivot chain assumption failed")]
   PivotAssumption,
+  #[error(transparent)]
+  Fork(#[from] ForkReadError),
 }
 
 #[derive(Debug, Error)]
-pub(crate) enum CoreStorageRootError {
+pub enum CoreStorageRootError {
   #[error(transparent)]
   Unavailable(#[from] StateUnavailable),
   #[error("storage roots are not available for a forked state")]
   Unsupported,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum CoreBlockSelector {
+#[derive(Clone, Copy, Debug)]
+pub enum CoreBlockSelector {
   Hash(H256),
   Epoch(EpochSelector),
   Number(BlockNumber),
 }
 
-pub(crate) enum CoreBlockSource<'a> {
+pub enum CoreBlock {
   Local(MinedBlockView),
   Detached(Arc<RuntimeBlock>),
-  Fork {
-    client: &'a ForkClient,
-    selector: HistoryBlockId,
-  },
+  Fork(Arc<Block>),
 }
 
-/// A local block satisfying the assumption, or one fixed-prefix remote read.
-pub(crate) enum CoreBlockWithPivotSource<'a> {
-  Local(MinedBlockView),
-  Fork {
-    client: &'a ForkClient,
-    hash: H256,
-    pivot: H256,
-    epoch_height: BlockHeight,
-  },
+pub enum CoreBlockRewards {
+  Empty,
+  Local(SettledRewardView),
+  Fork(Arc<[RewardInfo]>),
 }
 
-pub(crate) enum CoreTransactionSource<'a> {
-  Pool(&'a RuntimeTransaction),
+pub enum CoreTransaction {
+  Pool(RuntimeTransaction),
   Local(MinedTransactionView),
-  Fork { client: &'a ForkClient, hash: H256 },
+  Fork(Arc<Transaction>),
 }
 
-pub(crate) enum CoreReceiptSource<'a> {
+pub enum CoreReceipt {
   Local(TransactionReceiptView),
-  Fork { client: &'a ForkClient, hash: H256 },
+  Fork(Arc<Receipt>),
 }
 
-pub(crate) enum CoreEpochReceiptsSource<'a> {
+pub enum CoreEpochReceipts {
   Local(Vec<MinedBlockView>),
-  Fork {
-    client: &'a ForkClient,
-    epoch_height: BlockHeight,
-  },
+  Fork(Arc<ForkEpochReceipts>),
 }
 
-pub(crate) enum CoreDebugTransactionsSource<'a> {
+pub enum CoreDebugTransactions {
   Local(Vec<MinedBlockView>),
-  ForkEpoch {
-    client: &'a ForkClient,
-    epoch_height: BlockHeight,
-  },
-  ForkBlock {
-    client: &'a ForkClient,
-    hash: H256,
-  },
+  Fork(Arc<[cfx_rpc_eth_types::WrapTransaction]>),
 }
 
 impl NodeRuntime {
-  pub(crate) fn core_block_reward_source(
+  pub(crate) fn core_block_rewards(
     &self,
     selector: EpochSelector,
-  ) -> Result<CoreRewardSource<'_>, CoreRewardSelectionError> {
+  ) -> Result<CoreBlockRewards, CoreBlockRewardsError> {
     let height = self
       .core_epoch_number(selector)
       .ok_or(EpochNumberTooLarge)?;
@@ -145,18 +124,15 @@ impl NodeRuntime {
       && height <= client.base().epoch_height
     {
       if paying_height > client.base().epoch_height {
-        return Err(CoreRewardSelectionError::HistoricalSettlementUnsupported);
+        return Err(CoreBlockRewardsError::HistoricalSettlementUnsupported);
       }
-      return Ok(CoreRewardSource::Fork {
-        client,
-        epoch_height: height,
-      });
+      return Ok(CoreBlockRewards::Fork(client.core_block_rewards(height)?));
     }
     if paying_height > self.runtime_state.history.optimistic_height() {
-      return Err(CoreRewardSelectionError::NotCalculated);
+      return Err(CoreBlockRewardsError::NotCalculated);
     }
     if height == 0 {
-      return Ok(CoreRewardSource::Empty);
+      return Ok(CoreBlockRewards::Empty);
     }
     let paying = Arc::clone(
       self
@@ -167,7 +143,7 @@ impl NodeRuntime {
     );
     let view = SettledRewardView::new(paying)
       .expect("the paying epoch must retain its settled local reward");
-    Ok(CoreRewardSource::Local(view))
+    Ok(CoreBlockRewards::Local(view))
   }
 
   pub(crate) fn core_admin_at(
@@ -406,10 +382,10 @@ impl NodeRuntime {
     }
   }
 
-  pub(crate) fn core_debug_epoch_source(
+  pub(crate) fn core_debug_epoch(
     &self,
     epoch_height: BlockHeight,
-  ) -> Result<CoreDebugTransactionsSource<'_>, EpochNumberTooLarge> {
+  ) -> Result<CoreDebugTransactions, CoreEpochQueryError> {
     self
       .core_epoch_number(EpochSelector::Number(epoch_height))
       .ok_or(EpochNumberTooLarge)?;
@@ -417,10 +393,9 @@ impl NodeRuntime {
     if let Some(client) = self.reset_state.origin_record().fork_client()
       && epoch_height <= client.base().epoch_height
     {
-      return Ok(CoreDebugTransactionsSource::ForkEpoch {
-        client,
-        epoch_height,
-      });
+      return Ok(CoreDebugTransactions::Fork(
+        client.core_debug_epoch(epoch_height)?,
+      ));
     }
 
     let history = &self.runtime_state.history;
@@ -440,13 +415,13 @@ impl NodeRuntime {
       })
       .collect();
 
-    Ok(CoreDebugTransactionsSource::Local(blocks))
+    Ok(CoreDebugTransactions::Local(blocks))
   }
 
-  pub(crate) fn core_debug_block_source(
+  pub(crate) fn core_debug_block(
     &self,
     hash: H256,
-  ) -> Option<CoreDebugTransactionsSource<'_>> {
+  ) -> Result<Option<CoreDebugTransactions>, ForkReadError> {
     if let Some(block) = self.runtime_state.history.mined_block_by_hash(&hash) {
       let blocks = if block.block_number().is_some() {
         vec![block]
@@ -454,18 +429,21 @@ impl NodeRuntime {
         Vec::new()
       };
 
-      return Some(CoreDebugTransactionsSource::Local(blocks));
+      return Ok(Some(CoreDebugTransactions::Local(blocks)));
     }
 
     if self.runtime_state.graph.block(&hash).is_some() {
-      return None;
+      return Ok(None);
     }
 
-    self
-      .reset_state
-      .origin_record()
-      .fork_client()
-      .map(|client| CoreDebugTransactionsSource::ForkBlock { client, hash })
+    match self.reset_state.origin_record().fork_client() {
+      Some(client) => Ok(
+        client
+          .core_debug_block(hash)?
+          .map(CoreDebugTransactions::Fork),
+      ),
+      None => Ok(None),
+    }
   }
 
   pub(crate) fn core_storage_root(
@@ -508,69 +486,68 @@ impl NodeRuntime {
     }))
   }
 
-  /// Resolves Core block identity without reading remote data or inferring an epoch for detached blocks.
-  pub(crate) fn core_block_source(
+  /// Resolves a Core block without inferring an epoch for detached blocks.
+  pub(crate) fn core_block(
     &self,
     selector: CoreBlockSelector,
-  ) -> Result<Option<CoreBlockSource<'_>>, EpochNumberTooLarge> {
+    full: bool,
+  ) -> Result<Option<CoreBlock>, CoreEpochQueryError> {
     let history = &self.runtime_state.history;
     let client = self.reset_state.origin_record().fork_client();
-    Ok(match selector {
+    let remote = match selector {
       CoreBlockSelector::Hash(hash) => {
         if let Some(block) = history.mined_block_by_hash(&hash) {
-          Some(CoreBlockSource::Local(block))
-        } else if let Some(block) = self.runtime_state.graph.block(&hash) {
-          Some(CoreBlockSource::Detached(Arc::clone(block)))
-        } else {
-          client.map(|client| CoreBlockSource::Fork {
-            client,
-            selector: HistoryBlockId::Hash(hash),
-          })
+          return Ok(Some(CoreBlock::Local(block)));
         }
+        if let Some(block) = self.runtime_state.graph.block(&hash) {
+          return Ok(Some(CoreBlock::Detached(Arc::clone(block))));
+        }
+        client.map(|client| (client, HistoryBlockId::Hash(hash)))
       }
       CoreBlockSelector::Epoch(epoch) => {
         let height = self.core_epoch_number(epoch).ok_or(EpochNumberTooLarge)?;
         if let Some(client) = client
           && height <= client.base().epoch_height
         {
-          Some(CoreBlockSource::Fork {
-            client,
-            selector: HistoryBlockId::Epoch(height),
-          })
+          Some((client, HistoryBlockId::Epoch(height)))
         } else {
           let epoch = history
             .epoch_at_height(height)
             .expect("a resolved local block epoch must be retained");
-          Some(CoreBlockSource::Local(
+          return Ok(Some(CoreBlock::Local(
             history
               .mined_block_by_hash(&epoch.epoch_id())
               .expect("a local pivot must be indexed"),
-          ))
+          )));
         }
       }
       CoreBlockSelector::Number(number) => {
         if let Some(client) = client
           && number <= client.base().pivot_block_number
         {
-          Some(CoreBlockSource::Fork {
-            client,
-            selector: HistoryBlockId::Number(number),
-          })
+          Some((client, HistoryBlockId::Number(number)))
         } else {
-          history
-            .mined_block_by_number(number)
-            .map(CoreBlockSource::Local)
+          return Ok(history.mined_block_by_number(number).map(CoreBlock::Local));
         }
       }
-    })
+    };
+
+    let Some((client, selector)) = remote else {
+      return Ok(None);
+    };
+    let block = client.core_block(selector, full)?;
+    if matches!(selector, HistoryBlockId::Number(_)) && block.is_none() {
+      return Err(ForkReadError::InvalidResponse("numbered block").into());
+    }
+    Ok(block.map(CoreBlock::Fork))
   }
 
-  pub(crate) fn core_block_with_pivot_source(
+  pub(crate) fn core_block_with_pivot(
     &self,
     hash: H256,
     pivot: H256,
     epoch_height: BlockHeight,
-  ) -> Result<CoreBlockWithPivotSource<'_>, CoreBlockSelectionError> {
+  ) -> Result<CoreBlock, CoreBlockQueryError> {
     self
       .core_epoch_number(EpochSelector::Number(epoch_height))
       .ok_or(EpochNumberTooLarge)?;
@@ -582,37 +559,42 @@ impl NodeRuntime {
       if history.mined_block_by_hash(&hash).is_some()
         || self.runtime_state.graph.block(&hash).is_some()
       {
-        return Err(CoreBlockSelectionError::PivotAssumption);
+        return Err(CoreBlockQueryError::PivotAssumption);
       }
-      return Ok(CoreBlockWithPivotSource::Fork {
-        client,
+      return Ok(CoreBlock::Fork(client.core_block_with_pivot(
         hash,
         pivot,
         epoch_height,
-      });
+      )?));
     }
 
     let epoch = history
       .epoch_at_height(epoch_height)
       .expect("a selected local block epoch must be retained");
     if epoch.epoch_id() != pivot {
-      return Err(CoreBlockSelectionError::PivotAssumption);
+      return Err(CoreBlockQueryError::PivotAssumption);
     }
     let block = history
       .mined_block_by_hash(&hash)
       .filter(|block| block.epoch_height() == epoch_height)
-      .ok_or(CoreBlockSelectionError::PivotAssumption)?;
-    Ok(CoreBlockWithPivotSource::Local(block))
+      .ok_or(CoreBlockQueryError::PivotAssumption)?;
+    Ok(CoreBlock::Local(block))
   }
 
-  pub(crate) fn core_transaction_source(&self, hash: H256) -> Option<CoreTransactionSource<'_>> {
+  pub(crate) fn core_transaction_by_hash(
+    &self,
+    hash: H256,
+  ) -> Result<Option<CoreTransaction>, ForkReadError> {
     if let Some(transaction) = self.runtime_state.history.mined_transaction_by_hash(&hash) {
-      return (transaction.transaction().space() == Space::Native)
-        .then_some(CoreTransactionSource::Local(transaction));
+      return Ok(
+        (transaction.transaction().space() == Space::Native)
+          .then_some(CoreTransaction::Local(transaction)),
+      );
     }
     if let Some(transaction) = self.pool_transaction_by_hash(hash) {
-      return (transaction.space() == Space::Native)
-        .then_some(CoreTransactionSource::Pool(transaction));
+      return Ok(
+        (transaction.space() == Space::Native).then(|| CoreTransaction::Pool(transaction.clone())),
+      );
     }
     if self
       .runtime_state
@@ -620,39 +602,55 @@ impl NodeRuntime {
       .mined_espace_transaction_by_hash(&hash)
       .is_some()
     {
-      return None;
+      return Ok(None);
     }
-    self
-      .reset_state
-      .origin_record()
-      .fork_client()
-      .map(|client| CoreTransactionSource::Fork { client, hash })
-  }
-
-  pub(crate) fn core_receipt_source(&self, hash: H256) -> Option<CoreReceiptSource<'_>> {
-    match self.core_transaction_source(hash)? {
-      CoreTransactionSource::Pool(_) => None,
-      CoreTransactionSource::Local(transaction) => {
-        if transaction.block().epoch_height() > self.runtime_state.history.latest_state_height() {
-          return None;
-        }
-        transaction.receipt().map(CoreReceiptSource::Local)
-      }
-      CoreTransactionSource::Fork { client, hash } => {
-        Some(CoreReceiptSource::Fork { client, hash })
-      }
+    match self.reset_state.origin_record().fork_client() {
+      Some(client) => Ok(
+        client
+          .core_transaction_by_hash(hash)?
+          .map(CoreTransaction::Fork),
+      ),
+      None => Ok(None),
     }
   }
 
-  pub(crate) fn core_epoch_receipts_source(
+  pub(crate) fn core_transaction_receipt(
+    &self,
+    hash: H256,
+  ) -> Result<Option<CoreReceipt>, ForkReadError> {
+    if let Some(transaction) = self.runtime_state.history.mined_transaction_by_hash(&hash) {
+      if transaction.transaction().space() != Space::Native
+        || transaction.block().epoch_height() > self.runtime_state.history.latest_state_height()
+      {
+        return Ok(None);
+      }
+      return Ok(transaction.receipt().map(CoreReceipt::Local));
+    }
+    if self.pool_transaction_by_hash(hash).is_some()
+      || self
+        .runtime_state
+        .history
+        .mined_espace_transaction_by_hash(&hash)
+        .is_some()
+    {
+      return Ok(None);
+    }
+    match self.reset_state.origin_record().fork_client() {
+      Some(client) => Ok(client.core_receipt_by_hash(hash)?.map(CoreReceipt::Fork)),
+      None => Ok(None),
+    }
+  }
+
+  pub(crate) fn core_epoch_receipts(
     &self,
     selector: StateSelector,
-  ) -> Result<Option<CoreEpochReceiptsSource<'_>>, super::StateSelectionError> {
+    include_espace: bool,
+  ) -> Result<Option<CoreEpochReceipts>, StateSelectionError> {
     let epoch = self.state_epoch_selector(selector)?;
     let height = self.epoch_height(epoch);
     if height > self.runtime_state.history.optimistic_height() {
       return Err(
-        super::StateUnavailable {
+        StateUnavailable {
           epoch_height: height,
         }
         .into(),
@@ -664,10 +662,9 @@ impl NodeRuntime {
     if let Some(client) = self.reset_state.origin_record().fork_client()
       && height <= client.base().epoch_height
     {
-      return Ok(Some(CoreEpochReceiptsSource::Fork {
-        client,
-        epoch_height: height,
-      }));
+      return Ok(Some(CoreEpochReceipts::Fork(
+        client.receipts(height, include_espace)?,
+      )));
     }
     let epoch = self
       .runtime_state
@@ -687,7 +684,7 @@ impl NodeRuntime {
           .expect("an ordered local block must be indexed")
       })
       .collect();
-    Ok(Some(CoreEpochReceiptsSource::Local(blocks)))
+    Ok(Some(CoreEpochReceipts::Local(blocks)))
   }
 
   /// Resolves a Core epoch query, rejecting an explicit number beyond the chain head.

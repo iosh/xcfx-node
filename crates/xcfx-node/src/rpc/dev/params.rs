@@ -1,5 +1,9 @@
-use cfx_rpc_cfx_types::Bytes;
-use cfx_types::{H256, U256};
+use cfx_addr::Network;
+use cfx_rpc_cfx_types::{
+  Bytes, RpcAddress,
+  address::{UnexpectedRpcAddressNetwork, check_rpc_address_network},
+};
+use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, H256, U256};
 use reqwest::Url;
 use serde::{
   Deserialize, Deserializer,
@@ -8,8 +12,74 @@ use serde::{
 use serde_json::value::RawValue;
 
 use super::super::{core::CoreTransactionRequest, espace::EspaceTransactionRequest};
-use crate::node::{ResetForkRequest, TransactionInput};
+use crate::{node::ResetForkRequest, runtime::BlockTransactionInput};
 use xcfx_fork::base::ForkEpoch;
+
+pub(in crate::rpc) enum AccountAddress {
+  Native(RpcAddress),
+  Ethereum(Address),
+}
+
+impl From<RpcAddress> for AccountAddress {
+  fn from(address: RpcAddress) -> Self {
+    Self::Native(address)
+  }
+}
+
+impl From<Address> for AccountAddress {
+  fn from(address: Address) -> Self {
+    Self::Ethereum(address)
+  }
+}
+
+impl AccountAddress {
+  pub(super) fn into_address_with_space(
+    self,
+    expected: &Network,
+  ) -> Result<AddressWithSpace, UnexpectedRpcAddressNetwork> {
+    match self {
+      Self::Native(address) => {
+        check_rpc_address_network(Some(address.network), expected)?;
+        Ok(address.hex_address.with_native_space())
+      }
+      Self::Ethereum(address) => Ok(address.with_evm_space()),
+    }
+  }
+
+  pub(super) fn into_address(
+    self,
+    expected: &Network,
+  ) -> Result<Address, UnexpectedRpcAddressNetwork> {
+    match self {
+      Self::Native(address) => {
+        check_rpc_address_network(Some(address.network), expected)?;
+        Ok(address.hex_address)
+      }
+      Self::Ethereum(address) => Ok(address),
+    }
+  }
+}
+
+pub(in crate::rpc) enum TransactionInput {
+  Raw(Vec<u8>),
+  Native(CoreTransactionRequest),
+  Ethereum(EspaceTransactionRequest),
+}
+
+impl TransactionInput {
+  pub(super) fn into_block_input(
+    self,
+    expected: &Network,
+  ) -> Result<BlockTransactionInput, UnexpectedRpcAddressNetwork> {
+    match self {
+      Self::Raw(raw) => Ok(BlockTransactionInput::Raw(raw)),
+      Self::Native(request) => request
+        .into_request(expected)
+        .map(|request| BlockTransactionInput::Request(Box::new(request))),
+      Self::Ethereum(request) => Ok(BlockTransactionInput::Request(Box::new(request.into()))),
+    }
+  }
+}
 
 /// Decode directly from the retained JSON text so nested wide quantities do not
 /// pass through Serde's untagged intermediate representation.
@@ -36,7 +106,7 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for BlockTransaction<T> {
 }
 
 impl<T: Into<TransactionInput>> BlockTransaction<T> {
-  pub(super) fn into_node(self) -> TransactionInput {
+  pub(super) fn into_input(self) -> TransactionInput {
     match self {
       Self::Raw(raw) => TransactionInput::Raw(raw.into_vec()),
       Self::Request(request) => request.into(),
@@ -46,13 +116,13 @@ impl<T: Into<TransactionInput>> BlockTransaction<T> {
 
 impl From<CoreTransactionRequest> for TransactionInput {
   fn from(request: CoreTransactionRequest) -> Self {
-    Self::Native(request.into())
+    Self::Native(request)
   }
 }
 
 impl From<EspaceTransactionRequest> for TransactionInput {
   fn from(request: EspaceTransactionRequest) -> Self {
-    Self::Ethereum(request.into())
+    Self::Ethereum(request)
   }
 }
 

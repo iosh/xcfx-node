@@ -2,8 +2,7 @@
 
 use std::fmt;
 
-use cfx_rpc_cfx_types::{RpcAddress, address::UnexpectedRpcAddressNetwork};
-use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, H256, U256};
+use cfx_types::{Address, AddressWithSpace, H256, U256};
 use thiserror::Error;
 
 use crate::{
@@ -15,101 +14,55 @@ use crate::{
 
 use super::NodeCall;
 
-/// A decoded account address whose Core network is checked by the executing node.
-pub(crate) enum AccountAddress {
-  Native(RpcAddress),
-  Ethereum(Address),
-}
-
-impl From<RpcAddress> for AccountAddress {
-  fn from(address: RpcAddress) -> Self {
-    Self::Native(address)
-  }
-}
-
-impl From<Address> for AccountAddress {
-  fn from(address: Address) -> Self {
-    Self::Ethereum(address)
-  }
-}
-
 #[derive(Error)]
-pub(crate) enum AccountControlError {
-  #[error("{0}")]
-  Network(UnexpectedRpcAddressNetwork),
+pub enum StateControlError {
   #[error(transparent)]
   Validation(#[from] StateControlValidationError),
   #[error("state control preparation failed")]
   Preparation(#[from] StateControlPreparationError),
 }
 
-impl fmt::Debug for AccountControlError {
+impl fmt::Debug for StateControlError {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     fmt::Display::fmt(self, formatter)
   }
 }
 
 impl NodeCall<'_, '_> {
-  fn account_address(
-    &self,
-    address: AccountAddress,
-  ) -> Result<AddressWithSpace, UnexpectedRpcAddressNetwork> {
-    match address {
-      AccountAddress::Native(address) => Ok(self.native_address(address)?.with_native_space()),
-      AccountAddress::Ethereum(address) => Ok(address.with_evm_space()),
-    }
-  }
-
-  pub(crate) fn drop_transaction(self, hash: H256) -> StateResult<Option<H256>> {
+  pub fn drop_transaction(&mut self, hash: H256) -> StateResult<Option<H256>> {
     self.worker.node.runtime_mut().drop_transaction(hash)
   }
 
-  pub(crate) fn drop_account_transactions(
-    self,
-    address: AccountAddress,
-  ) -> Result<(), UnexpectedRpcAddressNetwork> {
-    let address = self.account_address(address)?;
+  pub fn drop_account_transactions(&mut self, address: AddressWithSpace) {
     self
       .worker
       .node
       .runtime_mut()
       .drop_account_transactions(address);
-    Ok(())
   }
 
-  pub(crate) fn drop_all_transactions(self) {
+  pub fn drop_all_transactions(&mut self) {
     self.worker.node.runtime_mut().drop_all_transactions();
   }
 
-  pub(crate) fn set_author(
-    self,
-    address: AccountAddress,
-  ) -> Result<(), UnexpectedRpcAddressNetwork> {
-    let author = self.account_address(address)?.address;
+  pub fn set_author(&mut self, author: Address) {
     self.worker.node.runtime_mut().set_author(author);
-    Ok(())
   }
 
-  pub(crate) fn set_balance(
-    self,
-    address: AccountAddress,
+  pub fn set_balance(
+    &mut self,
+    address: AddressWithSpace,
     balance: U256,
-  ) -> Result<(), AccountControlError> {
-    let address = self
-      .account_address(address)
-      .map_err(AccountControlError::Network)?;
+  ) -> Result<(), StateControlError> {
     let batch = StateControlBatch::new(vec![StateControl::SetBalance { address, balance }])?;
     Ok(self.apply_state_controls(&batch)?)
   }
 
-  pub(crate) fn add_balance(
-    self,
-    address: AccountAddress,
+  pub fn add_balance(
+    &mut self,
+    address: AddressWithSpace,
     amount: U256,
-  ) -> Result<(), AccountControlError> {
-    let address = self
-      .account_address(address)
-      .map_err(AccountControlError::Network)?;
+  ) -> Result<(), StateControlError> {
     let batch = StateControlBatch::new(vec![StateControl::Mint {
       to: address,
       amount,
@@ -117,20 +70,17 @@ impl NodeCall<'_, '_> {
     Ok(self.apply_state_controls(&batch)?)
   }
 
-  pub(crate) fn set_nonce(
-    self,
-    address: AccountAddress,
+  pub fn set_nonce(
+    &mut self,
+    address: AddressWithSpace,
     nonce: U256,
-  ) -> Result<(), AccountControlError> {
-    let address = self
-      .account_address(address)
-      .map_err(AccountControlError::Network)?;
+  ) -> Result<(), StateControlError> {
     let batch = StateControlBatch::new(vec![StateControl::SetNonce { address, nonce }])?;
     Ok(self.apply_state_controls(&batch)?)
   }
 
-  pub(crate) fn set_espace_code(
-    self,
+  pub fn set_espace_code(
+    &mut self,
     address: Address,
     code: Vec<u8>,
   ) -> Result<(), StateControlPreparationError> {
@@ -138,8 +88,8 @@ impl NodeCall<'_, '_> {
     self.apply_state_controls(&batch)
   }
 
-  pub(crate) fn set_espace_storage(
-    self,
+  pub fn set_espace_storage(
+    &mut self,
     address: Address,
     slot: H256,
     value: U256,
@@ -149,7 +99,7 @@ impl NodeCall<'_, '_> {
   }
 
   pub(crate) fn apply_state_controls(
-    self,
+    &mut self,
     batch: &StateControlBatch,
   ) -> Result<(), StateControlPreparationError> {
     self
@@ -161,29 +111,19 @@ impl NodeCall<'_, '_> {
     Ok(())
   }
 
-  pub(crate) fn impersonate_account(
-    self,
-    address: AccountAddress,
-  ) -> Result<(), UnexpectedRpcAddressNetwork> {
-    let address = self.account_address(address)?;
+  pub fn impersonate_account(&mut self, address: AddressWithSpace) {
     self.worker.node.runtime_mut().impersonate_account(address);
-    Ok(())
   }
 
-  pub(crate) fn stop_impersonating_account(
-    self,
-    address: AccountAddress,
-  ) -> Result<(), UnexpectedRpcAddressNetwork> {
-    let address = self.account_address(address)?;
+  pub fn stop_impersonating_account(&mut self, address: AddressWithSpace) {
     self
       .worker
       .node
       .runtime_mut()
       .stop_impersonating_account(address);
-    Ok(())
   }
 
-  pub(crate) fn set_auto_impersonation(self, enabled: bool) {
+  pub fn set_auto_impersonation(&mut self, enabled: bool) {
     self
       .worker
       .node

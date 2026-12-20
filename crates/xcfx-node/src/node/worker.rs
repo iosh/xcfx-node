@@ -3,13 +3,8 @@
 mod core;
 mod dev;
 mod reorg;
-pub(crate) use core::{
-  CoreBlock, CoreBlockQueryError, CoreBlockRewards, CoreBlockRewardsError, CoreDebugTransactions,
-  CoreEpochReceipts, CoreEpochReceiptsError, CoreOperationError, CoreReceipt, CoreStateQueryError,
-  CoreTransaction, NativeTransactionRequest,
-};
-pub(crate) use dev::{AccountAddress, AccountControlError};
-pub(crate) use reorg::{ChainControlError, TransactionInput};
+pub use dev::StateControlError;
+pub(crate) use reorg::ReorgExecutionError;
 
 use std::{
   panic::{AssertUnwindSafe, catch_unwind},
@@ -20,14 +15,8 @@ use std::{
 
 use alloy_dyn_abi::TypedData;
 use cfx_addr::Network;
-use cfx_rpc_cfx_types::{
-  RpcAddress,
-  address::{UnexpectedRpcAddressNetwork, check_rpc_address_network},
-};
-use cfx_rpc_eth_types::{Receipt as EthereumReceipt, Transaction as EthereumTransaction};
-use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, H128, H256, Space, U256};
+use cfx_types::{Address, AddressWithSpace, H128, H256, Space, U256};
 use primitives::log_entry::LocalizedLogEntry;
-use thiserror::Error;
 use tokio::{
   runtime::Handle,
   sync::{OwnedMutexGuard, mpsc, oneshot, watch},
@@ -36,20 +25,18 @@ use tokio::{
 
 use crate::{
   StateDumpError,
-  chain::{EspaceBlockView, EspaceTransactionView},
   config::{MiningMode, NodeConfig},
   logs::{FilterChanges, LogFilterInput, LogQueryError, PendingTransactionFilter},
   production_environment::{BlockTimestamp, ProductionTimeError},
-  runtime::RuntimeTraceError,
   runtime::{
     AccountPoolTransactions, ChainChange, CheckpointId, CoreEpochQueryError, EpochSelector,
-    EspaceBlockSelector, EspaceBlockSource, EspaceReceiptSource, EspaceTransactionSource,
-    FeeQueryError, LocalEspaceTransactionSource, PoolContent, PoolQueryScope,
-    PoolTransactionCounts, RuntimeCommitOutcome, RuntimeSimulationError, RuntimeTransactionError,
-    StateQueryError, StateSelector,
+    EspaceBlock, EspaceBlockReceipts, EspaceBlockSelector, EspaceReceipt, EspaceTransaction,
+    FeeQueryError, PoolContent, PoolQueryScope, PoolTransactionCounts, RuntimeCommitOutcome,
+    RuntimeSimulationError, RuntimeTraceError, RuntimeTransactionError, StateQueryError,
+    StateSelector,
   },
   signing::MessageSigningError,
-  state::{StateError, StateResult},
+  state::StateResult,
 };
 use xcfx_execution::{
   runtime_transaction::RuntimeTransaction,
@@ -65,7 +52,6 @@ use xcfx_fork::{
   fee_history::{FeeHistory, RewardPercentiles},
   service::ForkReadError,
 };
-use xcfx_rpc_client::EthereumBlock;
 
 use super::{
   Node, NodeError, NodeEvent, NodeInfo, NodeMetadata, NodeStartError, Observation,
@@ -248,13 +234,14 @@ impl Worker<'_> {
           index: call.index,
         };
         let result = self.execute_call(&cancellation, &call.cancellation, |worker| {
-          (call.task)(NodeCall {
+          let mut node_call = NodeCall {
             worker,
             id: call_id,
             message_cancel: &cancellation,
             call_cancel: &call.cancellation,
             auto_mine: &mut auto_mine,
-          })
+          };
+          (call.task)(&mut node_call)
         });
         results.push(result);
       }
@@ -475,65 +462,10 @@ impl Worker<'_> {
   }
 }
 
-/// A receipt captured during one node operation. Local results pin their epoch;
-/// remote results have already passed the fixed-prefix history checks.
-#[derive(Clone)]
-pub(crate) enum EspaceReceipt {
-  Local(EspaceTransactionView),
-  Fork(Arc<EthereumReceipt>),
-}
-
-pub(crate) enum EspaceBlock {
-  Local(EspaceBlockView),
-  Fork(Arc<EthereumBlock>),
-}
-
-pub(crate) enum EspaceTransaction {
-  Pool(RuntimeTransaction),
-  Local(EspaceTransactionView),
-  Fork(Arc<EthereumTransaction>),
-}
-
-pub(crate) enum EspaceBlockReceipts {
-  Local(EspaceBlockView),
-  Fork(Arc<[EthereumReceipt]>),
-}
-
-fn capture_local_espace_transaction(source: LocalEspaceTransactionSource<'_>) -> EspaceTransaction {
-  match source {
-    LocalEspaceTransactionSource::Pool(transaction) => EspaceTransaction::Pool(transaction.clone()),
-    LocalEspaceTransactionSource::Mined(transaction) => EspaceTransaction::Local(transaction),
-  }
-}
-
-fn capture_espace_transaction(
-  source: Option<EspaceTransactionSource<'_>>,
-) -> Result<Option<EspaceTransaction>, ForkReadError> {
-  match source {
-    None => Ok(None),
-    Some(EspaceTransactionSource::Local(source)) => {
-      Ok(Some(capture_local_espace_transaction(source)))
-    }
-    Some(EspaceTransactionSource::Fork { client, hash }) => Ok(
-      client
-        .espace_transaction_by_hash(hash)?
-        .map(EspaceTransaction::Fork),
-    ),
-  }
-}
-
-#[derive(Debug, Error)]
-pub(crate) enum NativeNonceError {
-  #[error("{0}")]
-  Network(UnexpectedRpcAddressNetwork),
-  #[error(transparent)]
-  State(#[from] StateError),
-}
-
-/// Access to one operation after its cancellation and health checks have passed.
-/// Methods consume this capability so a task cannot start another operation
-/// without going through the worker's boundaries again. No Runtime borrow escapes.
-pub(crate) struct NodeCall<'call, 'worker> {
+/// Scoped access to the node execution thread after cancellation and health
+/// checks have passed. Read methods take `&self`, mutating methods take
+/// `&mut self`, and no `Runtime` borrow escapes the closure.
+pub struct NodeCall<'call, 'worker> {
   worker: &'call mut Worker<'worker>,
   id: CallId,
   message_cancel: &'call Cancellation,
@@ -543,7 +475,7 @@ pub(crate) struct NodeCall<'call, 'worker> {
 
 impl NodeCall<'_, '_> {
   pub(super) fn spawn_state_save(
-    self,
+    &mut self,
     path: PathBuf,
     guard: OwnedMutexGuard<()>,
     preserve: bool,
@@ -551,36 +483,47 @@ impl NodeCall<'_, '_> {
     self.worker.node.spawn_state_save(path, guard, preserve)
   }
 
-  pub(crate) fn info(self) -> NodeInfo {
+  /// Active Conflux network ID of this node at the current operation boundary.
+  pub fn network_id(&self) -> u64 {
+    self.worker.node.runtime().network_id()
+  }
+
+  /// Active CIP-37 address network of this node at the current operation boundary.
+  pub fn network(&self) -> Network {
+    network(self.network_id())
+  }
+
+  pub fn info(&self) -> NodeInfo {
     self.worker.node.info(self.worker.scheduler.mode())
   }
 
-  pub(crate) fn metadata(self) -> NodeMetadata {
+  pub(crate) fn metadata(&self) -> NodeMetadata {
     self.worker.node.metadata()
   }
 
-  pub(crate) fn accounts(self, space: Space) -> Vec<Address> {
+  pub fn accounts(&self, space: Space) -> Vec<Address> {
     self.worker.node.runtime().accounts(space).collect()
   }
 
-  pub(crate) fn sign_message(
-    self,
+  pub fn sign_message(
+    &self,
     address: AddressWithSpace,
     message: &[u8],
   ) -> Result<cfxkey::Signature, MessageSigningError> {
     self.worker.node.runtime().sign_message(address, message)
   }
 
-  pub(crate) fn sign_typed_data(
-    self,
+  pub fn sign_typed_data(
+    &self,
     address: Address,
     data: &TypedData,
   ) -> Result<cfxkey::Signature, MessageSigningError> {
     self.worker.node.runtime().sign_typed_data(address, data)
   }
+
   /// Orders one connection observation change against this thread's facts.
   /// The IO consumer applies it before processing any subsequent fact.
-  pub(crate) fn observation_boundary(self, request: ObservationRequest) {
+  pub(crate) fn observation_boundary(&self, request: ObservationRequest) {
     let runtime = self.worker.node.runtime();
     let result = match request {
       ObservationRequest::Chain => Ok(Observation::Chain {
@@ -605,69 +548,66 @@ impl NodeCall<'_, '_> {
   }
 
   pub(crate) fn logs(
-    self,
+    &self,
     input: LogFilterInput,
-  ) -> Result<(Network, Vec<LocalizedLogEntry>), LogQueryError> {
-    let runtime = self.worker.node.runtime();
-    Ok((network(runtime.network_id()), runtime.query_logs(input)?))
+  ) -> Result<Vec<LocalizedLogEntry>, LogQueryError> {
+    self.worker.node.runtime().query_logs(input)
   }
 
-  pub(crate) fn new_log_filter(self, input: LogFilterInput) -> Result<H128, LogQueryError> {
+  pub(crate) fn new_log_filter(&mut self, input: LogFilterInput) -> Result<H128, LogQueryError> {
     self
       .worker
       .filters
       .new_logs(self.worker.node.runtime(), input)
   }
 
-  pub(crate) fn new_block_filter(self, space: Space) -> H128 {
+  pub(crate) fn new_block_filter(&mut self, space: Space) -> H128 {
     self
       .worker
       .filters
       .new_blocks(self.worker.node.runtime(), space)
   }
 
-  pub(crate) fn new_pending_transaction_filter(self, kind: PendingTransactionFilter) -> H128 {
+  pub(crate) fn new_pending_transaction_filter(&mut self, kind: PendingTransactionFilter) -> H128 {
     self.worker.filters.new_pending(kind)
   }
 
   pub(crate) fn filter_changes(
-    self,
+    &mut self,
     space: Space,
     id: H128,
-  ) -> Result<(Network, FilterChanges), LogQueryError> {
-    let runtime = self.worker.node.runtime();
-    Ok((
-      network(runtime.network_id()),
-      self.worker.filters.changes(runtime, space, id)?,
-    ))
+  ) -> Result<FilterChanges, LogQueryError> {
+    self
+      .worker
+      .filters
+      .changes(self.worker.node.runtime(), space, id)
   }
 
   pub(crate) fn filter_logs(
-    self,
+    &mut self,
     space: Space,
     id: H128,
-  ) -> Result<(Network, Vec<LocalizedLogEntry>), LogQueryError> {
-    let runtime = self.worker.node.runtime();
-    Ok((
-      network(runtime.network_id()),
-      self.worker.filters.logs(runtime, space, id)?,
-    ))
+  ) -> Result<Vec<LocalizedLogEntry>, LogQueryError> {
+    self
+      .worker
+      .filters
+      .logs(self.worker.node.runtime(), space, id)
   }
 
-  pub(crate) fn uninstall_filter(self, space: Space, id: H128) -> bool {
+  pub(crate) fn uninstall_filter(&mut self, space: Space, id: H128) -> bool {
     self.worker.filters.uninstall(space, id)
   }
 
-  pub(crate) fn create_checkpoint(self) -> CheckpointId {
+  pub fn create_checkpoint(&mut self) -> CheckpointId {
     self.worker.node.runtime_mut().create_checkpoint()
   }
 
-  pub(crate) fn revert_to_checkpoint_sequence(self, sequence: u64) -> Option<Arc<ChainChange>> {
+  pub fn revert_to_checkpoint_sequence(&mut self, sequence: u64) -> bool {
     let id = self.worker.node.runtime().checkpoint_id(sequence);
     self.revert_to_checkpoint(id)
   }
 
-  pub(crate) fn revert_to_checkpoint(self, id: CheckpointId) -> Option<Arc<ChainChange>> {
+  pub fn revert_to_checkpoint(&mut self, id: CheckpointId) -> bool {
     let old = self
       .worker
       .node
@@ -675,7 +615,9 @@ impl NodeCall<'_, '_> {
       .pool_transactions()
       .map(|tx| tx.hash())
       .collect::<std::collections::HashSet<_>>();
-    let change = self.worker.node.runtime_mut().revert_to_checkpoint(id)?;
+    let Some(change) = self.worker.node.runtime_mut().revert_to_checkpoint(id) else {
+      return false;
+    };
     let inserted = self
       .worker
       .node
@@ -684,27 +626,26 @@ impl NodeCall<'_, '_> {
       .filter(|tx| !old.contains(&tx.hash()))
       .cloned()
       .collect();
-    Some(self.worker.history_changed(self.id, change, inserted))
+    self.worker.history_changed(self.id, change, inserted);
+    true
   }
 
-  pub(crate) fn reset(self) -> Arc<ChainChange> {
+  pub fn reset(&mut self) {
     let change = self.worker.node.reset();
-    self.worker.history_changed(self.id, change, Vec::new())
+    self.worker.history_changed(self.id, change, Vec::new());
   }
 
-  pub(crate) fn reset_to_fork(
-    self,
-    request: ResetForkRequest,
-  ) -> Result<Arc<ChainChange>, ResetError> {
+  pub fn reset_to_fork(&mut self, request: ResetForkRequest) -> Result<(), ResetError> {
     let change = self.worker.node.reset_to_fork(request)?;
-    Ok(self.worker.history_changed(self.id, change, Vec::new()))
+    self.worker.history_changed(self.id, change, Vec::new());
+    Ok(())
   }
 
-  pub(crate) fn increase_time(self, increment: u64) -> Result<i64, ProductionTimeError> {
+  pub fn increase_time(&mut self, increment: u64) -> Result<i64, ProductionTimeError> {
     self.worker.node.runtime_mut().increase_time(increment)
   }
 
-  pub(crate) fn set_next_block_timestamp(self, timestamp: u64) -> Result<(), ProductionTimeError> {
+  pub fn set_next_block_timestamp(&mut self, timestamp: u64) -> Result<(), ProductionTimeError> {
     self
       .worker
       .node
@@ -712,7 +653,7 @@ impl NodeCall<'_, '_> {
       .set_next_block_timestamp(timestamp)
   }
 
-  pub(crate) fn set_block_timestamp_interval(self, interval: u64) {
+  pub fn set_block_timestamp_interval(&mut self, interval: u64) {
     self
       .worker
       .node
@@ -720,7 +661,7 @@ impl NodeCall<'_, '_> {
       .set_block_timestamp_interval(interval);
   }
 
-  pub(crate) fn remove_block_timestamp_interval(self) -> bool {
+  pub fn remove_block_timestamp_interval(&mut self) -> bool {
     self
       .worker
       .node
@@ -728,16 +669,16 @@ impl NodeCall<'_, '_> {
       .remove_block_timestamp_interval()
   }
 
-  pub(crate) fn espace_chain_id(self) -> u32 {
+  pub fn espace_chain_id(&self) -> u32 {
     self.worker.node.runtime().espace_chain_id()
   }
 
-  pub(crate) fn espace_gas_price(self) -> U256 {
+  pub fn espace_gas_price(&self) -> U256 {
     self.worker.node.runtime().espace_gas_price()
   }
 
-  pub(crate) fn espace_fee_history(
-    self,
+  pub fn espace_fee_history(
+    &self,
     block_count: u64,
     newest_block: EspaceBlockSelector,
     reward_percentiles: RewardPercentiles,
@@ -749,31 +690,31 @@ impl NodeCall<'_, '_> {
       .espace_fee_history(block_count, newest_block, &reward_percentiles)
   }
 
-  pub(crate) fn espace_max_priority_fee_per_gas(self) -> Result<U256, FeeQueryError> {
+  pub fn espace_max_priority_fee_per_gas(&self) -> Result<U256, FeeQueryError> {
     self.worker.node.runtime().espace_max_priority_fee_per_gas()
   }
 
-  pub(crate) fn best_block_hash(self) -> H256 {
+  pub fn best_block_hash(&self) -> H256 {
     self.worker.node.runtime().best_block_hash()
   }
 
-  pub(crate) fn epoch_height(self, epoch: EpochSelector) -> u64 {
+  pub fn epoch_height(&self, epoch: EpochSelector) -> u64 {
     self.worker.node.runtime().epoch_height(epoch)
   }
 
-  pub(crate) fn core_epoch_number(self, epoch: EpochSelector) -> Option<u64> {
+  pub fn core_epoch_number(&self, epoch: EpochSelector) -> Option<u64> {
     self.worker.node.runtime().core_epoch_number(epoch)
   }
 
-  pub(crate) fn core_blocks_by_epoch(
-    self,
+  pub fn core_blocks_by_epoch(
+    &self,
     epoch: EpochSelector,
   ) -> Result<Arc<[H256]>, CoreEpochQueryError> {
     self.worker.node.runtime().core_blocks_by_epoch(epoch)
   }
 
-  pub(crate) fn core_skipped_blocks_by_epoch(
-    self,
+  pub fn core_skipped_blocks_by_epoch(
+    &self,
     epoch: EpochSelector,
   ) -> Result<Arc<[H256]>, CoreEpochQueryError> {
     self
@@ -783,8 +724,8 @@ impl NodeCall<'_, '_> {
       .core_skipped_blocks_by_epoch(epoch)
   }
 
-  pub(crate) fn espace_balance_at(
-    self,
+  pub fn espace_balance_at(
+    &self,
     address: Address,
     selector: StateSelector,
   ) -> Result<U256, StateQueryError> {
@@ -795,8 +736,8 @@ impl NodeCall<'_, '_> {
       .espace_balance_at(address, selector)
   }
 
-  pub(crate) fn espace_nonce_at(
-    self,
+  pub fn espace_nonce_at(
+    &self,
     address: Address,
     selector: StateSelector,
   ) -> Result<U256, StateQueryError> {
@@ -807,20 +748,20 @@ impl NodeCall<'_, '_> {
       .espace_nonce_at(address, selector)
   }
 
-  pub(crate) fn espace_pending_nonce(self, address: Address) -> StateResult<U256> {
+  pub fn espace_pending_nonce(&self, address: Address) -> StateResult<U256> {
     self.worker.node.runtime().espace_pending_nonce(address)
   }
 
-  pub(crate) fn espace_code_at(
-    self,
+  pub fn espace_code_at(
+    &self,
     address: Address,
     selector: StateSelector,
   ) -> Result<Arc<Vec<u8>>, StateQueryError> {
     self.worker.node.runtime().espace_code_at(address, selector)
   }
 
-  pub(crate) fn espace_storage_at(
-    self,
+  pub fn espace_storage_at(
+    &self,
     address: Address,
     position: H256,
     selector: StateSelector,
@@ -833,30 +774,26 @@ impl NodeCall<'_, '_> {
   }
 
   pub(crate) fn espace_block(
-    self,
+    &self,
     selector: EspaceBlockSelector,
     full_transactions: bool,
   ) -> Result<Option<EspaceBlock>, ForkReadError> {
-    match self.worker.node.runtime().espace_block_source(selector) {
-      None => Ok(None),
-      Some(EspaceBlockSource::Local(block)) => Ok(Some(EspaceBlock::Local(block))),
-      Some(EspaceBlockSource::Fork { client, selector }) => Ok(
-        client
-          .espace_block(selector, full_transactions)?
-          .map(EspaceBlock::Fork),
-      ),
-    }
+    self
+      .worker
+      .node
+      .runtime()
+      .espace_block(selector, full_transactions)
   }
 
   pub(crate) fn espace_transaction_by_hash(
-    self,
+    &self,
     hash: H256,
   ) -> Result<Option<EspaceTransaction>, ForkReadError> {
-    capture_espace_transaction(self.worker.node.runtime().espace_transaction_source(hash))
+    self.worker.node.runtime().espace_transaction_by_hash(hash)
   }
 
   pub(crate) fn espace_transaction_by_sender_and_nonce(
-    self,
+    &self,
     address: Address,
     nonce: U256,
   ) -> Option<EspaceTransaction> {
@@ -865,53 +802,38 @@ impl NodeCall<'_, '_> {
       .node
       .runtime()
       .espace_transaction_by_sender_and_nonce(address, nonce)
-      .map(capture_local_espace_transaction)
   }
 
   pub(crate) fn espace_transaction_by_block_and_index(
-    self,
+    &self,
     selector: EspaceBlockSelector,
     index: usize,
   ) -> Result<Option<EspaceTransaction>, ForkReadError> {
-    match self.worker.node.runtime().espace_block_source(selector) {
-      None => Ok(None),
-      Some(EspaceBlockSource::Local(block)) => {
-        Ok(block.transaction_at(index).map(EspaceTransaction::Local))
-      }
-      Some(EspaceBlockSource::Fork { client, selector }) => Ok(
-        client
-          .espace_transaction_by_block_and_index(selector, index)?
-          .map(EspaceTransaction::Fork),
-      ),
-    }
+    self
+      .worker
+      .node
+      .runtime()
+      .espace_transaction_by_block_and_index(selector, index)
   }
 
   pub(crate) fn espace_block_receipts(
-    self,
+    &self,
     selector: EspaceBlockSelector,
   ) -> Result<Option<EspaceBlockReceipts>, ForkReadError> {
-    match self.worker.node.runtime().espace_block_source(selector) {
-      None => Ok(None),
-      Some(EspaceBlockSource::Local(block)) => Ok(Some(EspaceBlockReceipts::Local(block))),
-      Some(EspaceBlockSource::Fork { client, selector }) => Ok(
-        client
-          .espace_block_receipts(selector)?
-          .map(EspaceBlockReceipts::Fork),
-      ),
-    }
+    self.worker.node.runtime().espace_block_receipts(selector)
   }
 
-  pub(crate) fn pool_transaction_counts(self, space: Space) -> StateResult<PoolTransactionCounts> {
+  pub(crate) fn pool_transaction_counts(&self, space: Space) -> StateResult<PoolTransactionCounts> {
     self.worker.node.runtime().pool_transaction_counts(space)
   }
 
-  pub(crate) fn pool_content(self, scope: PoolQueryScope) -> StateResult<PoolContent> {
+  pub(crate) fn pool_content(&self, scope: PoolQueryScope) -> StateResult<PoolContent> {
     self.worker.node.runtime().pool_content(scope)
   }
 
   /// Captures owned pool results before automatic mining or another message can run.
   pub(crate) fn pool_account_transactions(
-    self,
+    &self,
     address: AddressWithSpace,
     start_nonce: Option<U256>,
     limit: usize,
@@ -929,20 +851,18 @@ impl NodeCall<'_, '_> {
   /// # Errors
   /// Propagates remote read failures; an unavailable local receipt never triggers IO.
   pub(crate) fn espace_transaction_receipt_by_hash(
-    self,
+    &self,
     hash: &H256,
   ) -> Result<Option<EspaceReceipt>, ForkReadError> {
-    match self.worker.node.runtime().espace_receipt_source(hash) {
-      None => Ok(None),
-      Some(EspaceReceiptSource::Local(transaction)) => Ok(Some(EspaceReceipt::Local(transaction))),
-      Some(EspaceReceiptSource::Fork { client, hash }) => {
-        Ok(client.espace_receipt(hash)?.map(EspaceReceipt::Fork))
-      }
-    }
+    self
+      .worker
+      .node
+      .runtime()
+      .espace_transaction_receipt_by_hash(hash)
   }
 
-  pub(crate) fn submit_raw_transaction(
-    self,
+  pub fn submit_raw_transaction(
+    &mut self,
     raw: &[u8],
     space: Space,
   ) -> Result<H256, RuntimeTransactionError> {
@@ -954,8 +874,8 @@ impl NodeCall<'_, '_> {
     Ok(self.transaction_admitted(hash))
   }
 
-  pub(crate) fn submit_transaction_request(
-    self,
+  pub fn submit_transaction_request(
+    &mut self,
     request: TransactionRequest,
   ) -> Result<H256, RuntimeTransactionError> {
     let hash = self
@@ -966,7 +886,7 @@ impl NodeCall<'_, '_> {
     Ok(self.transaction_admitted(hash))
   }
 
-  fn transaction_admitted(self, hash: H256) -> H256 {
+  fn transaction_admitted(&mut self, hash: H256) -> H256 {
     let transaction = self
       .worker
       .node
@@ -979,38 +899,15 @@ impl NodeCall<'_, '_> {
     hash
   }
 
-  pub(crate) fn sign_transaction_request(
-    self,
+  pub fn sign_transaction_request(
+    &self,
     request: TransactionRequest,
   ) -> Result<Vec<u8>, RuntimeTransactionError> {
     self.worker.node.runtime().sign_transaction_request(request)
   }
 
-  fn native_address(&self, address: RpcAddress) -> Result<Address, UnexpectedRpcAddressNetwork> {
-    let network = match self.worker.node.runtime().network_id() {
-      1 => Network::Test,
-      1029 => Network::Main,
-      id => Network::Id(id),
-    };
-    check_rpc_address_network(Some(address.network), &network)?;
-    Ok(address.hex_address)
-  }
-
-  pub(crate) fn native_pending_nonce(self, address: RpcAddress) -> Result<U256, NativeNonceError> {
-    let address = self
-      .native_address(address)
-      .map_err(NativeNonceError::Network)?;
-    Ok(
-      self
-        .worker
-        .node
-        .runtime()
-        .pending_nonce(address.with_native_space())?,
-    )
-  }
-
-  pub(crate) fn espace_call(
-    self,
+  pub fn espace_call(
+    &self,
     request: TransactionRequest,
     selector: StateSelector,
     overrides: SimulationOverrides,
@@ -1022,8 +919,8 @@ impl NodeCall<'_, '_> {
       .espace_call(request, selector, overrides)
   }
 
-  pub(crate) fn espace_estimate_gas(
-    self,
+  pub fn espace_estimate_gas(
+    &self,
     request: TransactionRequest,
     selector: StateSelector,
     overrides: SimulationOverrides,
@@ -1035,8 +932,8 @@ impl NodeCall<'_, '_> {
       .espace_estimate_gas(request, selector, overrides)
   }
 
-  pub(crate) fn espace_create_access_list(
-    self,
+  pub fn espace_create_access_list(
+    &self,
     request: TransactionRequest,
     selector: StateSelector,
     overrides: SimulationOverrides,
@@ -1048,8 +945,8 @@ impl NodeCall<'_, '_> {
       .espace_create_access_list(request, selector, overrides)
   }
 
-  pub(crate) fn espace_debug_trace_call(
-    self,
+  pub fn espace_debug_trace_call(
+    &self,
     request: TransactionRequest,
     selector: StateSelector,
     overrides: SimulationOverrides,
@@ -1063,7 +960,7 @@ impl NodeCall<'_, '_> {
   }
 
   pub(crate) fn espace_debug_trace_transaction(
-    self,
+    &self,
     tx_hash: H256,
     tracer: GethTracer,
   ) -> Result<GethTraceOutput, RuntimeTraceError> {
@@ -1075,7 +972,7 @@ impl NodeCall<'_, '_> {
   }
 
   pub(crate) fn espace_debug_trace_block(
-    self,
+    &self,
     selector: EspaceBlockSelector,
     tracer: GethTracer,
   ) -> Result<Vec<BlockTraceResult>, RuntimeTraceError> {
@@ -1087,21 +984,21 @@ impl NodeCall<'_, '_> {
   }
 
   pub(crate) fn espace_trace_transaction(
-    self,
+    &self,
     tx_hash: H256,
   ) -> Result<Option<Vec<EspaceLocalizedTrace>>, RuntimeTraceError> {
     self.worker.node.runtime().espace_trace_transaction(tx_hash)
   }
 
   pub(crate) fn espace_trace_block(
-    self,
+    &self,
     selector: EspaceBlockSelector,
   ) -> Result<Option<Vec<EspaceLocalizedTrace>>, RuntimeTraceError> {
     self.worker.node.runtime().espace_trace_block(selector)
   }
 
-  pub(crate) fn espace_trace_call(
-    self,
+  pub fn espace_trace_call(
+    &self,
     request: TransactionRequest,
     selector: StateSelector,
     overrides: SimulationOverrides,
@@ -1114,37 +1011,37 @@ impl NodeCall<'_, '_> {
   }
 
   pub(crate) fn core_trace_transaction(
-    self,
+    &self,
     tx_hash: H256,
   ) -> Result<Option<Vec<CoreLocalizedTrace>>, RuntimeTraceError> {
     self.worker.node.runtime().core_trace_transaction(tx_hash)
   }
 
   pub(crate) fn core_trace_block(
-    self,
+    &self,
     block_hash: H256,
   ) -> Result<Option<Vec<CoreLocalizedTrace>>, RuntimeTraceError> {
     self.worker.node.runtime().core_trace_block(block_hash)
   }
 
   pub(crate) fn core_trace_epoch(
-    self,
+    &self,
     selector: EpochSelector,
   ) -> Result<Option<Vec<CoreLocalizedTrace>>, RuntimeTraceError> {
     self.worker.node.runtime().core_trace_epoch(selector)
   }
 
-  pub(crate) fn mine(self, request: MineRequest) -> MiningOutcome {
+  pub fn mine(&mut self, request: MineRequest) -> MiningOutcome {
     self
       .worker
       .mine(request, self.id, self.message_cancel, self.call_cancel)
   }
 
-  pub(crate) fn mining_mode(self) -> MiningMode {
+  pub fn mining_mode(&self) -> MiningMode {
     self.worker.scheduler.mode()
   }
 
-  pub(crate) fn set_automine(self, enabled: bool) -> MiningMode {
+  pub fn set_automine(&mut self, enabled: bool) -> MiningMode {
     let previous = self.worker.scheduler.mode();
     self.worker.scheduler.set_automine(enabled);
     let mode = self.worker.scheduler.mode();
@@ -1153,8 +1050,8 @@ impl NodeCall<'_, '_> {
   }
 
   /// Zero disables interval mining; positive values select interval mode.
-  pub(crate) fn set_interval_mining(
-    self,
+  pub fn set_interval_mining(
+    &mut self,
     interval: Duration,
   ) -> Result<MiningMode, InvalidMiningInterval> {
     self.worker.scheduler.set_interval(interval)?;

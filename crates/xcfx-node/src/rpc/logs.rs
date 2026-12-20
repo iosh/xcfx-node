@@ -135,8 +135,11 @@ pub(super) fn default_filter(space: Space) -> LogFilterInput {
 
 pub(super) fn get_logs(space: Space, input: LogFilterInput) -> Operation {
   Operation::on_node(
-    move |node| node.logs(input),
-    move |result| log_result(space, result),
+    move |node| {
+      let network = node.network();
+      (node.logs(input), network)
+    },
+    move |(result, network)| log_result(space, network, result),
   )
 }
 
@@ -153,16 +156,22 @@ pub(super) fn new_filter(space: Space, input: LogFilterInput) -> Operation {
 
 pub(super) fn filter_logs(space: Space, id: H128) -> Operation {
   Operation::on_node(
-    move |node| node.filter_logs(space, id),
-    move |result| log_result(space, result),
+    move |node| {
+      let network = node.network();
+      (node.filter_logs(space, id), network)
+    },
+    move |(result, network)| log_result(space, network, result),
   )
 }
 
 pub(super) fn filter_changes(space: Space, id: H128) -> Operation {
   Operation::on_node(
-    move |node| node.filter_changes(space, id),
-    move |result| {
-      let (network, changes) = result.map_err(|error| query_error(space, error))?;
+    move |node| {
+      let network = node.network();
+      (node.filter_changes(space, id), network)
+    },
+    move |(result, network)| {
+      let changes = result.map_err(|error| query_error(space, error))?;
       match changes {
         FilterChanges::Hashes(hashes) => Ok(json!(hashes)),
         FilterChanges::EspaceTransactions(transactions) => Ok(json!(
@@ -205,9 +214,10 @@ pub(super) fn filter_changes(space: Space, id: H128) -> Operation {
 
 fn log_result(
   space: Space,
-  result: Result<(Network, Vec<LocalizedLogEntry>), LogQueryError>,
+  network: Network,
+  result: Result<Vec<LocalizedLogEntry>, LogQueryError>,
 ) -> RpcResult {
-  let (network, logs) = result.map_err(|error| query_error(space, error))?;
+  let logs = result.map_err(|error| query_error(space, error))?;
   Ok(Value::Array(
     logs
       .into_iter()

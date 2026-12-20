@@ -15,7 +15,7 @@ pub(crate) enum BlockTimestamp {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
-pub(crate) enum ProductionTimeError {
+pub enum ProductionTimeError {
   #[error("next block timestamp {proposed} is lower than parent timestamp {parent}")]
   TimestampBeforeParent { proposed: u64, parent: u64 },
   #[error("block timestamp is outside the supported u64 range")]

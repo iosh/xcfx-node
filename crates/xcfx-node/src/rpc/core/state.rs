@@ -12,15 +12,19 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::{
-  node::CoreStateQueryError,
   rpc::{error::state_error, operation::RpcResult},
   runtime::StateQueryError,
 };
 use xcfx_fork::native_state;
 
-use super::{convert, error};
+use super::{
+  convert,
+  error::{self, CheckedError},
+};
 
-pub(super) fn encode_result<T: Serialize>(result: Result<T, CoreStateQueryError>) -> RpcResult {
+pub(super) fn encode_result<T: Serialize>(
+  result: Result<T, CheckedError<StateQueryError>>,
+) -> RpcResult {
   result.map(|value| json!(value)).map_err(error::state)
 }
 
@@ -28,25 +32,33 @@ pub(super) fn encode_global_result<T: Serialize>(result: Result<T, StateQueryErr
   result.map(|value| json!(value)).map_err(state_error)
 }
 
-pub(super) fn encode_code(result: Result<Arc<Vec<u8>>, CoreStateQueryError>) -> RpcResult {
+pub(super) fn encode_code(
+  result: Result<Arc<Vec<u8>>, CheckedError<StateQueryError>>,
+) -> RpcResult {
   result
     .map(|code| json!(Bytes::new(Arc::unwrap_or_clone(code))))
     .map_err(error::state)
 }
 
 pub(super) fn encode_admin(
-  result: Result<(Option<Address>, Network), CoreStateQueryError>,
+  (result, network): (
+    Result<Option<Address>, CheckedError<StateQueryError>>,
+    Network,
+  ),
 ) -> RpcResult {
-  let (admin, network) = result.map_err(error::state)?;
+  let admin = result.map_err(error::state)?;
   Ok(json!(
     admin.map(|address| convert::address(address, network))
   ))
 }
 
 pub(super) fn encode_account(
-  result: Result<(native_state::AccountInfo, Network), CoreStateQueryError>,
+  (result, network): (
+    Result<native_state::AccountInfo, CheckedError<StateQueryError>>,
+    Network,
+  ),
 ) -> RpcResult {
-  let (account, network) = result.map_err(error::state)?;
+  let account = result.map_err(error::state)?;
 
   Ok(json!(Account {
     address: convert::address(account.address, network),
@@ -61,9 +73,12 @@ pub(super) fn encode_account(
 }
 
 pub(super) fn encode_sponsor_info(
-  result: Result<(native_state::SponsorInfo, Network), CoreStateQueryError>,
+  (result, network): (
+    Result<native_state::SponsorInfo, CheckedError<StateQueryError>>,
+    Network,
+  ),
 ) -> RpcResult {
-  let (sponsor, network) = result.map_err(error::state)?;
+  let sponsor = result.map_err(error::state)?;
 
   Ok(json!(SponsorInfo {
     sponsor_for_gas: convert::address(sponsor.sponsor_for_gas, network),
@@ -128,7 +143,7 @@ pub(super) fn encode_vote_params(
 }
 
 pub(super) fn encode_balance_check(
-  result: Result<native_state::BalanceCheckResult, CoreStateQueryError>,
+  result: Result<native_state::BalanceCheckResult, CheckedError<StateQueryError>>,
 ) -> RpcResult {
   let check = result.map_err(error::state)?;
 

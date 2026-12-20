@@ -19,7 +19,7 @@ use super::{
 };
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) enum MineTiming {
+pub enum MineTiming {
   #[default]
   Default,
   /// Adds a time offset before each block in this request.
@@ -40,9 +40,9 @@ impl MineTiming {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct MineRequest {
-  pub(crate) blocks: u64,
-  pub(crate) timing: MineTiming,
+pub struct MineRequest {
+  pub blocks: u64,
+  pub timing: MineTiming,
 }
 
 impl Default for MineRequest {
@@ -54,7 +54,7 @@ impl Default for MineRequest {
   }
 }
 
-pub(crate) enum MiningOutcome {
+pub enum MiningOutcome {
   Complete,
   Interrupted {
     hashes: Vec<H256>,
@@ -63,7 +63,7 @@ pub(crate) enum MiningOutcome {
 }
 
 #[derive(Debug, Error)]
-pub(crate) enum MiningError {
+pub enum MiningError {
   #[error(transparent)]
   Production(#[from] RuntimeBlockProductionError),
   #[error(transparent)]
@@ -74,7 +74,7 @@ pub(crate) enum MiningError {
 
 #[derive(Clone, Copy, Debug, Error)]
 #[error("mining interval is outside the monotonic clock's supported range")]
-pub(crate) struct InvalidMiningInterval;
+pub struct InvalidMiningInterval;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum MiningCause {

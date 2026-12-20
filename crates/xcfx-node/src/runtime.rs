@@ -38,29 +38,27 @@ use cfx_statedb::global_params::TOTAL_GLOBAL_PARAMS;
 use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, H256, Space, U256};
 use epoch_positions::{ConfirmationDepths, derive_epoch_positions};
 pub(crate) use epoch_positions::{EpochPosition, EpochPositionSource, EpochPositions};
-pub(crate) use fees::FeeQueryError;
+pub use fees::FeeQueryError;
 use imbl::OrdMap;
-pub(crate) use mining::{BlockPreparationError, RuntimeBlockProductionError};
+pub use mining::{BlockPreparationError, RuntimeBlockProductionError};
 pub(crate) use pool::{
   AccountPoolTransactions, CorePoolStatus, PoolAccountInfo, PoolContent, PoolQueryScope,
   PoolTransactionCounts, PoolTransactionInfo, PoolTransactionStatus, QueuedReason,
 };
 use primitives::block::BlockHeight;
-pub use query::{ChainInfo, NodeLimits};
-pub(crate) use query::{
-  CheckpointInfo, CoreBlockSelectionError, CoreBlockSelector, CoreBlockSource,
-  CoreBlockWithPivotSource, CoreDebugTransactionsSource, CoreEpochQueryError,
-  CoreEpochReceiptsSource, CoreReceiptSource, CoreRewardSelectionError, CoreRewardSource,
-  CoreStorageRootError, CoreTransactionSource, EpochSelector, EspaceBlockSelector,
-  EspaceBlockSource, EspaceReceiptSource, EspaceTransactionSource, LocalEspaceTransactionSource,
-  StateQueryError, StateSelectionError, StateSelector,
+pub use query::{
+  ChainInfo, CheckpointInfo, CoreBlock, CoreBlockQueryError, CoreBlockRewards,
+  CoreBlockRewardsError, CoreBlockSelector, CoreDebugTransactions, CoreEpochQueryError,
+  CoreEpochReceipts, CoreReceipt, CoreStorageRootError, CoreTransaction, EpochSelector,
+  EspaceBlock, EspaceBlockReceipts, EspaceBlockSelector, EspaceReceipt, EspaceTransaction,
+  NodeLimits, StateQueryError, StateSelectionError, StateSelector, StateUnavailable,
 };
 pub(crate) use reorg::PoolDropReason;
 pub(crate) use reorg::{
   BlockRegistration, BlockTransactionInput, BranchBlockRequest, ChainChange, ChainChangeReason,
   ReorgError,
 };
-pub(crate) use simulation::RuntimeSimulationError;
+pub use simulation::RuntimeSimulationError;
 use std::{
   collections::BTreeMap,
   num::NonZeroUsize,
@@ -71,7 +69,7 @@ use std::{
 };
 use thiserror::Error;
 pub(crate) use trace::RuntimeTraceError;
-pub(crate) use transactions::RuntimeTransactionError;
+pub use transactions::RuntimeTransactionError;
 use xcfx_execution::{
   chain_spec::ChainSpec, runtime_transaction::RuntimeTransaction,
   transaction_validation::TransactionValidationContext,
@@ -94,14 +92,14 @@ fn allocate_runtime_instance_id() -> RuntimeInstanceId {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct CheckpointId {
+pub struct CheckpointId {
   runtime_instance_id: RuntimeInstanceId,
   sequence: u64,
 }
 
 impl CheckpointId {
   /// Returns the sequence in the originating Runtime's namespace.
-  pub(crate) const fn sequence(self) -> u64 {
+  pub const fn sequence(self) -> u64 {
     self.sequence
   }
 }

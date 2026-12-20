@@ -45,7 +45,7 @@ pub(super) fn simulation_env(
 }
 
 #[derive(Debug, Error)]
-pub(crate) enum RuntimeSimulationError {
+pub enum RuntimeSimulationError {
   #[error(transparent)]
   Selection(#[from] StateSelectionError),
   #[error(transparent)]
