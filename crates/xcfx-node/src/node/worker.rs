@@ -63,9 +63,9 @@ use xcfx_execution::{
 use xcfx_fork::{
   base::network,
   fee_history::{FeeHistory, RewardPercentiles},
-  rpc_client::EthereumBlock,
   service::ForkReadError,
 };
+use xcfx_rpc_client::EthereumBlock;
 
 use super::{
   Node, NodeError, NodeEvent, NodeInfo, NodeMetadata, NodeStartError, Observation,

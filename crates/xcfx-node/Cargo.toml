@@ -11,6 +11,7 @@ repository.workspace = true
 [dependencies]
 xcfx-execution.workspace = true
 xcfx-fork.workspace = true
+xcfx-rpc-client.workspace = true
 xcfx-state.workspace = true
 
 cfx-addr.workspace = true

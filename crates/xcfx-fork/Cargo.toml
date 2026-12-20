@@ -1,6 +1,6 @@
 [package]
 name = "xcfx-fork"
-description = "Remote Conflux fork baseline, RPC transport, read cache, and CoW state overlay"
+description = "Remote Conflux fork baseline, coalesced reads, cache, and CoW state overlay"
 publish = false
 version.workspace = true
 edition.workspace = true
@@ -12,9 +12,9 @@ repository.workspace = true
 test-support = []
 
 [dependencies]
+xcfx-rpc-client.workspace = true
 xcfx-state.workspace = true
 
-alloy-rpc-client.workspace = true
 alloy-transport.workspace = true
 cfx-addr.workspace = true
 cfx-internal-common.workspace = true
@@ -28,13 +28,12 @@ diem-types.workspace = true
 imbl.workspace = true
 keccak-hash.workspace = true
 primitives.workspace = true
-reqwest.workspace = true
-serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
 alloy-json-rpc = { version = "2.4.1", default-features = false }
+alloy-rpc-client.workspace = true
 hex-literal.workspace = true
 serde_json.workspace = true
 tower-service = "0.3"

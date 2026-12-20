@@ -63,6 +63,7 @@ impl ForkRpc {
     // Core accepts an epoch number, so the surrounding base checks bind this read.
     let response = self
       .rpc
+      .core()
       .cfx_fee_history(
         block_count.get().into(),
         EpochNumber::Num(newest_height.into()),

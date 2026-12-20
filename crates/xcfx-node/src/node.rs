@@ -59,11 +59,11 @@ use crate::{
 use xcfx_execution::chain_spec::{ChainIds, ChainSpec};
 use xcfx_fork::{
   base::{ForkBase, ForkEpoch, ForkLoadError, NetworkIdentity},
-  rpc_client::{ConfluxRpcClient, HttpRpcConfig},
   service::{
     ForkCacheConfig, ForkClient, ForkReadError, ForkReadTask, ForkRpc, HiddenWhitelistReadCallback,
   },
 };
+use xcfx_rpc_client::{ConfluxRpcClient, HttpRpcConfig};
 use xcfx_state::balance::BalanceChangeError;
 
 pub(crate) fn source_chain_ids(network: NetworkIdentity) -> ChainIds {

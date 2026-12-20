@@ -4,6 +4,7 @@ members = [
   "crates/xcfx-fork",
   "crates/xcfx-node",
   "crates/xcfx-node-napi",
+  "crates/xcfx-rpc-client",
   "crates/xcfx-state",
 ]
 resolver = "3"
@@ -25,6 +26,7 @@ strip = true
 [workspace.dependencies]
 xcfx-execution = { path = "crates/xcfx-execution" }
 xcfx-fork = { path = "crates/xcfx-fork" }
+xcfx-rpc-client = { path = "crates/xcfx-rpc-client" }
 xcfx-state = { path = "crates/xcfx-state" }
 cfx-bytes = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
 cfx-util-macros = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }

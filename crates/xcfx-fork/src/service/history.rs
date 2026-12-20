@@ -18,11 +18,12 @@ use cfx_rpc_eth_types::{
 use cfx_types::{Address, H256, Space, U256};
 use primitives::{BlockNumber, block::BlockHeight};
 
+use xcfx_rpc_client::EthereumBlock;
+
 use crate::{
   base::REWARD_EPOCH_DELAY,
   fee_history::{FeeHistoryRange, RewardPercentiles},
   native_state,
-  rpc_client::EthereumBlock,
 };
 
 use super::{ForkReadError, rpc::ForkRpc};
@@ -270,7 +271,7 @@ impl ForkRpc {
     hash: H256,
     require_pivot: bool,
   ) -> Result<Option<BlockHeight>, ForkReadError> {
-    let Some(metadata) = self.rpc.cfx_get_block_by_hash(hash).await? else {
+    let Some(metadata) = self.rpc.core().cfx_get_block_by_hash(hash, false).await? else {
       return Ok(None);
     };
     if metadata.hash != hash {

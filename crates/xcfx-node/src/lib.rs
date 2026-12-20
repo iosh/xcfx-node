@@ -32,7 +32,8 @@ pub use signing::{
 };
 pub use state_file::{StateDumpError, StateFileConfig, StateLoadError};
 pub use xcfx_execution::chain_spec::ChainIds;
-pub use xcfx_fork::{base::ForkEpoch, rpc_client::HttpRpcConfig, service::ForkCacheConfig};
+pub use xcfx_fork::{base::ForkEpoch, service::ForkCacheConfig};
+pub use xcfx_rpc_client::HttpRpcConfig;
 
 /// Identifies the Rust product code included in the current build.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -1,0 +1,22 @@
+[package]
+name = "xcfx-rpc-client"
+description = "HTTP/JSON-RPC client for Conflux Core Space, PoS, and eSpace endpoints"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+alloy-rpc-client.workspace = true
+alloy-transport.workspace = true
+cfx-rpc-cfx-types.workspace = true
+cfx-rpc-eth-types.workspace = true
+cfx-types.workspace = true
+primitives.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -21,7 +21,8 @@ use xcfx_execution::{
   runtime_transaction::{RuntimeTransaction, created_contract_address},
   simulation::{AccessListResult, TransactionEstimate},
 };
-use xcfx_fork::{rpc_client::EthereumBlock, service::ForkReadError};
+use xcfx_fork::service::ForkReadError;
+use xcfx_rpc_client::EthereumBlock;
 
 use super::error::{execution_error, fork_error, simulation_error, state_error, transaction_error};
 

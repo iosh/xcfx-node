@@ -27,7 +27,11 @@ impl ForkRpc {
     let hashes = self.load_block_hashes(epoch_height, pivot.hash).await?;
     let members: HashSet<_> = hashes.into_iter().collect();
     let expected_network = network(self.base.network.network_id);
-    let results = self.rpc.cfx_get_block_reward_info(epoch_height).await?;
+    let results = self
+      .rpc
+      .core()
+      .cfx_get_block_reward_info(EpochNumber::Num(epoch_height.into()))
+      .await?;
     let mut seen = HashSet::new();
     for reward in &results {
       if !members.contains(&reward.block_hash) || !seen.insert(reward.block_hash) {
@@ -59,6 +63,7 @@ impl ForkRpc {
     let ordered = self.load_block_hashes(epoch_height, pivot.hash).await?;
     let skipped = self
       .rpc
+      .core()
       .cfx_get_skipped_blocks_by_epoch(EpochNumber::Num(epoch_height.into()))
       .await?;
     let mut known: HashSet<_> = ordered.into_iter().collect();
@@ -88,7 +93,7 @@ impl ForkRpc {
     if self.load_historical_pivot(epoch_height).await?.hash != pivot {
       return Err(ForkReadError::PivotAssumption);
     }
-    let Some(metadata) = self.rpc.cfx_get_block_by_hash(hash).await? else {
+    let Some(metadata) = self.rpc.core().cfx_get_block_by_hash(hash, false).await? else {
       return Err(ForkReadError::PivotAssumption);
     };
     if metadata.hash != hash {
@@ -105,7 +110,7 @@ impl ForkRpc {
     &self,
     hash: H256,
   ) -> Result<Option<Transaction>, ForkReadError> {
-    let Some(transaction) = self.rpc.cfx_get_transaction_by_hash(hash).await? else {
+    let Some(transaction) = self.rpc.core().cfx_get_transaction_by_hash(hash).await? else {
       return Ok(None);
     };
     if transaction.hash != hash {
@@ -126,7 +131,8 @@ impl ForkRpc {
       };
     let metadata = self
       .rpc
-      .cfx_get_block_by_hash(block_hash)
+      .core()
+      .cfx_get_block_by_hash(block_hash, false)
       .await?
       .ok_or(ForkReadError::InvalidResponse("transaction block"))?;
     if metadata.hash != block_hash {
@@ -161,7 +167,7 @@ impl ForkRpc {
     &self,
     hash: H256,
   ) -> Result<Option<Receipt>, ForkReadError> {
-    let Some(receipt) = self.rpc.cfx_get_transaction_receipt(hash).await? else {
+    let Some(receipt) = self.rpc.core().cfx_get_transaction_receipt(hash).await? else {
       return Ok(None);
     };
     if receipt.transaction_hash != hash {
@@ -220,7 +226,7 @@ impl ForkRpc {
     let mut logs = Vec::new();
     for chunk in hashes.chunks(MAX_CORE_LOG_BLOCK_HASHES) {
       let mut previous: Option<(usize, U256)> = None;
-      for log in self.rpc.cfx_get_logs(chunk.to_vec()).await? {
+      for log in self.rpc.core().cfx_get_logs(chunk.to_vec()).await? {
         if log.epoch_number != Some(epoch_height.into()) {
           return Err(ForkReadError::InvalidResponse("Core log position"));
         }
@@ -268,7 +274,8 @@ impl ForkRpc {
       HistoryBlockId::Number(number) => {
         let Some(metadata) = self
           .rpc
-          .cfx_get_block_by_block_number(number.into())
+          .core()
+          .cfx_get_block_by_block_number(number.into(), false)
           .await?
         else {
           return Ok(None);
@@ -291,7 +298,7 @@ impl ForkRpc {
         Ok(block)
       }
       HistoryBlockId::Hash(hash) => {
-        let Some(metadata) = self.rpc.cfx_get_block_by_hash(hash).await? else {
+        let Some(metadata) = self.rpc.core().cfx_get_block_by_hash(hash, false).await? else {
           return Ok(None);
         };
         if metadata.hash != hash {

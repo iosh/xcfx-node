@@ -10,7 +10,8 @@ use reqwest::Url;
 use thiserror::Error;
 
 use crate::signing::AccountSource;
-use xcfx_fork::{base::ForkEpoch, rpc_client::HttpRpcConfig, service::ForkCacheConfig};
+use xcfx_fork::{base::ForkEpoch, service::ForkCacheConfig};
+use xcfx_rpc_client::HttpRpcConfig;
 
 /// Scheduling uses monotonic time, independently of block timestamp controls.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

@@ -10,11 +10,9 @@ use cfx_rpc_eth_types::{
 };
 use cfx_types::{BigEndianHash, H256, U256};
 use primitives::block::BlockHeight;
+use xcfx_rpc_client::EthereumBlock;
 
-use crate::{
-  fee_history::{FeeHistoryRange, RewardPercentiles},
-  rpc_client::EthereumBlock,
-};
+use crate::fee_history::{FeeHistoryRange, RewardPercentiles};
 
 use super::{
   EspaceStateQuery, ForkReadError, ForkRpc, HistoryBlockId, HistoryResult,
@@ -38,6 +36,7 @@ impl ForkRpc {
 
     let response = self
       .rpc
+      .espace()
       .eth_fee_history(
         block_count.get().into(),
         BlockId::Hash {
@@ -69,19 +68,19 @@ impl ForkRpc {
       hash: pivot.hash,
       require_canonical: Some(true),
     };
+    let espace = self.rpc.espace();
     Ok(match query {
       EspaceStateQuery::Balance(address) => {
-        HistoryResult::EspaceQuantity(self.rpc.eth_get_balance(address, block).await?)
+        HistoryResult::EspaceQuantity(espace.eth_get_balance(address, block).await?)
       }
       EspaceStateQuery::Nonce(address) => {
-        HistoryResult::EspaceQuantity(self.rpc.eth_get_transaction_count(address, block).await?)
+        HistoryResult::EspaceQuantity(espace.eth_get_transaction_count(address, block).await?)
       }
       EspaceStateQuery::Code(address) => {
-        HistoryResult::EspaceCode(Arc::new(self.rpc.eth_get_code(address, block).await?.0))
+        HistoryResult::EspaceCode(Arc::new(espace.eth_get_code(address, block).await?.0))
       }
       EspaceStateQuery::Storage { address, position } => HistoryResult::EspaceStorage(
-        self
-          .rpc
+        espace
           .eth_get_storage_at(address, position.into_uint(), block)
           .await?,
       ),
@@ -97,6 +96,7 @@ impl ForkRpc {
     };
     let receipts = self
       .rpc
+      .espace()
       .eth_get_block_receipts(BlockId::Hash {
         hash: block.header.hash,
         require_canonical: Some(true),
@@ -130,12 +130,14 @@ impl ForkRpc {
       HistoryBlockId::Epoch(height) | HistoryBlockId::Number(height) => {
         self
           .rpc
+          .espace()
           .eth_get_block_by_number(height.into(), full_transactions)
           .await?
       }
       HistoryBlockId::Hash(hash) => {
         self
           .rpc
+          .espace()
           .eth_get_block_by_hash(hash, full_transactions)
           .await?
       }
@@ -200,6 +202,7 @@ impl ForkRpc {
     let index = U256::from(index);
     let transaction = self
       .rpc
+      .espace()
       .eth_get_transaction_by_block_hash_and_index(block.header.hash, index)
       .await?
       .ok_or(ForkReadError::InvalidResponse("eSpace block transaction"))?;
@@ -219,7 +222,7 @@ impl ForkRpc {
     &self,
     hash: H256,
   ) -> Result<Option<EthereumTransaction>, ForkReadError> {
-    let Some(transaction) = self.rpc.eth_get_transaction_by_hash(hash).await? else {
+    let Some(transaction) = self.rpc.espace().eth_get_transaction_by_hash(hash).await? else {
       return Ok(None);
     };
     if transaction.hash != hash {
@@ -260,7 +263,7 @@ impl ForkRpc {
     &self,
     hash: H256,
   ) -> Result<Option<EthereumReceipt>, ForkReadError> {
-    let Some(receipt) = self.rpc.eth_get_transaction_receipt(hash).await? else {
+    let Some(receipt) = self.rpc.espace().eth_get_transaction_receipt(hash).await? else {
       return Ok(None);
     };
     if receipt.transaction_hash != hash {
@@ -290,7 +293,7 @@ impl ForkRpc {
     epoch_height: BlockHeight,
   ) -> Result<Vec<EthereumLog>, ForkReadError> {
     let pivot = self.load_historical_pivot(epoch_height).await?;
-    let logs = self.rpc.eth_get_logs(pivot.hash).await?;
+    let logs = self.rpc.espace().eth_get_logs(pivot.hash).await?;
     if logs.iter().any(|log| {
       log.block_number.as_u64() != epoch_height || log.block_hash != pivot.hash || log.removed
     }) {

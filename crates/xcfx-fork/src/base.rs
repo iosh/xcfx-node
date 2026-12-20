@@ -14,8 +14,7 @@ use cfx_types::{Address, H256, SpaceMap, U256, U512};
 use diem_types::block_info::PivotBlockDecision;
 use primitives::{BlockNumber, block::BlockHeight, pos::PosBlockId};
 use thiserror::Error;
-
-use crate::rpc_client::ConfluxRpcClient;
+use xcfx_rpc_client::ConfluxRpcClient;
 
 /// Number of epochs between block execution and PoW reward settlement.
 pub const REWARD_EPOCH_DELAY: u64 = 12;
@@ -135,7 +134,7 @@ pub async fn load_fork_base(
   epoch: ForkEpoch,
   era_epoch_count: Option<NonZeroU64>,
 ) -> Result<ForkBase, ForkLoadError> {
-  let status = rpc.cfx_get_status().await?;
+  let status = rpc.core().cfx_get_status().await?;
   // Conflux exposes its u32 chain IDs as U64 RPC quantities.
   let chain_id = u32::try_from(status.chain_id.as_u64())
     .map_err(|_| ForkLoadError::invalid("RPC field chainId exceeds u32 range"))?;
@@ -194,6 +193,7 @@ pub async fn load_fork_base(
     .map_err(|_| ForkLoadError::invalid("Core timestamp exceeds u64 range"))?;
 
   let espace = rpc
+    .espace()
     .eth_get_block_by_number(epoch_height.into(), false)
     .await?
     .ok_or_else(|| ForkLoadError::invalid(format!("missing eSpace block at epoch {epoch_height}")))?
@@ -250,9 +250,13 @@ async fn load_pos_metadata(
   rpc: &ConfluxRpcClient,
   reference: PosBlockId,
 ) -> Result<(u64, PivotBlockDecision), ForkLoadError> {
-  let pos = rpc.pos_get_block_by_hash(reference).await?.ok_or_else(|| {
-    ForkLoadError::invalid(format!("missing PoS block for reference {reference:?}"))
-  })?;
+  let pos = rpc
+    .core()
+    .pos_get_block_by_hash(reference)
+    .await?
+    .ok_or_else(|| {
+      ForkLoadError::invalid(format!("missing PoS block for reference {reference:?}"))
+    })?;
   let pivot_decision = pos
     .pivot_decision
     .ok_or_else(|| ForkLoadError::invalid("missing PoS pivotDecision"))?;
@@ -271,7 +275,8 @@ async fn load_pivot(
   epoch_height: BlockHeight,
 ) -> Result<CoreBlock, ForkLoadError> {
   rpc
-    .cfx_get_block_by_epoch_number(EpochNumber::Num(epoch_height.into()))
+    .core()
+    .cfx_get_block_by_epoch_number(EpochNumber::Num(epoch_height.into()), false)
     .await?
     .ok_or_else(|| ForkLoadError::invalid(format!("missing Core pivot at epoch {epoch_height}")))
 }

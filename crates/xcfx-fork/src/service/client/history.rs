@@ -12,11 +12,11 @@ use cfx_rpc_eth_types::{
 use cfx_types::{Address, AddressSpaceUtil, H256, Space, U256};
 use primitives::block::BlockHeight;
 use tokio::sync::oneshot;
+use xcfx_rpc_client::EthereumBlock;
 
 use crate::{
   fee_history::{FeeHistoryRange, RewardPercentiles},
   native_state,
-  rpc_client::EthereumBlock,
   service::{
     ForkReadError,
     history::{CoreStateQuery, EspaceStateQuery, HistoryBlockId, HistoryQuery, HistoryResult},

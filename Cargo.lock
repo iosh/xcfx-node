@@ -7436,12 +7436,11 @@ dependencies = [
  "imbl",
  "keccak-hash",
  "primitives",
- "reqwest",
- "serde",
  "serde_json",
  "thiserror 2.0.20",
  "tokio",
  "tower-service",
+ "xcfx-rpc-client",
  "xcfx-state",
 ]
 
@@ -7495,6 +7494,7 @@ dependencies = [
  "tracing-appender",
  "xcfx-execution",
  "xcfx-fork",
+ "xcfx-rpc-client",
  "xcfx-state",
 ]
 
@@ -7510,6 +7510,21 @@ dependencies = [
  "napi-derive",
  "openssl",
  "xcfx-node",
+]
+
+[[package]]
+name = "xcfx-rpc-client"
+version = "0.0.0"
+dependencies = [
+ "alloy-rpc-client",
+ "alloy-transport",
+ "cfx-rpc-cfx-types",
+ "cfx-rpc-eth-types",
+ "cfx-types",
+ "primitives",
+ "reqwest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

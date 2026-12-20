@@ -31,7 +31,7 @@ impl ForkRpc {
     &self,
     hash: H256,
   ) -> Result<Option<Vec<WrapTransaction>>, ForkReadError> {
-    let Some(block) = self.rpc.cfx_get_block_by_hash(hash).await? else {
+    let Some(block) = self.rpc.core().cfx_get_block_by_hash(hash, false).await? else {
       return Ok(None);
     };
 
@@ -75,7 +75,11 @@ impl ForkRpc {
       ));
     };
 
-    let transactions = self.rpc.debug_get_transactions_by_block(hash).await?;
+    let transactions = self
+      .rpc
+      .core()
+      .debug_get_transactions_by_block(hash)
+      .await?;
     let mut native = native.iter();
     let mut espace_index = U256::zero();
 

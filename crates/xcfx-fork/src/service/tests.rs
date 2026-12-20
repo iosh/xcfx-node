@@ -15,11 +15,11 @@ use keccak_hash::keccak;
 use primitives::StorageKey;
 use serde_json::{Value, json};
 use tower_service::Service;
+use xcfx_rpc_client::{ConfluxRpcClient, CoreRpcClient, EspaceRpcClient};
 use xcfx_state::database::StorageEntry;
 
 use crate::{
   base::ForkBase,
-  rpc_client::ConfluxRpcClient,
   state::{StateKey, StateValue},
   test_support::base,
 };
@@ -60,8 +60,8 @@ pub(super) fn rpc(asserter: &Asserter) -> ForkRpc {
   ForkRpc::from_parts(
     Arc::new(base()),
     ConfluxRpcClient::new(
-      RpcClient::mocked(asserter.clone()),
-      RpcClient::mocked(Asserter::new()),
+      CoreRpcClient::new(RpcClient::mocked(asserter.clone())),
+      EspaceRpcClient::new(RpcClient::mocked(Asserter::new())),
     ),
   )
 }
@@ -129,8 +129,8 @@ async fn personal_whitelist_is_exact_when_the_base_global_entry_is_off() {
     let rpc = ForkRpc::from_parts(
       Arc::new(base()),
       ConfluxRpcClient::new(
-        RpcClient::new(transport, true),
-        RpcClient::mocked(Asserter::new()),
+        CoreRpcClient::new(RpcClient::new(transport, true)),
+        EspaceRpcClient::new(RpcClient::mocked(Asserter::new())),
       ),
     );
     let header = pivot(&rpc.base);
@@ -267,8 +267,8 @@ async fn espace_state_reads_encode_canonical_block_id_and_reject_future_history(
   let rpc = ForkRpc::from_parts(
     Arc::new(base()),
     ConfluxRpcClient::new(
-      RpcClient::mocked(Asserter::new()),
-      RpcClient::new(transport, true),
+      CoreRpcClient::new(RpcClient::mocked(Asserter::new())),
+      EspaceRpcClient::new(RpcClient::new(transport, true)),
     ),
   );
   let address = Address::from([0x22; 20]).with_evm_space();

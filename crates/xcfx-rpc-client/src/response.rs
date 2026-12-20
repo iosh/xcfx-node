@@ -1,11 +1,29 @@
-//! Receives protocol history while preserving Conflux field widths.
+//! Response DTOs and deserialization shims for upstream RPC types that only implement `Serialize`.
 
 use cfx_rpc_eth_types::{Bytes, Header, Log, Receipt, Transaction, WrapTransaction};
 use cfx_types::{Bloom, H64, H160, H256, U64, U256};
 use serde::{Deserialize, Serialize};
 
+/// Subset of `pos_getBlockByHash` fields required by Conflux callers.
+/// Upstream PoS RPC types only implement serialization.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PosBlock {
+  /// PoS consensus view, independent of Core epoch height.
+  pub height: U64,
+  pub pivot_decision: Option<PosPivotDecision>,
+}
+
+/// Core pivot block decision recorded inside a PoS block.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PosPivotDecision {
+  pub block_hash: H256,
+  pub height: U64,
+}
+
 /// Unvalidated fee-history columns received from the eSpace endpoint.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EthereumFeeHistoryResponse {
   pub oldest_block: U64,
@@ -14,8 +32,9 @@ pub struct EthereumFeeHistoryResponse {
   pub reward: Vec<Vec<U256>>,
 }
 
+/// Unvalidated fee-history columns received from the Core Space endpoint.
 /// Core uses epoch positions and has no upstream deserializer for this response.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CoreFeeHistoryResponse {
   pub oldest_epoch: U64,
@@ -24,7 +43,8 @@ pub struct CoreFeeHistoryResponse {
   pub reward: Vec<Vec<U256>>,
 }
 
-// Upstream BlockTransactions is not exported, so the block envelope is local.
+/// eSpace block envelope supporting both transaction hashes and full transactions.
+/// Upstream `BlockTransactions` is not exported, so the envelope is defined locally.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct EthereumBlock {
   #[serde(flatten, deserialize_with = "HeaderFields::deserialize")]
@@ -100,14 +120,14 @@ enum BlockTransactions {
 
 #[derive(Debug, Deserialize)]
 #[serde(transparent)]
-pub(super) struct EthereumReceiptResponse(
-  #[serde(deserialize_with = "ReceiptFields::deserialize")] pub(super) Receipt,
+pub(crate) struct EthereumReceiptResponse(
+  #[serde(deserialize_with = "ReceiptFields::deserialize")] pub(crate) Receipt,
 );
 
 #[derive(Debug, Deserialize)]
 #[serde(transparent)]
-pub(super) struct CoreDebugTransactionResponse(
-  #[serde(deserialize_with = "WrapTransactionFields::deserialize")] pub(super) WrapTransaction,
+pub(crate) struct CoreDebugTransactionResponse(
+  #[serde(deserialize_with = "WrapTransactionFields::deserialize")] pub(crate) WrapTransaction,
 );
 
 #[derive(Deserialize)]

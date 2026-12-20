@@ -15,6 +15,7 @@ use cfx_statedb::global_params::*;
 use cfx_types::{Address, AddressSpaceUtil, AddressUtil, AddressWithSpace, H256, Space, U256};
 use keccak_hash::{KECCAK_EMPTY, keccak};
 use primitives::{DepositList, VoteStakeList, account::StoragePoints};
+use xcfx_rpc_client::{ConfluxRpcClient, EpochOrPivot};
 use xcfx_state::{
   account::{Account, SponsorInfo, StoragePointsState},
   database::{CodeEntry, StorageEntry},
@@ -22,7 +23,6 @@ use xcfx_state::{
 
 use crate::{
   base::{ExecutionCommitment, ForkBase, ForkEpoch, ForkLoadError, load_fork_base, network},
-  rpc_client::ConfluxRpcClient,
   state::{StateKey, StateValue},
 };
 
@@ -66,7 +66,11 @@ impl ForkRpc {
         self.validate_base().await?;
         let value = self
           .rpc
-          .cfx_get_balance(self.core_address(address.address), self.base.pivot_hash)
+          .core()
+          .cfx_get_balance(
+            self.core_address(address.address),
+            EpochOrPivot::pivot(self.base.pivot_hash),
+          )
           .await?;
         self.validate_base().await?;
         Ok(value)
@@ -74,6 +78,7 @@ impl ForkRpc {
       Space::Ethereum => Ok(
         self
           .rpc
+          .espace()
           .eth_get_balance(address.address, self.espace_block())
           .await?,
       ),
@@ -107,6 +112,7 @@ impl ForkRpc {
       StateKey::DepositList(address) => {
         let entries = self
           .rpc
+          .core()
           .cfx_get_deposit_list(self.core_address(address), self.epoch())
           .await?;
         (!entries.is_empty()).then(|| StateValue::DepositList(Arc::new(DepositList(entries))))
@@ -114,6 +120,7 @@ impl ForkRpc {
       StateKey::VoteList(address) => {
         let entries = self
           .rpc
+          .core()
           .cfx_get_vote_list(self.core_address(address), self.epoch())
           .await?;
         (!entries.is_empty()).then(|| StateValue::VoteList(Arc::new(VoteStakeList(entries))))
@@ -145,12 +152,17 @@ impl ForkRpc {
       Some(account) => match account.sponsor_info.storage_points.initialization() {
         Some(initialized) => initialized,
         None => {
-          let params = self.rpc.cfx_get_params_from_vote(self.epoch()).await?;
+          let params = self
+            .rpc
+            .core()
+            .cfx_get_params_from_vote(self.epoch())
+            .await?;
           let sponsor_balance = self
             .rpc
+            .core()
             .cfx_get_balance(
               self.core_address(SPONSOR_WHITELIST_CONTROL_CONTRACT_ADDRESS),
-              self.base.pivot_hash,
+              EpochOrPivot::pivot(self.base.pivot_hash),
             )
             .await?;
           let probe = InitializationProbe::new(
@@ -161,7 +173,8 @@ impl ForkRpc {
           )?;
           let output = self
             .rpc
-            .cfx_call(probe.request(), self.base.pivot_hash)
+            .core()
+            .cfx_call(probe.request(), EpochOrPivot::pivot(self.base.pivot_hash))
             .await?
             .into_vec();
           probe.decode(&output)?
@@ -211,7 +224,8 @@ impl ForkRpc {
     };
     let output = self
       .rpc
-      .cfx_call(&request, self.base.pivot_hash)
+      .core()
+      .cfx_call(&request, EpochOrPivot::pivot(self.base.pivot_hash))
       .await?
       .into_vec();
     if output.len() != 32 || output[..31].iter().any(|byte| *byte != 0) || output[31] > 1 {
@@ -226,16 +240,14 @@ impl ForkRpc {
   /// initial state version. Numeric RPCs must stay on the same fixed pivot.
   pub async fn global_parameters(&self) -> Result<[U256; TOTAL_GLOBAL_PARAMS], ForkReadError> {
     self.validate_base().await?;
-    let interest = self.rpc.cfx_get_interest_rate(self.epoch()).await?;
-    let accumulated = self
-      .rpc
-      .cfx_get_accumulate_interest_rate(self.epoch())
-      .await?;
-    let supply = self.rpc.cfx_get_supply_info(self.epoch()).await?;
-    let pos = self.rpc.cfx_get_pos_economics(self.epoch()).await?;
-    let vote = self.rpc.cfx_get_params_from_vote(self.epoch()).await?;
-    let burnt = self.rpc.cfx_get_fee_burnt(self.epoch()).await?;
-    let collateral = self.rpc.cfx_get_collateral_info(self.epoch()).await?;
+    let core = self.rpc.core();
+    let interest = core.cfx_get_interest_rate(self.epoch()).await?;
+    let accumulated = core.cfx_get_accumulate_interest_rate(self.epoch()).await?;
+    let supply = core.cfx_get_supply_info(self.epoch()).await?;
+    let pos = core.cfx_get_pos_economics(self.epoch()).await?;
+    let vote = core.cfx_get_params_from_vote(self.epoch()).await?;
+    let burnt = core.cfx_get_fee_burnt(self.epoch()).await?;
+    let collateral = core.cfx_get_collateral_info(self.epoch()).await?;
     if collateral.total_storage_tokens != supply.total_collateral {
       return Err(ForkReadError::InvalidResponse("global storage collateral"));
     }
@@ -340,7 +352,8 @@ impl ForkRpc {
   async fn load_pivot(&self, epoch: u64) -> Result<Block, ForkReadError> {
     self
       .rpc
-      .cfx_get_block_by_epoch_number(EpochNumber::Num(epoch.into()))
+      .core()
+      .cfx_get_block_by_epoch_number(EpochNumber::Num(epoch.into()), false)
       .await?
       .ok_or(ForkReadError::InvalidResponse("pivot header"))
   }
@@ -364,6 +377,7 @@ impl ForkRpc {
   ) -> Result<Block, ForkReadError> {
     let block = self
       .rpc
+      .core()
       .cfx_get_block_by_hash_with_pivot_assumption(hash, pivot_hash, epoch.into())
       .await?;
     if block.hash != hash || block.epoch_number != Some(epoch.into()) {
@@ -381,7 +395,8 @@ impl ForkRpc {
     let block_hashes = self.load_block_hashes(epoch, pivot_hash).await?;
     let receipts = self
       .rpc
-      .cfx_get_epoch_receipts(pivot_hash, include_espace)
+      .core()
+      .cfx_get_epoch_receipts(EpochOrPivot::pivot(pivot_hash), include_espace)
       .await?
       .ok_or(ForkReadError::InvalidResponse("epoch receipts"))?;
     if receipts.len() != block_hashes.len()
@@ -417,6 +432,7 @@ impl ForkRpc {
       account.balance = self.balance(address).await?;
       account.nonce = self
         .rpc
+        .espace()
         .eth_get_transaction_count(address.address, self.espace_block())
         .await?;
       let code = self.code_bytes(address).await?;
@@ -430,11 +446,13 @@ impl ForkRpc {
     let rpc_address = self.core_address(address.address);
     let admin = self
       .rpc
+      .core()
       .cfx_get_admin(rpc_address.clone(), self.epoch())
       .await?;
     let Some(admin) = admin else { return Ok(None) };
     let remote = self
       .rpc
+      .core()
       .cfx_get_account(rpc_address.clone(), self.epoch())
       .await?;
     if remote.address.hex_address != address.address
@@ -446,6 +464,7 @@ impl ForkRpc {
     }
     let collateral = self
       .rpc
+      .core()
       .cfx_get_collateral_for_storage(rpc_address.clone(), self.epoch())
       .await?;
     let used_points = remote
@@ -467,6 +486,7 @@ impl ForkRpc {
     {
       let sponsor = self
         .rpc
+        .core()
         .cfx_get_sponsor_info(rpc_address, self.epoch())
         .await?;
       let unit = *DRIPS_PER_STORAGE_COLLATERAL_UNIT;
@@ -509,13 +529,18 @@ impl ForkRpc {
       Space::Native => Ok(
         self
           .rpc
-          .cfx_get_code(self.core_address(address.address), self.base.pivot_hash)
+          .core()
+          .cfx_get_code(
+            self.core_address(address.address),
+            EpochOrPivot::pivot(self.base.pivot_hash),
+          )
           .await?
           .into_vec(),
       ),
       Space::Ethereum => Ok(
         self
           .rpc
+          .espace()
           .eth_get_code(address.address, self.espace_block())
           .await?
           .0,
@@ -554,16 +579,18 @@ impl ForkRpc {
     let value = match address.space {
       Space::Native => self
         .rpc
+        .core()
         .cfx_get_storage_at(
           self.core_address(address.address),
           slot_number,
-          self.base.pivot_hash,
+          EpochOrPivot::pivot(self.base.pivot_hash),
         )
         .await?
         .unwrap_or_default(),
       Space::Ethereum => {
         self
           .rpc
+          .espace()
           .eth_get_storage_at(address.address, slot_number, self.espace_block())
           .await?
       }
@@ -587,6 +614,7 @@ impl ForkRpc {
   ) -> Result<Vec<H256>, ForkReadError> {
     let hashes = self
       .rpc
+      .core()
       .cfx_get_blocks_by_epoch(EpochNumber::Num(epoch.into()))
       .await?;
     let mut unique = HashSet::with_capacity(hashes.len());

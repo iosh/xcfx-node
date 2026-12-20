@@ -5,6 +5,7 @@ use std::sync::Arc;
 use cfx_rpc_cfx_types::{EpochNumber, RpcAddress};
 use cfx_types::{Address, BigEndianHash, H256};
 use primitives::block::BlockHeight;
+use xcfx_rpc_client::EpochOrPivot;
 
 use crate::native_state;
 
@@ -35,32 +36,30 @@ impl ForkRpc {
     query: CoreStateQuery,
   ) -> Result<HistoryResult, ForkReadError> {
     let epoch = EpochNumber::Num(epoch_height.into());
+    let core = self.rpc.core();
 
     Ok(match query {
       CoreStateQuery::Balance(address) => {
         let pivot_hash = self.core_state_pivot_hash(epoch_height).await?;
         HistoryResult::CoreQuantity(
-          self
-            .rpc
-            .cfx_get_balance(self.core_address(address), pivot_hash)
+          core
+            .cfx_get_balance(self.core_address(address), EpochOrPivot::pivot(pivot_hash))
             .await?,
         )
       }
       CoreStateQuery::Nonce(address) => {
         let pivot_hash = self.core_state_pivot_hash(epoch_height).await?;
         HistoryResult::CoreQuantity(
-          self
-            .rpc
-            .cfx_get_next_nonce(self.core_address(address), pivot_hash)
+          core
+            .cfx_get_next_nonce(self.core_address(address), EpochOrPivot::pivot(pivot_hash))
             .await?,
         )
       }
       CoreStateQuery::Code(address) => {
         let pivot_hash = self.core_state_pivot_hash(epoch_height).await?;
         HistoryResult::CoreCode(Arc::new(
-          self
-            .rpc
-            .cfx_get_code(self.core_address(address), pivot_hash)
+          core
+            .cfx_get_code(self.core_address(address), EpochOrPivot::pivot(pivot_hash))
             .await?
             .into_vec(),
         ))
@@ -68,15 +67,17 @@ impl ForkRpc {
       CoreStateQuery::Storage { address, position } => {
         let pivot_hash = self.core_state_pivot_hash(epoch_height).await?;
         HistoryResult::CoreStorage(
-          self
-            .rpc
-            .cfx_get_storage_at(self.core_address(address), position.into_uint(), pivot_hash)
+          core
+            .cfx_get_storage_at(
+              self.core_address(address),
+              position.into_uint(),
+              EpochOrPivot::pivot(pivot_hash),
+            )
             .await?,
         )
       }
       CoreStateQuery::Admin(address) => {
-        let admin = self
-          .rpc
+        let admin = core
           .cfx_get_admin(self.core_address(address), epoch)
           .await?;
         HistoryResult::CoreAdmin(
@@ -87,8 +88,7 @@ impl ForkRpc {
       }
 
       CoreStateQuery::SponsorInfo(address) => {
-        let sponsor = self
-          .rpc
+        let sponsor = core
           .cfx_get_sponsor_info(self.core_address(address), epoch)
           .await?;
 
@@ -104,36 +104,31 @@ impl ForkRpc {
       }
 
       CoreStateQuery::StakingBalance(address) => HistoryResult::CoreQuantity(
-        self
-          .rpc
+        core
           .cfx_get_staking_balance(self.core_address(address), epoch)
           .await?,
       ),
 
       CoreStateQuery::StorageCollateral(address) => HistoryResult::CoreQuantity(
-        self
-          .rpc
+        core
           .cfx_get_collateral_for_storage(self.core_address(address), epoch)
           .await?,
       ),
 
       CoreStateQuery::DepositList(address) => HistoryResult::CoreDepositList(Arc::new(
-        self
-          .rpc
+        core
           .cfx_get_deposit_list(self.core_address(address), epoch)
           .await?,
       )),
 
       CoreStateQuery::VoteList(address) => HistoryResult::CoreVoteList(Arc::new(
-        self
-          .rpc
+        core
           .cfx_get_vote_list(self.core_address(address), epoch)
           .await?,
       )),
 
       CoreStateQuery::Account(address) => {
-        let account = self
-          .rpc
+        let account = core
           .cfx_get_account(self.core_address(address), epoch)
           .await?;
 
@@ -154,17 +149,15 @@ impl ForkRpc {
       }
 
       CoreStateQuery::InterestRate => {
-        HistoryResult::CoreQuantity(self.rpc.cfx_get_interest_rate(epoch).await?)
+        HistoryResult::CoreQuantity(core.cfx_get_interest_rate(epoch).await?)
       }
       CoreStateQuery::AccumulateInterestRate => {
-        HistoryResult::CoreQuantity(self.rpc.cfx_get_accumulate_interest_rate(epoch).await?)
+        HistoryResult::CoreQuantity(core.cfx_get_accumulate_interest_rate(epoch).await?)
       }
-      CoreStateQuery::FeeBurnt => {
-        HistoryResult::CoreQuantity(self.rpc.cfx_get_fee_burnt(epoch).await?)
-      }
+      CoreStateQuery::FeeBurnt => HistoryResult::CoreQuantity(core.cfx_get_fee_burnt(epoch).await?),
 
       CoreStateQuery::PosEconomics => {
-        let economics = self.rpc.cfx_get_pos_economics(epoch).await?;
+        let economics = core.cfx_get_pos_economics(epoch).await?;
 
         HistoryResult::CorePosEconomics(Arc::new(native_state::PosEconomics {
           total_pos_staking_tokens: economics.total_pos_staking_tokens,
@@ -174,7 +167,7 @@ impl ForkRpc {
       }
 
       CoreStateQuery::SupplyInfo => {
-        let supply = self.rpc.cfx_get_supply_info(epoch).await?;
+        let supply = core.cfx_get_supply_info(epoch).await?;
 
         HistoryResult::CoreSupplyInfo(Arc::new(native_state::TokenSupplyInfo {
           total_circulating: supply.total_circulating,
@@ -186,7 +179,7 @@ impl ForkRpc {
       }
 
       CoreStateQuery::CollateralInfo => {
-        let collateral = self.rpc.cfx_get_collateral_info(epoch).await?;
+        let collateral = core.cfx_get_collateral_info(epoch).await?;
 
         HistoryResult::CoreCollateralInfo(Arc::new(native_state::StorageCollateralInfo {
           total_storage_tokens: collateral.total_storage_tokens,
@@ -196,7 +189,7 @@ impl ForkRpc {
       }
 
       CoreStateQuery::VoteParams => {
-        let params = self.rpc.cfx_get_params_from_vote(epoch).await?;
+        let params = core.cfx_get_params_from_vote(epoch).await?;
 
         HistoryResult::CoreVoteParams(Arc::new(native_state::VoteParams {
           pow_base_reward: params.pow_base_reward,
@@ -213,8 +206,7 @@ impl ForkRpc {
         gas_price,
         storage_limit,
       }) => {
-        let check = self
-          .rpc
+        let check = core
           .cfx_check_balance_against_transaction(
             self.core_address(account),
             self.core_address(contract),
