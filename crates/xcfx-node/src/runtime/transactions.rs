@@ -8,7 +8,7 @@ use thiserror::Error;
 
 use crate::{
   chain::ChainHistory,
-  state::{StateError, state_version::StateVersion},
+  state::{StateError, StateVersion},
 };
 use xcfx_execution::{
   runtime_transaction::RuntimeTransaction,

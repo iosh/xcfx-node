@@ -26,10 +26,7 @@ use crate::{
   mpt::indexed_mpt_root,
   pos::PosContext,
   rewards::{PendingRewardSettlement, RewardSettlementError, SettledEpochReward},
-  state::{
-    StateError, StateResult,
-    state_version::{CommittedStateVersion, StateCandidate, StateVersion},
-  },
+  state::{CommittedStateVersion, StateCandidate, StateError, StateResult, StateVersion},
 };
 use xcfx_execution::{
   runtime_transaction::RuntimeTransaction,

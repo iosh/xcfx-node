@@ -1,4 +1,4 @@
-//! In-memory Conflux Delta MPT versions and current-delta candidates.
+//! Physical Conflux MPT layers: snapshot archive, immutable deltas, and current-delta candidates.
 
 use std::{
   cmp::Ordering,
@@ -11,8 +11,95 @@ use std::{
 use cfx_mpt::TrieProof;
 use primitives::{MerkleHash, MptValue};
 
-use crate::mpt::Mpt;
-use crate::mpt::MptEntry;
+use crate::mpt::{Mpt, MptEntry};
+
+/// One complete, immutable Conflux snapshot MPT archive.
+///
+/// Snapshot layers never store tombstones; physical deletions remove keys directly.
+pub(crate) struct SnapshotMptVersion {
+  mpt: Mpt,
+}
+
+impl SnapshotMptVersion {
+  pub(crate) fn new(entries: BTreeMap<Vec<u8>, Box<[u8]>>) -> Self {
+    debug_assert!(
+      entries.values().all(|value| !value.is_empty()),
+      "snapshot MPT entries must be non-empty values",
+    );
+    let mpt = Mpt::from_sorted_entries(entries.iter().map(|(key, value)| MptEntry {
+      key: key.as_slice(),
+      value: value.as_ref(),
+    }));
+
+    Self { mpt }
+  }
+
+  pub(crate) fn empty() -> Self {
+    Self {
+      mpt: Mpt::from_sorted_entries([]),
+    }
+  }
+
+  /// Incrementally applies physical snapshot updates while sharing unchanged subtrees.
+  pub(crate) fn apply_changes<V: Into<Arc<[u8]>> + AsRef<[u8]>>(
+    &self,
+    changes: impl IntoIterator<Item = (Vec<u8>, Option<V>)>,
+  ) -> Self {
+    Self {
+      mpt: self.mpt.apply(changes.into_iter().inspect(|(_, value)| {
+        debug_assert!(
+          value
+            .as_ref()
+            .is_none_or(|bytes| !bytes.as_ref().is_empty()),
+          "snapshot MPT never stores tombstones",
+        );
+      })),
+    }
+  }
+
+  pub(crate) fn get(&self, key: &[u8]) -> Option<&[u8]> {
+    match self.mpt.get(key) {
+      MptValue::None => None,
+      MptValue::Some(value) => Some(value),
+      MptValue::TombStone => unreachable!("snapshot MPT never stores tombstones"),
+    }
+  }
+
+  pub(crate) fn iter(&self) -> impl Iterator<Item = (Vec<u8>, &[u8])> {
+    self.mpt.iter().map(|(key, value)| match value {
+      MptValue::Some(value) => (key, value),
+      MptValue::TombStone => unreachable!("snapshot MPT never stores tombstones"),
+      MptValue::None => unreachable!("iterated MPT entries always contain a value"),
+    })
+  }
+
+  pub(crate) fn visit_prefix<'a>(
+    &'a self,
+    prefix: &[u8],
+    mut visitor: impl FnMut(&[u8], &'a [u8]),
+  ) {
+    for (key, value) in self.mpt.iter_prefix(prefix) {
+      match value {
+        MptValue::Some(value) => visitor(&key, value),
+        MptValue::TombStone => unreachable!("snapshot MPT never stores tombstones"),
+        MptValue::None => unreachable!("iterated MPT entries always contain a value"),
+      }
+    }
+  }
+
+  #[cfg(test)]
+  pub(crate) fn proof(&self, key: &[u8]) -> TrieProof {
+    self.mpt.proof(key)
+  }
+
+  pub(crate) fn merkle_root(&self) -> MerkleHash {
+    self.mpt.merkle_root()
+  }
+
+  pub(crate) fn node_merkle(&self, key: &[u8]) -> Option<MerkleHash> {
+    self.mpt.node_merkle(key)
+  }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum DeltaMptValue {
@@ -48,12 +135,17 @@ pub(crate) struct DeltaMptEntries {
 }
 
 impl DeltaMptEntries {
-  pub(crate) fn set_value(&mut self, key: Vec<u8>, value: Box<[u8]>) {
-    self.entries.insert(key, DeltaMptValue::from_bytes(value));
+  /// Inserts a value and returns `true` if `key` was not already present.
+  pub(crate) fn insert_value(&mut self, key: Vec<u8>, value: Box<[u8]>) -> bool {
+    self
+      .entries
+      .insert(key, DeltaMptValue::from_bytes(value))
+      .is_none()
   }
 
-  pub(crate) fn set_tombstone(&mut self, key: Vec<u8>) {
-    self.entries.insert(key, DeltaMptValue::Tombstone);
+  /// Inserts a tombstone and returns `true` if `key` was not already present.
+  pub(crate) fn insert_tombstone(&mut self, key: Vec<u8>) -> bool {
+    self.entries.insert(key, DeltaMptValue::Tombstone).is_none()
   }
 
   fn encoded_entries(&self) -> impl Iterator<Item = MptEntry<'_>> {
@@ -77,11 +169,11 @@ pub(crate) struct DeltaMptVersion {
 
 impl DeltaMptVersion {
   pub(crate) fn new(entries: DeltaMptEntries) -> Self {
-    let mpt = Mpt::build(entries.encoded_entries());
+    let mpt = Mpt::from_sorted_entries(entries.encoded_entries());
     Self { mpt }
   }
 
-  pub(crate) fn apply_physical_changes(
+  pub(crate) fn apply_changes(
     &self,
     changes: impl IntoIterator<Item = (Vec<u8>, Option<Box<[u8]>>)>,
   ) -> Self {
@@ -92,12 +184,20 @@ impl DeltaMptVersion {
 
   pub(crate) fn empty() -> Self {
     Self {
-      mpt: Mpt::build([]),
+      mpt: Mpt::from_sorted_entries([]),
     }
   }
 
   pub(crate) fn iter(&self) -> impl Iterator<Item = (Vec<u8>, MptValue<&[u8]>)> {
     self.mpt.iter()
+  }
+
+  pub(crate) fn iter_shared(&self) -> impl Iterator<Item = (Vec<u8>, MptValue<Arc<[u8]>>)> + '_ {
+    self.mpt.iter_shared()
+  }
+
+  pub(crate) fn diff<'a>(&'a self, next: &'a Self) -> Vec<(Vec<u8>, MptValue<&'a [u8]>)> {
+    self.mpt.diff(&next.mpt)
   }
 
   pub(crate) fn visit_prefix<'a>(
@@ -280,9 +380,9 @@ mod tests {
   #[test]
   fn candidate_materialization_preserves_parent_and_sibling_isolation() {
     let mut entries = DeltaMptEntries::default();
-    entries.set_value(vec![0x10], vec![0xaa].into_boxed_slice());
-    entries.set_value(vec![0x20], vec![0xbb].into_boxed_slice());
-    entries.set_value(vec![0x40], vec![0xdd].into_boxed_slice());
+    entries.insert_value(vec![0x10], vec![0xaa].into_boxed_slice());
+    entries.insert_value(vec![0x20], vec![0xbb].into_boxed_slice());
+    entries.insert_value(vec![0x40], vec![0xdd].into_boxed_slice());
 
     let parent = Arc::new(DeltaMptVersion::new(entries));
     let parent_root = parent.merkle_root();

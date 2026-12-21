@@ -14,7 +14,7 @@ use crate::{
     BlockTimestamp, PreparedProductionEnvironment, ProductionEnvironment, ProductionTimeError,
   },
   rewards::RewardSettlementError,
-  state::{StateError, state_version::StateVersion},
+  state::{StateError, StateVersion},
   transaction_pool::TransactionPool,
   transaction_selector::{
     BlockTransactionSelection, TransactionSelection, TransactionSelectionLimits,

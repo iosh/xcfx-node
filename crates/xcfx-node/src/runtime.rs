@@ -23,10 +23,7 @@ use crate::{
   production_environment::{ProductionDefaults, ProductionEnvironment, ProductionTimeError},
   rewards::PendingRewardSettlement,
   signing::{ImpersonationState, SigningKeys},
-  state::{
-    StateError, StateResult,
-    state_version::{CommittedStateVersion, StateVersion},
-  },
+  state::{CommittedStateVersion, StateError, StateResult, StateVersion},
   state_overlay::{StateControlBatch, StateControlPreparationError, StateOverlay},
   transaction_pool::{
     AccountKey, TransactionPool, TransactionPoolCheckpoint, TransactionPoolPolicy,
@@ -180,12 +177,7 @@ impl RuntimeState {
       .saturating_sub(recent_depth.max(depths.confirmed));
     let initial = self.history.epochs()[0].epoch_height();
     // Stable selectors and the reset origin can lie outside this window.
-    let pinned = [
-      initial,
-      self.epoch_positions.confirmed.height,
-      self.epoch_positions.finalized.height,
-      self.epoch_positions.checkpoint.height,
-    ];
+    let pinned = self.epoch_positions.pinned_heights(initial);
     self
       .history
       .retain_states_from(recovery_from.max(initial), &pinned);
@@ -823,13 +815,14 @@ impl NodeRuntime {
       );
 
     let graph_block = executed.pivot_block().clone();
-    let has_state_controls = !self.runtime_state.state_overlay.is_empty();
-    let pre_execution_state = has_state_controls.then(|| Arc::clone(&execution_state));
+    let applied_state_controls = self.runtime_state.state_overlay.clone();
+    let pre_execution_state =
+      (!applied_state_controls.is_empty()).then(|| Arc::clone(&execution_state));
     let next_head = Arc::new(EpochExecutionView::from_executed_epoch(
       self.chain_spec.machine(),
       executed,
       Vec::new(),
-      has_state_controls,
+      applied_state_controls,
       pre_execution_state,
     ));
     let before_append = ChainChange::before_append(&self.runtime_state);

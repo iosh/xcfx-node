@@ -5,6 +5,7 @@ use std::{
   sync::Arc,
 };
 
+use cfx_executor::machine::Machine;
 use cfx_parameters::consensus::{DEFERRED_STATE_EPOCH_COUNT, SNAPSHOT_EPOCHS_CAPACITY};
 use cfx_types::{H256, U256};
 use diem_types::block_info::PivotBlockDecision;
@@ -13,12 +14,15 @@ use primitives::{BlockHeaderBuilder, BlockReceipts, Cip112TransitionHeight, NULL
 
 use crate::{
   block_producer::RuntimeBlock,
-  chain::{BlockGraph, EpochExecutionView, EpochRecord, RestoredEpoch, latest_state_height},
+  chain::{
+    AppliedStateControls, BlockGraph, EpochExecutionView, EpochRecord, RestoredEpoch,
+    latest_state_height,
+  },
   execution::{DeferredStateValidity, compute_epoch_receipts_root},
   pos::{GENESIS_POS_REFERENCE, GenesisPosDefinition, PosContext, bootstrap_genesis_pos_state},
   rewards::SettledEpochReward,
   runtime::{EpochPositionSource, EpochPositions, NodeRuntime, RuntimeConfig, RuntimeSnapshot},
-  state::state_version::StateVersion,
+  state::StateVersion,
   state_overlay::{StateControlBatch, StateOverlay},
   transaction_pool::TransactionPoolCheckpoint,
 };
@@ -28,29 +32,95 @@ use xcfx_fork::{
 };
 
 use super::{
+  StateFileBody,
   StateLoadError::{self, Integrity},
-  fork_codec, mpt_codec,
-  schema::{EpochFile, ExecutedEpochFile, Mode, StateFile, StatesFile, fingerprint},
+  StateRetentionWindow, fork_codec,
+  fork_codec::StoredForkEpoch,
+  mpt_codec,
+  mpt_codec::StoredMptEntry,
+  schema::{StoredEpoch, StoredExecutedEpoch, fingerprint},
 };
 
+pub(super) enum RestorableStates {
+  Local(Vec<StoredMptEntry>),
+  Fork {
+    client: ForkClient,
+    entries: Vec<StoredForkEpoch>,
+  },
+}
+
 pub(super) fn load(
-  file: StateFile,
+  body: StateFileBody,
+  states_input: RestorableStates,
   config: RuntimeConfig,
-  fork: Option<ForkClient>,
 ) -> Result<NodeRuntime, StateLoadError> {
-  if (file.mode == Mode::Fork) != fork.is_some() {
-    return Err(Integrity("state file mode disagrees with the read backend"));
-  }
-  if file.spec_fingerprint != fingerprint(&config.chain_spec) {
+  if body.spec_fingerprint != fingerprint(&config.chain_spec) {
     return Err(StateLoadError::SpecMismatch);
   }
   let machine = config.chain_spec.machine();
   let params = machine.params();
   let transition = Cip112TransitionHeight::new(params.transition_heights.cip112);
-  let mut epochs = Vec::<Arc<EpochRecord>>::with_capacity(file.epochs.len());
-  let mut encoded_epochs = file.epochs.into_iter();
-  let initial_height = if let Some(client) = &fork {
-    let Some(EpochFile::ForkBase { height }) = encoded_epochs.next() else {
+
+  let fork_client = match &states_input {
+    RestorableStates::Local(_) => None,
+    RestorableStates::Fork { client, .. } => Some(client),
+  };
+  let (initial_height, epochs) = restore_epochs(body.epochs, fork_client, machine, transition)?;
+  let (origin, tail) = epochs
+    .split_first()
+    .ok_or(Integrity("chain history has no origin"))?;
+  let head = tail.last().unwrap_or(origin);
+
+  let detached_blocks = body
+    .detached_blocks
+    .into_iter()
+    .map(|block| block.restore(transition, false))
+    .collect::<Result<Vec<_>, _>>()?;
+  let graph = restore_graph(&epochs, detached_blocks, params)?;
+
+  let forked = matches!(states_input, RestorableStates::Fork { .. });
+  let states = restore_states(states_input, &epochs, initial_height, origin.epoch_id())?;
+
+  let epoch_positions: EpochPositions = body.epoch_positions.into();
+  validate_state_window(
+    &states,
+    epoch_positions,
+    initial_height,
+    head.epoch_height(),
+    forked,
+  )?;
+
+  let production_environment = body
+    .production_environment
+    .restore(head.execution_parent().timestamp)?;
+  let (state_overlay, transaction_pool) =
+    restore_controls_and_pool(body.state_overlay, body.transaction_pool, &config)?;
+
+  NodeRuntime::from_loaded(
+    config,
+    RuntimeSnapshot {
+      epochs,
+      states,
+      graph,
+      epoch_positions,
+      transaction_pool,
+      production_environment,
+      state_overlay,
+    },
+  )
+  .map_err(Integrity)
+}
+
+fn restore_epochs(
+  encoded_epochs: Vec<StoredEpoch>,
+  fork_client: Option<&ForkClient>,
+  machine: &Machine,
+  transition: Cip112TransitionHeight,
+) -> Result<(u64, Vec<Arc<EpochRecord>>), StateLoadError> {
+  let mut epochs = Vec::<Arc<EpochRecord>>::with_capacity(encoded_epochs.len());
+  let mut encoded_epochs = encoded_epochs.into_iter();
+  let initial_height = if let Some(client) = fork_client {
+    let Some(StoredEpoch::ForkBase { height }) = encoded_epochs.next() else {
       return Err(Integrity("Fork history is missing its origin"));
     };
     if height != client.base().anchor.epoch_height {
@@ -61,8 +131,9 @@ pub(super) fn load(
   } else {
     0
   };
+
   for epoch in encoded_epochs {
-    let EpochFile::Executed(epoch) = epoch else {
+    let StoredEpoch::Executed(epoch) = epoch else {
       return Err(Integrity("unexpected Fork origin in chain history"));
     };
     let genesis = epochs.is_empty();
@@ -88,7 +159,7 @@ pub(super) fn load(
     if input.start_block_number != expected_start {
       return Err(Integrity("non-contiguous cumulative Core block numbers"));
     }
-    if input.commitment.state_root.is_some() == fork.is_some() {
+    if input.commitment.state_root.is_some() == fork_client.is_some() {
       return Err(Integrity(
         "state commitment does not match the execution backend",
       ));
@@ -104,29 +175,29 @@ pub(super) fn load(
       EpochRecord::from_restored(machine, input).map_err(Integrity)?,
     ));
   }
-  let (origin, tail) = epochs
-    .split_first()
-    .ok_or(Integrity("chain history has no origin"))?;
-  let head = tail.last().unwrap_or(origin);
-  let detached_blocks = file
-    .detached_blocks
-    .into_iter()
-    .map(|block| block.restore(transition, false))
-    .collect::<Result<Vec<_>, _>>()?;
-  let graph = restore_graph(&epochs, detached_blocks, params)?;
-  let states = match (file.states, &fork) {
-    (StatesFile::Mpt { entries }, None) => {
+
+  Ok((initial_height, epochs))
+}
+
+fn restore_states(
+  states_input: RestorableStates,
+  epochs: &[Arc<EpochRecord>],
+  initial_height: u64,
+  origin_epoch_id: H256,
+) -> Result<OrdMap<u64, Arc<EpochExecutionView>>, StateLoadError> {
+  match states_input {
+    RestorableStates::Local(entries) => {
       let pos = PosContext::Full(Arc::new(bootstrap_genesis_pos_state(
         &GenesisPosDefinition::default(),
         &crate::pos::default_pos_state_config(),
         PivotBlockDecision {
           height: 0,
-          block_hash: origin.epoch_id(),
+          block_hash: origin_epoch_id,
         },
       )));
-      restore_local_states(mpt_codec::restore(entries)?, &epochs, pos)?
+      restore_local_states(mpt_codec::restore(entries)?, epochs, pos)
     }
-    (StatesFile::Fork { entries }, Some(client)) => {
+    RestorableStates::Fork { client, entries } => {
       let base = client.base();
       let pos = PosContext::Fixed {
         reference: base.anchor.pos_reference,
@@ -135,10 +206,10 @@ pub(super) fn load(
           finalized_epoch: base.anchor.pivot_decision.height,
         },
       };
-      fork_codec::restore(client, entries)?
+      fork_codec::restore(&client, entries)?
         .into_iter()
         .map(|(height, state)| {
-          let record = epoch_at(&epochs, initial_height, height)
+          let record = epoch_at(epochs, initial_height, height)
             .ok_or(Integrity("state height has no corresponding epoch"))?;
           Ok((
             height,
@@ -149,74 +220,75 @@ pub(super) fn load(
             )),
           ))
         })
-        .collect::<Result<_, StateLoadError>>()?
+        .collect()
     }
-    _ => return Err(Integrity("state versions do not match the file mode")),
-  };
-  let epoch_positions = file.epoch_positions.into();
-  validate_state_window(
-    &states,
-    epoch_positions,
-    initial_height,
-    head.epoch_height(),
-    fork.is_some(),
-  )?;
-  let production_environment = file
-    .production_environment
-    .restore(head.execution_parent().timestamp)?;
-  if file.state_overlay.len() > config.max_state_controls {
+  }
+}
+
+fn restore_controls_and_pool(
+  stored_overlay: Vec<super::schema::StoredControl>,
+  stored_pool: super::schema::StoredPool,
+  config: &RuntimeConfig,
+) -> Result<(StateOverlay, TransactionPoolCheckpoint), StateLoadError> {
+  if stored_overlay.len() > config.max_state_controls {
     return Err(StateLoadError::IncompatibleConfig(
       "state controls exceed their configured capacity",
     ));
   }
-  let controls = StateControlBatch::new(file.state_overlay.into_iter().map(Into::into).collect())
+  let controls = StateControlBatch::new(stored_overlay.into_iter().map(Into::into).collect())
     .map_err(|_| Integrity("invalid state control"))?;
-  let pool = file.transaction_pool;
-  if pool.entries.len() > config.transaction_pool_policy.max_transactions {
+
+  if stored_pool.entries.len() > config.transaction_pool_policy.max_transactions {
     return Err(StateLoadError::IncompatibleConfig(
       "transaction pool exceeds its configured capacity",
     ));
   }
-  let entries = pool
+  let entries = stored_pool
     .entries
     .into_iter()
     .map(|entry| Ok((entry.transaction.restore()?, entry.arrival_sequence)))
     .collect::<Result<_, StateLoadError>>()?;
   let transaction_pool = TransactionPoolCheckpoint::from_restored(
     entries,
-    pool.next_arrival_sequence,
+    stored_pool.next_arrival_sequence,
     config.transaction_pool_policy,
   )
   .map_err(Integrity)?;
-  NodeRuntime::from_loaded(
-    config,
-    RuntimeSnapshot {
-      epochs,
-      states,
-      graph,
-      epoch_positions,
-      transaction_pool,
-      production_environment,
-      state_overlay: StateOverlay::from_batch(controls),
-    },
-  )
-  .map_err(Integrity)
+
+  Ok((StateOverlay::from_batch(controls), transaction_pool))
 }
 
 fn restore_epoch(
-  file: ExecutedEpochFile,
+  file: StoredExecutedEpoch,
   transition: Cip112TransitionHeight,
   genesis: bool,
 ) -> Result<RestoredEpoch, StateLoadError> {
   if file.ordered_blocks.is_empty()
+    || (!file.applied_state_controls.is_empty() && !file.has_state_controls)
     || (genesis
       && (file.ordered_blocks.len() != 1
         || !file.skipped_blocks.is_empty()
         || file.settled_reward.is_some()
-        || file.has_state_controls))
+        || file.has_state_controls
+        || !file.applied_state_controls.is_empty()))
   {
     return Err(Integrity("invalid epoch block shape"));
   }
+  let applied_state_controls = if !file.applied_state_controls.is_empty() {
+    let batch = StateControlBatch::new(
+      file
+        .applied_state_controls
+        .into_iter()
+        .map(Into::into)
+        .collect(),
+    )
+    .map_err(|_| Integrity("invalid applied epoch state control"))?;
+    AppliedStateControls::Recorded(StateOverlay::from_batch(batch))
+  } else if file.has_state_controls {
+    AppliedStateControls::Unrecorded
+  } else {
+    AppliedStateControls::None
+  };
   let mut ordered_blocks = Vec::with_capacity(file.ordered_blocks.len());
   let mut receipt_collections = Vec::with_capacity(file.ordered_blocks.len());
   for (index, input) in file.ordered_blocks.into_iter().enumerate() {
@@ -257,7 +329,7 @@ fn restore_epoch(
       .map(|block| block.restore(transition, false))
       .collect::<Result<_, _>>()?,
     commitment,
-    has_state_controls: file.has_state_controls,
+    applied_state_controls,
     deferred_state_validity: if file.deferred_state_valid {
       DeferredStateValidity::Valid
     } else {
@@ -551,7 +623,7 @@ fn restore_local_states(
   Ok(states)
 }
 
-fn validate_state_window(
+pub(super) fn validate_state_window(
   states: &OrdMap<u64, Arc<EpochExecutionView>>,
   positions: EpochPositions,
   origin: u64,
@@ -562,6 +634,7 @@ fn validate_state_window(
   if positions.finalized.height > positions.confirmed.height
     || positions.confirmed.height > latest
     || positions.checkpoint.height > latest
+    || (!forked && positions.checkpoint.height > positions.finalized.height)
   {
     return Err(Integrity("invalid epoch positions"));
   }
@@ -571,31 +644,13 @@ fn validate_state_window(
     positions.checkpoint,
   ] {
     if (position.source == EpochPositionSource::Genesis && (forked || position.height != 0))
-      || (position.source == EpochPositionSource::Local && !forked && position.height == 0)
+      || (position.source == EpochPositionSource::Local && position.height == 0)
       || (position.height >= origin && !states.contains_key(&position.height))
       || (position.source == EpochPositionSource::Fork && (!forked || position.height > origin))
     {
       return Err(Integrity("missing or invalid stable epoch position"));
     }
   }
-  let lower = earliest_required_state(origin, head, positions);
-  let required = head
-    .checked_sub(lower)
-    .and_then(|n| n.checked_add(1))
-    .ok_or(Integrity("invalid state window bounds"))?;
-  if !states.contains_key(&origin) || states.range(lower..=head).count() as u64 != required {
-    return Err(Integrity(
-      "state versions are missing from the safe history window",
-    ));
-  }
-  Ok(())
-}
-
-pub(super) fn earliest_required_state(origin: u64, head: u64, positions: EpochPositions) -> u64 {
-  let latest = latest_state_height(origin, head);
-  origin.max(
-    latest
-      .min(positions.confirmed.height)
-      .min(positions.reorg_boundary()),
-  )
+  let window = StateRetentionWindow::new(origin, head, positions);
+  window.validate_complete(states)
 }

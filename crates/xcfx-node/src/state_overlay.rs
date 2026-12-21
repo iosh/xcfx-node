@@ -9,10 +9,7 @@ use xcfx_state::{
   balance::{BalanceChangeError, burn_balance, display_address, mint_balance},
 };
 
-use crate::state::{
-  StateError,
-  state_version::{CommittedStateVersion, StateCandidate, StateVersion},
-};
+use crate::state::{CommittedStateVersion, StateCandidate, StateError, StateVersion};
 
 /// A Runtime control intent, not a protocol transaction or committed state.
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -1,5 +1,5 @@
 //! Differential checks against Conflux's default State over the same MPT.
-use super::mpt_state::{MptStateCandidate, MptStateVersion};
+use super::mpt::{MptStateCandidate, MptStateVersion};
 use cfx_executor::{
   execution_state::ExecutionState,
   executive::{ExecutionOutcome, ExecutiveContext, TransactOptions, TransactSettings},

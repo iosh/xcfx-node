@@ -1,9 +1,6 @@
-//! Layered in-memory Conflux state versions and candidates.
+//! Layered in-memory Conflux MPT state versions and candidates.
 
-use std::{
-  collections::{BTreeMap, HashSet},
-  sync::Arc,
-};
+use std::{collections::HashSet, sync::Arc};
 
 use cfx_internal_common::{StateRootAuxInfo, StateRootWithAuxInfo};
 use cfx_statedb::StateStorage;
@@ -15,14 +12,41 @@ use primitives::{
 };
 use xcfx_state::database::MptDatabase;
 
-#[cfg(test)]
-use super::state_proof::StateProof;
-use super::{
-  delta_mpt::{CurrentDeltaCandidate, DeltaMptVersion},
-  snapshot_mpt::SnapshotMptVersion,
-};
+use super::mpt_layers::{CurrentDeltaCandidate, DeltaMptVersion, SnapshotMptVersion};
 
-pub(crate) type RemovedDeltaEntry = (Vec<u8>, MptValue<Box<[u8]>>);
+type RemovedDeltaEntry = (Vec<u8>, MptValue<Box<[u8]>>);
+
+/// Filters physical Delta MPT keys back to a logical prefix when needed.
+///
+/// Delta MPT physical keys prepend 12 bytes of padded address hash, and eSpace
+/// keys insert `0x81` after the 32-byte padded address. For `AddressPrefixKey`,
+/// a physical prefix match can therefore cover both Native and eSpace entries,
+/// requiring a post-decode logical prefix check.
+struct LogicalPrefixFilter {
+  logical_prefix: Vec<u8>,
+  check_logical_prefix: bool,
+}
+
+impl LogicalPrefixFilter {
+  fn new(prefix: StorageKeyWithSpace<'_>) -> Self {
+    Self {
+      logical_prefix: prefix.to_key_bytes(),
+      check_logical_prefix: matches!(prefix.key, StorageKey::AddressPrefixKey(_)),
+    }
+  }
+
+  fn logical_prefix(&self) -> &[u8] {
+    &self.logical_prefix
+  }
+
+  fn decode_matching_delta_key(&self, physical_key: &[u8]) -> Option<Vec<u8>> {
+    let logical_key = StorageKeyWithSpace::from_delta_mpt_key(physical_key).to_key_bytes();
+    if self.check_logical_prefix && !logical_key.starts_with(&self.logical_prefix) {
+      return None;
+    }
+    Some(logical_key)
+  }
+}
 
 /// An intermediate Delta MPT with the epoch and padding used by its physical keys.
 #[derive(Clone)]
@@ -45,12 +69,22 @@ impl IntermediateDeltaLayer {
     }
   }
 
-  pub(crate) fn identity(&self) -> (EpochId, &DeltaMptKeyPadding) {
-    (self.epoch_id, &self.key_padding)
+  pub(crate) fn epoch_id(&self) -> EpochId {
+    self.epoch_id
+  }
+
+  pub(crate) fn key_padding(&self) -> &DeltaMptKeyPadding {
+    &self.key_padding
   }
 
   pub(crate) fn version(&self) -> &Arc<DeltaMptVersion> {
     &self.mpt
+  }
+
+  fn same_layer(&self, other: &Self) -> bool {
+    self.epoch_id == other.epoch_id
+      && self.key_padding == other.key_padding
+      && Arc::ptr_eq(&self.mpt, &other.mpt)
   }
 }
 
@@ -64,26 +98,6 @@ pub(crate) struct MptStateVersion {
 }
 
 impl MptStateVersion {
-  pub(crate) fn layers(
-    &self,
-  ) -> (
-    EpochId,
-    &Arc<SnapshotMptVersion>,
-    Option<&IntermediateDeltaLayer>,
-    &Arc<DeltaMptVersion>,
-  ) {
-    (
-      self.snapshot_epoch_id,
-      &self.snapshot,
-      self.intermediate.as_ref(),
-      &self.current,
-    )
-  }
-
-  pub(crate) fn current_key_padding(&self) -> &DeltaMptKeyPadding {
-    &self.current_key_padding
-  }
-
   pub(crate) fn new(
     snapshot_epoch_id: EpochId,
     snapshot: Arc<SnapshotMptVersion>,
@@ -115,6 +129,37 @@ impl MptStateVersion {
     )
   }
 
+  pub(crate) fn snapshot_epoch_id(&self) -> EpochId {
+    self.snapshot_epoch_id
+  }
+
+  pub(crate) fn snapshot(&self) -> &Arc<SnapshotMptVersion> {
+    &self.snapshot
+  }
+
+  pub(crate) fn intermediate(&self) -> Option<&IntermediateDeltaLayer> {
+    self.intermediate.as_ref()
+  }
+
+  pub(crate) fn current(&self) -> &Arc<DeltaMptVersion> {
+    &self.current
+  }
+
+  pub(crate) fn current_key_padding(&self) -> &DeltaMptKeyPadding {
+    &self.current_key_padding
+  }
+
+  /// Returns whether two versions share the exact same snapshot and intermediate layers.
+  pub(crate) fn shares_base_with(&self, other: &Self) -> bool {
+    self.snapshot_epoch_id == other.snapshot_epoch_id
+      && Arc::ptr_eq(&self.snapshot, &other.snapshot)
+      && match (&self.intermediate, &other.intermediate) {
+        (None, None) => true,
+        (Some(left), Some(right)) => left.same_layer(right),
+        _ => false,
+      }
+  }
+
   /// Opens an owned, isolated database for reads or temporary execution.
   ///
   /// To retain a resulting version, keep a `MptStateCandidate` and borrow it through
@@ -124,35 +169,27 @@ impl MptStateVersion {
   }
 
   /// Rotates the three Conflux state layers at a snapshot boundary.
+  ///
+  /// The intermediate delta is merged incrementally into the snapshot MPT via
+  /// structural sharing rather than copying or rehashing untouched subtrees.
   pub(crate) fn rotate_snapshot(&self, parent_epoch_id: EpochId) -> Self {
     let (snapshot_epoch_id, snapshot) = match &self.intermediate {
       None => (self.snapshot_epoch_id, Arc::clone(&self.snapshot)),
       Some(intermediate) => {
-        let mut snapshot_entries = self
-          .snapshot
-          .iter()
-          .map(|(key, value)| (key.to_vec(), value.to_vec().into_boxed_slice()))
-          .collect::<BTreeMap<_, _>>();
-
-        for (delta_key, value) in intermediate.mpt.iter() {
+        let updates = intermediate.mpt.iter_shared().map(|(delta_key, value)| {
           let snapshot_key = StorageKeyWithSpace::from_delta_mpt_key(&delta_key).to_key_bytes();
-
-          match value {
+          let update = match value {
             MptValue::None => {
               unreachable!("stored Delta MPT entries always contain a value or tombstone")
             }
-            MptValue::TombStone => {
-              snapshot_entries.remove(&snapshot_key);
-            }
-            MptValue::Some(value) => {
-              snapshot_entries.insert(snapshot_key, value.to_vec().into_boxed_slice());
-            }
-          }
-        }
-
+            MptValue::TombStone => None,
+            MptValue::Some(value) => Some(value),
+          };
+          (snapshot_key, update)
+        });
         (
           intermediate.epoch_id,
-          Arc::new(SnapshotMptVersion::new(snapshot_entries)),
+          Arc::new(self.snapshot.apply_changes(updates)),
         )
       }
     };
@@ -172,7 +209,7 @@ impl MptStateVersion {
   }
 
   #[cfg(test)]
-  pub(crate) fn get(&self, key: StorageKeyWithSpace<'_>) -> Option<&[u8]> {
+  fn get(&self, key: StorageKeyWithSpace<'_>) -> Option<&[u8]> {
     let current_key = key.to_delta_mpt_key_bytes(&self.current_key_padding);
 
     match self.current.get(&current_key) {
@@ -186,8 +223,8 @@ impl MptStateVersion {
 
   /// Returns the logical value together with its layered state proof.
   #[cfg(test)]
-  pub(crate) fn get_with_proof(&self, key: StorageKeyWithSpace<'_>) -> (Option<&[u8]>, StateProof) {
-    let mut proof = StateProof::default();
+  fn get_with_proof(&self, key: StorageKeyWithSpace<'_>) -> (Option<&[u8]>, proof::StateProof) {
+    let mut proof = proof::StateProof::default();
 
     let current_key = key.to_delta_mpt_key_bytes(&self.current_key_padding);
     if self.current.merkle_root() != MERKLE_NULL_NODE {
@@ -237,8 +274,7 @@ impl MptStateVersion {
   fn visit_visible_below_current_prefix<'a>(
     &'a self,
     access_key_prefix: StorageKeyWithSpace<'_>,
-    logical_prefix: &[u8],
-    needs_logical_filter: bool,
+    filter: &LogicalPrefixFilter,
     shadowed: &mut HashSet<Vec<u8>>,
     visitor: &mut impl FnMut(Vec<u8>, &'a [u8]),
   ) {
@@ -248,22 +284,17 @@ impl MptStateVersion {
       intermediate
         .mpt
         .visit_prefix(&intermediate_prefix, |physical_key, value| {
-          visit_visible_delta_entry(
-            physical_key,
-            value,
-            logical_prefix,
-            needs_logical_filter,
-            shadowed,
-            visitor,
-          );
+          visit_visible_delta_entry(physical_key, value, filter, shadowed, visitor);
         });
     }
 
-    self.snapshot.visit_prefix(logical_prefix, |key, value| {
-      if !shadowed.contains(key) {
-        visitor(key.to_vec(), value);
-      }
-    });
+    self
+      .snapshot
+      .visit_prefix(filter.logical_prefix(), |key, value| {
+        if !shadowed.contains(key) {
+          visitor(key.to_vec(), value);
+        }
+      });
   }
 
   pub(crate) fn root_with_aux_info(&self) -> StateRootWithAuxInfo {
@@ -318,16 +349,13 @@ impl MptStateVersion {
 fn visit_visible_delta_entry<'a>(
   physical_key: &[u8],
   value: MptValue<&'a [u8]>,
-  logical_prefix: &[u8],
-  needs_logical_filter: bool,
+  filter: &LogicalPrefixFilter,
   shadowed: &mut HashSet<Vec<u8>>,
   visitor: &mut impl FnMut(Vec<u8>, &'a [u8]),
 ) {
-  let logical_key = StorageKeyWithSpace::from_delta_mpt_key(physical_key).to_key_bytes();
-
-  if needs_logical_filter && !logical_key.starts_with(logical_prefix) {
+  let Some(logical_key) = filter.decode_matching_delta_key(physical_key) else {
     return;
-  }
+  };
 
   if shadowed.contains(&logical_key) {
     return;
@@ -358,7 +386,18 @@ impl MptStateCandidate {
     Self { parent, current }
   }
 
-  pub(crate) fn get(&self, key: StorageKeyWithSpace<'_>) -> Option<&[u8]> {
+  pub(crate) fn into_version(self) -> MptStateVersion {
+    let Self { parent, current } = self;
+
+    MptStateVersion::new(
+      parent.snapshot_epoch_id,
+      Arc::clone(&parent.snapshot),
+      parent.intermediate.clone(),
+      Arc::new(current.into_version()),
+    )
+  }
+
+  fn get(&self, key: StorageKeyWithSpace<'_>) -> Option<&[u8]> {
     let current_key = key.to_delta_mpt_key_bytes(&self.parent.current_key_padding);
 
     match self.current.get(&current_key) {
@@ -370,66 +409,53 @@ impl MptStateCandidate {
     self.parent.get_below_current(&key)
   }
 
-  pub(crate) fn visit_visible_prefix<'a>(
+  fn visit_visible_prefix<'a>(
     &'a self,
     access_key_prefix: StorageKeyWithSpace<'_>,
     mut visitor: impl FnMut(Vec<u8>, &'a [u8]),
   ) {
-    let logical_prefix = access_key_prefix.to_key_bytes();
-    let needs_logical_filter = matches!(access_key_prefix.key, StorageKey::AddressPrefixKey(_));
+    let filter = LogicalPrefixFilter::new(access_key_prefix);
     let mut shadowed = HashSet::new();
     let current_prefix = access_key_prefix.to_delta_mpt_key_bytes(&self.parent.current_key_padding);
 
     self
       .current
       .visit_effective_prefix(&current_prefix, |physical_key, value| {
-        visit_visible_delta_entry(
-          physical_key,
-          value,
-          &logical_prefix,
-          needs_logical_filter,
-          &mut shadowed,
-          &mut visitor,
-        );
+        visit_visible_delta_entry(physical_key, value, &filter, &mut shadowed, &mut visitor);
       });
 
     self.parent.visit_visible_below_current_prefix(
       access_key_prefix,
-      &logical_prefix,
-      needs_logical_filter,
+      &filter,
       &mut shadowed,
       &mut visitor,
     );
   }
 
-  pub(crate) fn set(&mut self, key: StorageKeyWithSpace<'_>, value: Box<[u8]>) {
+  fn set(&mut self, key: StorageKeyWithSpace<'_>, value: Box<[u8]>) {
     let current_key = key.to_delta_mpt_key_bytes(&self.parent.current_key_padding);
 
     self.current.set_value(current_key, value);
   }
 
-  pub(crate) fn delete(&mut self, key: StorageKeyWithSpace<'_>) {
+  fn delete(&mut self, key: StorageKeyWithSpace<'_>) {
     let current_key = key.to_delta_mpt_key_bytes(&self.parent.current_key_padding);
 
     self.current.set_tombstone(current_key);
   }
 
   /// Physically removes only the current-delta entry without hiding lower layers.
-  pub(crate) fn remove_current_entry(
-    &mut self,
-    key: StorageKeyWithSpace<'_>,
-  ) -> MptValue<Box<[u8]>> {
+  fn remove_current_entry(&mut self, key: StorageKeyWithSpace<'_>) -> MptValue<Box<[u8]>> {
     let current_key = key.to_delta_mpt_key_bytes(&self.parent.current_key_padding);
 
     self.current.remove_entry(current_key)
   }
 
-  pub(crate) fn remove_current_prefix(
+  fn remove_current_prefix(
     &mut self,
     access_key_prefix: StorageKeyWithSpace<'_>,
+    filter: &LogicalPrefixFilter,
   ) -> Vec<RemovedDeltaEntry> {
-    let logical_prefix = access_key_prefix.to_key_bytes();
-    let needs_logical_filter = matches!(access_key_prefix.key, StorageKey::AddressPrefixKey(_));
     let current_prefix = access_key_prefix.to_delta_mpt_key_bytes(&self.parent.current_key_padding);
 
     let mut entries_to_remove = Vec::new();
@@ -437,13 +463,9 @@ impl MptStateCandidate {
     self
       .current
       .visit_effective_prefix(&current_prefix, |physical_key, _| {
-        let logical_key = StorageKeyWithSpace::from_delta_mpt_key(physical_key).to_key_bytes();
-
-        if needs_logical_filter && !logical_key.starts_with(&logical_prefix) {
-          return;
+        if let Some(logical_key) = filter.decode_matching_delta_key(physical_key) {
+          entries_to_remove.push((physical_key.to_vec(), logical_key));
         }
-
-        entries_to_remove.push((physical_key.to_vec(), logical_key));
       });
 
     let mut removed_entries = Vec::with_capacity(entries_to_remove.len());
@@ -463,11 +485,12 @@ impl MptStateCandidate {
   }
 
   /// Deletes every visible value while preserving Conflux's physical layer mutations.
-  pub(crate) fn delete_prefix(
+  fn delete_prefix(
     &mut self,
     access_key_prefix: StorageKeyWithSpace<'_>,
   ) -> Vec<(Vec<u8>, Box<[u8]>)> {
-    let removed_current = self.remove_current_prefix(access_key_prefix);
+    let filter = LogicalPrefixFilter::new(access_key_prefix);
+    let removed_current = self.remove_current_prefix(access_key_prefix, &filter);
     let mut covered_keys = HashSet::with_capacity(removed_current.len());
     let mut deleted_entries = Vec::with_capacity(removed_current.len());
 
@@ -488,8 +511,6 @@ impl MptStateCandidate {
       }
     }
 
-    let logical_prefix = access_key_prefix.to_key_bytes();
-    let needs_logical_filter = matches!(access_key_prefix.key, StorageKey::AddressPrefixKey(_));
     let mut lower_keys_to_hide = HashSet::new();
 
     // Production writes current tombstones for intermediate values and every
@@ -500,11 +521,9 @@ impl MptStateCandidate {
       intermediate
         .mpt
         .visit_prefix(&intermediate_prefix, |physical_key, value| {
-          let logical_key = StorageKeyWithSpace::from_delta_mpt_key(physical_key).to_key_bytes();
-
-          if needs_logical_filter && !logical_key.starts_with(&logical_prefix) {
+          let Some(logical_key) = filter.decode_matching_delta_key(physical_key) else {
             return;
-          }
+          };
 
           match value {
             MptValue::None => {
@@ -528,7 +547,7 @@ impl MptStateCandidate {
     self
       .parent
       .snapshot
-      .visit_prefix(&logical_prefix, |key, value| {
+      .visit_prefix(filter.logical_prefix(), |key, value| {
         let was_uncovered = !covered_keys.contains(key);
         let logical_key = key.to_vec();
 
@@ -546,17 +565,6 @@ impl MptStateCandidate {
     }
 
     deleted_entries
-  }
-
-  pub(crate) fn into_version(self) -> MptStateVersion {
-    let Self { parent, current } = self;
-
-    MptStateVersion::new(
-      parent.snapshot_epoch_id,
-      Arc::clone(&parent.snapshot),
-      parent.intermediate.clone(),
-      Arc::new(current.into_version()),
-    )
   }
 }
 
@@ -639,6 +647,82 @@ impl StateStorage for MptStateCandidate {
 }
 
 #[cfg(test)]
+mod proof {
+  use cfx_internal_common::StateRootWithAuxInfo;
+  use cfx_mpt::TrieProof;
+  use primitives::{MERKLE_NULL_NODE, StorageKeyWithSpace};
+
+  /// A proof of one logical key's value across the three Conflux state MPTs.
+  #[derive(Debug, Default)]
+  pub(super) struct StateProof {
+    pub(super) current_delta_proof: Option<TrieProof>,
+    pub(super) intermediate_delta_proof: Option<TrieProof>,
+    pub(super) snapshot_proof: Option<TrieProof>,
+  }
+
+  impl StateProof {
+    pub(super) fn is_valid_kv(
+      &self,
+      key: StorageKeyWithSpace<'_>,
+      value: Option<&[u8]>,
+      root_with_aux_info: &StateRootWithAuxInfo,
+    ) -> bool {
+      let root = &root_with_aux_info.state_root;
+      let current_padding =
+        StorageKeyWithSpace::delta_mpt_padding(&root.snapshot_root, &root.intermediate_delta_root);
+
+      let current_key = key.to_delta_mpt_key_bytes(&current_padding);
+
+      // A Delta MPT tombstone encodes a logical deletion.
+      // Physical absence is verified separately before continuing below.
+      let expected_delta_value = Some(value.unwrap_or_default());
+
+      match &self.current_delta_proof {
+        Some(proof) if proof.is_valid_kv(&current_key, expected_delta_value, &root.delta_root) => {
+          return true;
+        }
+        Some(proof) if proof.is_valid_kv(&current_key, None, &root.delta_root) => {}
+        Some(_) => return false,
+        None if root.delta_root == MERKLE_NULL_NODE => {}
+        None => return false,
+      }
+
+      match (
+        &self.intermediate_delta_proof,
+        root_with_aux_info
+          .aux_info
+          .maybe_intermediate_mpt_key_padding
+          .as_ref(),
+      ) {
+        (Some(proof), Some(padding)) => {
+          let intermediate_key = key.to_delta_mpt_key_bytes(padding);
+
+          if proof.is_valid_kv(
+            &intermediate_key,
+            expected_delta_value,
+            &root.intermediate_delta_root,
+          ) {
+            return true;
+          }
+
+          if !proof.is_valid_kv(&intermediate_key, None, &root.intermediate_delta_root) {
+            return false;
+          }
+        }
+        (Some(_), None) => return false,
+        (None, _) if root.intermediate_delta_root == MERKLE_NULL_NODE => {}
+        (None, _) => return false,
+      }
+
+      match &self.snapshot_proof {
+        Some(proof) => proof.is_valid_kv(&key.to_key_bytes(), value, &root.snapshot_root),
+        None => false,
+      }
+    }
+  }
+}
+
+#[cfg(test)]
 mod tests {
   use std::collections::BTreeMap;
 
@@ -646,7 +730,7 @@ mod tests {
   use primitives::{MerkleHash, StorageKey};
 
   use super::*;
-  use crate::state::delta_mpt::DeltaMptEntries;
+  use crate::state::mpt_layers::DeltaMptEntries;
 
   fn account_key(address: &[u8; 20]) -> StorageKeyWithSpace<'_> {
     StorageKey::AccountKey(address).with_native_space()
@@ -688,11 +772,11 @@ mod tests {
       "cea634304116f4c3d75b56d555ab2cec9c499548f3ec6d2c697983d58c6204fa"
     ));
     let mut intermediate_entries = DeltaMptEntries::default();
-    intermediate_entries.set_value(
+    intermediate_entries.insert_value(
       delta_key(&intermediate_value, &intermediate_padding),
       value(0x21),
     );
-    intermediate_entries.set_tombstone(delta_key(&intermediate_deleted, &intermediate_padding));
+    intermediate_entries.insert_tombstone(delta_key(&intermediate_deleted, &intermediate_padding));
     let intermediate = Arc::new(DeltaMptVersion::new(intermediate_entries));
     let intermediate_root = intermediate.merkle_root();
 
@@ -703,8 +787,8 @@ mod tests {
       &hex!("24fc3c2d0e58226464a42e682f250aca39850de032e2f6559552f130e141eece"),
     );
     let mut current_entries = DeltaMptEntries::default();
-    current_entries.set_value(delta_key(&current_value, &current_padding), value(0x41));
-    current_entries.set_tombstone(delta_key(&current_deleted, &current_padding));
+    current_entries.insert_value(delta_key(&current_value, &current_padding), value(0x41));
+    current_entries.insert_tombstone(delta_key(&current_deleted, &current_padding));
     let current = Arc::new(DeltaMptVersion::new(current_entries));
     let current_root = current.merkle_root();
 
@@ -808,6 +892,7 @@ mod tests {
 
     let child = candidate.into_version();
 
+    assert!(parent.shares_base_with(&child));
     assert_eq!(child.get(account_key(&snapshot_only)), Some(&[0x11][..]));
     assert_eq!(child.get(account_key(&intermediate_value)), None);
     assert_eq!(parent.get(account_key(&snapshot_only)), Some(&[0x10][..]));
@@ -848,12 +933,15 @@ mod tests {
 
   #[test]
   fn snapshot_rotation_preserves_state_and_migrates_layer_identity() {
+    let unchanged = [0x60; 20];
     let updated = [0x61; 20];
     let deleted = [0x62; 20];
     let current_only = [0x63; 20];
+    let inserted = [0x64; 20];
 
     let snapshot = Arc::new(SnapshotMptVersion::new(
       [
+        (account_key(&unchanged).to_key_bytes(), value(0x05)),
         (account_key(&updated).to_key_bytes(), value(0x10)),
         (account_key(&deleted).to_key_bytes(), value(0x20)),
       ]
@@ -865,16 +953,17 @@ mod tests {
     let intermediate_padding =
       StorageKeyWithSpace::delta_mpt_padding(&MERKLE_NULL_NODE, &MERKLE_NULL_NODE);
     let mut intermediate_entries = DeltaMptEntries::default();
-    intermediate_entries.set_value(delta_key(&updated, &intermediate_padding), value(0x11));
-    intermediate_entries.set_tombstone(delta_key(&deleted, &intermediate_padding));
+    intermediate_entries.insert_value(delta_key(&updated, &intermediate_padding), value(0x11));
+    intermediate_entries.insert_tombstone(delta_key(&deleted, &intermediate_padding));
+    intermediate_entries.insert_value(delta_key(&inserted, &intermediate_padding), value(0x40));
     let intermediate = Arc::new(DeltaMptVersion::new(intermediate_entries));
     let intermediate_root = intermediate.merkle_root();
 
     let current_padding =
       StorageKeyWithSpace::delta_mpt_padding(&snapshot_root, &intermediate_root);
     let mut current_entries = DeltaMptEntries::default();
-    current_entries.set_value(delta_key(&updated, &current_padding), value(0x12));
-    current_entries.set_value(delta_key(&current_only, &current_padding), value(0x30));
+    current_entries.insert_value(delta_key(&updated, &current_padding), value(0x12));
+    current_entries.insert_value(delta_key(&current_only, &current_padding), value(0x30));
     let current = Arc::new(DeltaMptVersion::new(current_entries));
     let current_root = current.merkle_root();
 
@@ -890,33 +979,49 @@ mod tests {
       current,
     );
 
-    let expected_reads: [Option<&[u8]>; 3] = [Some(&[0x12]), None, Some(&[0x30])];
+    let expected_reads: [Option<&[u8]>; 5] = [
+      Some(&[0x05]),
+      Some(&[0x12]),
+      None,
+      Some(&[0x30]),
+      Some(&[0x40]),
+    ];
 
     assert_eq!(
       [
+        parent.get(account_key(&unchanged)),
         parent.get(account_key(&updated)),
         parent.get(account_key(&deleted)),
         parent.get(account_key(&current_only)),
+        parent.get(account_key(&inserted)),
       ],
       expected_reads
     );
 
     let parent_epoch_id = EpochId::from([0x72; 32]);
     let rotated = parent.rotate_snapshot(parent_epoch_id);
+    assert!(!parent.shares_base_with(&rotated));
 
     assert_eq!(
       [
+        rotated.get(account_key(&unchanged)),
         rotated.get(account_key(&updated)),
         rotated.get(account_key(&deleted)),
         rotated.get(account_key(&current_only)),
+        rotated.get(account_key(&inserted)),
       ],
       expected_reads
     );
 
+    // Incremental snapshot rotation must match a full SnapshotMptVersion::new rebuild.
     let expected_snapshot = SnapshotMptVersion::new(
-      [(account_key(&updated).to_key_bytes(), value(0x11))]
-        .into_iter()
-        .collect(),
+      [
+        (account_key(&unchanged).to_key_bytes(), value(0x05)),
+        (account_key(&updated).to_key_bytes(), value(0x11)),
+        (account_key(&inserted).to_key_bytes(), value(0x40)),
+      ]
+      .into_iter()
+      .collect(),
     );
     let expected_snapshot_root = expected_snapshot.merkle_root();
     let expected_current_padding =
@@ -946,6 +1051,7 @@ mod tests {
     for (address, expected, expected_layers) in [
       (&updated, Some(&[0x12][..]), (false, true, false)),
       (&deleted, None, (false, true, true)),
+      (&inserted, Some(&[0x40][..]), (false, true, true)),
     ] {
       let key = account_key(address);
       let (actual, proof) = rotated.get_with_proof(key);
@@ -962,23 +1068,6 @@ mod tests {
       assert!(proof.is_valid_kv(key, expected, &rotated_identity));
     }
   }
-}
-
-#[cfg(test)]
-mod storage_tests {
-  use std::{collections::BTreeMap, sync::Arc};
-
-  use cfx_statedb::StateStorage;
-  use primitives::{DeltaMptKeyPadding, EpochId, StorageKey, StorageKeyWithSpace};
-
-  use crate::state::{
-    delta_mpt::{DeltaMptEntries, DeltaMptVersion},
-    mpt_state::{
-      IntermediateDeltaLayer, MptStateCandidate as StateCandidate, MptStateVersion as StateVersion,
-    },
-    snapshot_mpt::SnapshotMptVersion,
-  };
-
   fn storage_key<'a>(address: &'a [u8; 20], slot: &'a [u8; 32]) -> StorageKeyWithSpace<'a> {
     StorageKey::StorageKey {
       address_bytes: address,
@@ -989,10 +1078,6 @@ mod storage_tests {
 
   fn storage_prefix(address: &[u8; 20]) -> StorageKeyWithSpace<'_> {
     StorageKey::StorageRootKey(address).with_native_space()
-  }
-
-  fn value(byte: u8) -> Box<[u8]> {
-    vec![byte].into_boxed_slice()
   }
 
   #[test]
@@ -1022,11 +1107,11 @@ mod storage_tests {
     let mut intermediate_padding = DeltaMptKeyPadding::default();
     intermediate_padding.copy_from_slice(&[0x22; 32]);
     let mut intermediate_entries = DeltaMptEntries::default();
-    intermediate_entries.set_value(
+    intermediate_entries.insert_value(
       storage_key(&address, &current_slot).to_delta_mpt_key_bytes(&intermediate_padding),
       value(0x21),
     );
-    intermediate_entries.set_tombstone(
+    intermediate_entries.insert_tombstone(
       storage_key(&address, &hidden_slot).to_delta_mpt_key_bytes(&intermediate_padding),
     );
     let intermediate = Arc::new(DeltaMptVersion::new(intermediate_entries));
@@ -1034,12 +1119,12 @@ mod storage_tests {
     let current_padding =
       StorageKeyWithSpace::delta_mpt_padding(&snapshot.merkle_root(), &intermediate.merkle_root());
     let mut current_entries = DeltaMptEntries::default();
-    current_entries.set_value(
+    current_entries.insert_value(
       storage_key(&address, &current_slot).to_delta_mpt_key_bytes(&current_padding),
       value(0x31),
     );
 
-    let parent = Arc::new(StateVersion::new(
+    let parent = Arc::new(MptStateVersion::new(
       EpochId::from([0x51; 32]),
       snapshot,
       Some(IntermediateDeltaLayer::new(
@@ -1049,7 +1134,7 @@ mod storage_tests {
       )),
       Arc::new(DeltaMptVersion::new(current_entries)),
     ));
-    let mut candidate = StateCandidate::new(parent);
+    let mut candidate = MptStateCandidate::new(parent);
     let state: &mut dyn StateStorage = &mut candidate;
 
     state

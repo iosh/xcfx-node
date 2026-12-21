@@ -5,9 +5,10 @@ use primitives::block::BlockHeight;
 use thiserror::Error;
 
 use crate::{
-  chain::EspaceTransactionRef,
+  chain::{AppliedStateControls, EspaceTransactionRef},
   execution::{EpochReplayContext, ReplayTarget, ReplayedTrace, replay_epoch_traces},
   state::StateError,
+  state_overlay::StateControlPreparationError,
 };
 use xcfx_execution::trace::{
   geth::{BlockTraceResult, GethTraceOutput, GethTracer},
@@ -504,12 +505,35 @@ impl NodeRuntime {
         ))
       })?;
 
-    let execution_state = self
+    let replayed_pre_state;
+    let execution_state = if let Some(pre_state) = self
       .runtime_state
       .history
       .execution_view_at_height(height)
       .and_then(|view| view.pre_execution_state())
-      .unwrap_or(&parent_view.state().version);
+    {
+      pre_state
+    } else {
+      match artifacts.applied_state_controls() {
+        AppliedStateControls::None => &parent_view.state().version,
+        AppliedStateControls::Recorded(controls) => {
+          replayed_pre_state = controls
+            .prepare_effective_state(parent_view.state())
+            .map_err(|error| match error {
+              StateControlPreparationError::State(state) => RuntimeTraceError::State(state),
+              _ => RuntimeTraceError::Unavailable(format!(
+                "pre-execution state controls for epoch {height} cannot be replayed"
+              )),
+            })?;
+          &replayed_pre_state
+        }
+        AppliedStateControls::Unrecorded => {
+          return Err(RuntimeTraceError::Unavailable(format!(
+            "pre-execution state with state controls for epoch {height} is unavailable"
+          )));
+        }
+      }
+    };
 
     let parent_block = parent_view.record().execution_parent();
 

@@ -1,4 +1,4 @@
-//! Fixed Fork inputs, typed local changes, and successful remote reads.
+//! Fixed Fork inputs, typed local changes, and cached remote reads.
 
 use std::{
   collections::{BTreeMap, BTreeSet, HashSet},
@@ -8,10 +8,7 @@ use std::{
 
 use cfx_types::{Address, AddressWithSpace, H256, Space, SpaceMap, U256};
 use diem_types::block_info::PivotBlockDecision;
-use primitives::{
-  CheckInput, DepositInfo, DepositList, StorageKeyWithSpace, VoteStakeInfo, VoteStakeList,
-  account::StoragePoints,
-};
+use primitives::{DepositInfo, DepositList, VoteStakeInfo, VoteStakeList, account::StoragePoints};
 use serde::{Deserialize, Serialize};
 use xcfx_execution::chain_spec::ChainIds;
 use xcfx_fork::{
@@ -24,18 +21,18 @@ use xcfx_state::{
   database::{CodeEntry, StorageEntry, StorageOwner},
 };
 
-use crate::{node::source_chain_ids, state::state_version::StateVersion};
+use crate::{node::source_chain_ids, state::StateVersion};
 
 use super::{
   StateDumpError, StateLoadError,
   mpt_codec::validate_snapshot_key,
-  schema::{AddressFile, ChainIdentity, CommitmentFile, HexBytes},
+  schema::{HexBytes, StoredAddress, StoredChainIdentity, StoredCommitment},
 };
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct ForkBaseFile {
-  source_identity: ChainIdentity,
+pub(super) struct StoredForkBase {
+  source_identity: StoredChainIdentity,
   genesis_hash: H256,
   era_epoch_count: NonZeroU64,
   epoch_height: u64,
@@ -54,7 +51,7 @@ pub(super) struct ForkBaseFile {
   pos_pivot_hash: H256,
 }
 
-impl From<&ForkBase> for ForkBaseFile {
+impl From<&ForkBase> for StoredForkBase {
   fn from(base: &ForkBase) -> Self {
     Self {
       source_identity: source_chain_ids(base.anchor.network).into(),
@@ -83,7 +80,7 @@ impl From<&ForkBase> for ForkBaseFile {
   }
 }
 
-impl ForkBaseFile {
+impl StoredForkBase {
   pub(super) fn restore(self) -> Result<ForkBase, StateLoadError> {
     if self.base_price.is_none() {
       return Err(StateLoadError::Integrity("invalid Fork origin"));
@@ -129,14 +126,14 @@ impl ForkBaseFile {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct ForkCacheFile {
-  balances: Vec<(AddressFile, U256)>,
-  state_values: Vec<(StateKeyFile, Option<StateValueFile>)>,
+pub(super) struct StoredForkCache {
+  balances: Vec<(StoredAddress, U256)>,
+  state_values: Vec<(StoredStateKey, Option<StoredStateValue>)>,
   storage_points_initializations: Vec<(Address, bool)>,
-  commitments: Vec<(u64, CommitmentFile)>,
+  commitments: Vec<(u64, StoredCommitment)>,
 }
 
-impl From<ForkCacheData> for ForkCacheFile {
+impl From<ForkCacheData> for StoredForkCache {
   fn from(cache: ForkCacheData) -> Self {
     Self {
       balances: cache
@@ -147,7 +144,7 @@ impl From<ForkCacheData> for ForkCacheFile {
       state_values: cache
         .state_values
         .into_iter()
-        .map(|(key, value)| (key.into(), value.as_ref().map(StateValueFile::from)))
+        .map(|(key, value)| (key.into(), value.as_ref().map(StoredStateValue::from)))
         .collect(),
       storage_points_initializations: cache.storage_points_initializations.into_iter().collect(),
       commitments: cache
@@ -159,7 +156,7 @@ impl From<ForkCacheData> for ForkCacheFile {
   }
 }
 
-impl ForkCacheFile {
+impl StoredForkCache {
   pub(super) fn restore(self, anchor: u64) -> Result<ForkCacheData, StateLoadError> {
     let balances = unique(
       self
@@ -170,7 +167,7 @@ impl ForkCacheFile {
     let mut state_values = BTreeMap::new();
     for (key, value) in self.state_values {
       let key = StateKey::from(key);
-      let value = value.map(StateValueFile::restore).transpose()?;
+      let value = value.map(StoredStateValue::restore).transpose()?;
       if value.as_ref().is_some_and(|value| !value.matches_key(key)) {
         return Err(StateLoadError::Integrity(
           "Fork cache key and value disagree",
@@ -215,16 +212,16 @@ fn unique<K: Ord, V>(
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-enum StateKeyFile {
-  Account { address: AddressFile },
-  Code { address: AddressFile, hash: H256 },
-  Storage { address: AddressFile, slot: H256 },
+enum StoredStateKey {
+  Account { address: StoredAddress },
+  Code { address: StoredAddress, hash: H256 },
+  Storage { address: StoredAddress, slot: H256 },
   SponsorWhitelist { contract: Address, user: Address },
   DepositList { address: Address },
   VoteList { address: Address },
 }
 
-impl From<StateKey> for StateKeyFile {
+impl From<StateKey> for StoredStateKey {
   fn from(key: StateKey) -> Self {
     match key {
       StateKey::Account(address) => Self::Account {
@@ -245,38 +242,38 @@ impl From<StateKey> for StateKeyFile {
   }
 }
 
-impl From<StateKeyFile> for StateKey {
-  fn from(key: StateKeyFile) -> Self {
+impl From<StoredStateKey> for StateKey {
+  fn from(key: StoredStateKey) -> Self {
     match key {
-      StateKeyFile::Account { address } => Self::Account(address.into()),
-      StateKeyFile::Code { address, hash } => Self::Code {
+      StoredStateKey::Account { address } => Self::Account(address.into()),
+      StoredStateKey::Code { address, hash } => Self::Code {
         address: address.into(),
         hash,
       },
-      StateKeyFile::Storage { address, slot } => Self::Storage {
+      StoredStateKey::Storage { address, slot } => Self::Storage {
         address: address.into(),
         slot,
       },
-      StateKeyFile::SponsorWhitelist { contract, user } => {
+      StoredStateKey::SponsorWhitelist { contract, user } => {
         Self::SponsorWhitelist { contract, user }
       }
-      StateKeyFile::DepositList { address } => Self::DepositList(address),
-      StateKeyFile::VoteList { address } => Self::VoteList(address),
+      StoredStateKey::DepositList { address } => Self::DepositList(address),
+      StoredStateKey::VoteList { address } => Self::VoteList(address),
     }
   }
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-enum StateValueFile {
-  Account(Box<AccountFile>),
+enum StoredStateValue {
+  Account(Box<StoredAccount>),
   Code {
     code: HexBytes,
     owner: Option<Address>,
   },
   Storage {
     value: U256,
-    owner: OwnerFile,
+    owner: StoredStorageOwner,
   },
   HiddenWhitelistEntry,
   DepositList {
@@ -289,16 +286,18 @@ enum StateValueFile {
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-enum OwnerFile {
+enum StoredStorageOwner {
   None,
   Address { address: Address },
   Unknown,
 }
 
-impl From<&StateValue> for StateValueFile {
+impl From<&StateValue> for StoredStateValue {
   fn from(value: &StateValue) -> Self {
     match value {
-      StateValue::Account(account) => Self::Account(Box::new(AccountFile::from(account.as_ref()))),
+      StateValue::Account(account) => {
+        Self::Account(Box::new(StoredAccount::from(account.as_ref())))
+      }
       StateValue::Code(code) => Self::Code {
         code: HexBytes(code.code().as_ref().clone()),
         owner: code.owner(),
@@ -306,9 +305,9 @@ impl From<&StateValue> for StateValueFile {
       StateValue::Storage(entry) => Self::Storage {
         value: entry.value(),
         owner: match entry.owner() {
-          StorageOwner::None => OwnerFile::None,
-          StorageOwner::Address(address) => OwnerFile::Address { address },
-          StorageOwner::Unknown => OwnerFile::Unknown,
+          StorageOwner::None => StoredStorageOwner::None,
+          StorageOwner::Address(address) => StoredStorageOwner::Address { address },
+          StorageOwner::Unknown => StoredStorageOwner::Unknown,
         },
       },
       StateValue::HiddenWhitelistEntry => Self::HiddenWhitelistEntry,
@@ -322,7 +321,7 @@ impl From<&StateValue> for StateValueFile {
   }
 }
 
-impl StateValueFile {
+impl StoredStateValue {
   fn restore(self) -> Result<StateValue, StateLoadError> {
     Ok(match self {
       Self::Account(value) => StateValue::Account(Arc::new(value.restore()?)),
@@ -334,13 +333,13 @@ impl StateValueFile {
         })
       }
       Self::Storage { value, owner } => {
-        if value.is_zero() && !matches!(owner, OwnerFile::None) {
+        if value.is_zero() && !matches!(owner, StoredStorageOwner::None) {
           return Err(StateLoadError::Integrity("zero storage value has an owner"));
         }
         StateValue::Storage(match owner {
-          OwnerFile::None => StorageEntry::new(value, None),
-          OwnerFile::Address { address } => StorageEntry::new(value, Some(address)),
-          OwnerFile::Unknown => StorageEntry::with_unknown_owner(value),
+          StoredStorageOwner::None => StorageEntry::new(value, None),
+          StoredStorageOwner::Address { address } => StorageEntry::new(value, Some(address)),
+          StoredStorageOwner::Unknown => StorageEntry::with_unknown_owner(value),
         })
       }
       Self::HiddenWhitelistEntry => StateValue::HiddenWhitelistEntry,
@@ -352,8 +351,8 @@ impl StateValueFile {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AccountFile {
-  address: AddressFile,
+struct StoredAccount {
+  address: StoredAddress,
   balance: U256,
   nonce: U256,
   code_hash: H256,
@@ -361,29 +360,29 @@ struct AccountFile {
   collateral_for_storage: U256,
   accumulated_interest_return: U256,
   admin: Address,
-  sponsor: SponsorFile,
+  sponsor: StoredSponsor,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SponsorFile {
+struct StoredSponsor {
   sponsor_for_gas: Address,
   sponsor_for_collateral: Address,
   sponsor_gas_bound: U256,
   sponsor_balance_for_gas: U256,
   sponsor_balance_for_collateral: U256,
-  storage_points: StoragePointsFile,
+  storage_points: StoredStoragePoints,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-enum StoragePointsFile {
+enum StoredStoragePoints {
   Uninitialized,
   Initialized { unused: U256, used: U256 },
   Unknown,
 }
 
-impl From<&Account> for AccountFile {
+impl From<&Account> for StoredAccount {
   fn from(account: &Account) -> Self {
     let sponsor = &account.sponsor_info;
     Self {
@@ -395,30 +394,37 @@ impl From<&Account> for AccountFile {
       collateral_for_storage: account.collateral_for_storage,
       accumulated_interest_return: account.accumulated_interest_return,
       admin: account.admin,
-      sponsor: SponsorFile {
+      sponsor: StoredSponsor {
         sponsor_for_gas: sponsor.sponsor_for_gas,
         sponsor_for_collateral: sponsor.sponsor_for_collateral,
         sponsor_gas_bound: sponsor.sponsor_gas_bound,
         sponsor_balance_for_gas: sponsor.sponsor_balance_for_gas,
         sponsor_balance_for_collateral: sponsor.sponsor_balance_for_collateral,
         storage_points: match &sponsor.storage_points {
-          StoragePointsState::Uninitialized => StoragePointsFile::Uninitialized,
-          StoragePointsState::Initialized(points) => StoragePointsFile::Initialized {
+          StoragePointsState::Uninitialized => StoredStoragePoints::Uninitialized,
+          StoragePointsState::Initialized(points) => StoredStoragePoints::Initialized {
             unused: points.unused,
             used: points.used,
           },
-          StoragePointsState::Unknown => StoragePointsFile::Unknown,
+          StoragePointsState::Unknown => StoredStoragePoints::Unknown,
         },
       },
     }
   }
 }
 
-impl AccountFile {
+impl StoredAccount {
   fn restore(self) -> Result<Account, StateLoadError> {
     if self.nonce.bits() > 64 {
       return Err(StateLoadError::Integrity(
         "Fork account nonce exceeds its supported range",
+      ));
+    }
+    if let StoredStoragePoints::Initialized { used, .. } = self.sponsor.storage_points
+      && self.collateral_for_storage.checked_add(used).is_none()
+    {
+      return Err(StateLoadError::Integrity(
+        "Fork account collateral overflows its public total",
       ));
     }
     let mut account = Account::new_empty(&self.address.into());
@@ -436,11 +442,11 @@ impl AccountFile {
       sponsor_balance_for_gas: self.sponsor.sponsor_balance_for_gas,
       sponsor_balance_for_collateral: self.sponsor.sponsor_balance_for_collateral,
       storage_points: match self.sponsor.storage_points {
-        StoragePointsFile::Uninitialized => StoragePointsState::Uninitialized,
-        StoragePointsFile::Initialized { unused, used } => {
+        StoredStoragePoints::Uninitialized => StoragePointsState::Uninitialized,
+        StoredStoragePoints::Initialized { unused, used } => {
           StoragePointsState::Initialized(StoragePoints { unused, used })
         }
-        StoragePointsFile::Unknown => StoragePointsState::Unknown,
+        StoredStoragePoints::Unknown => StoragePointsState::Unknown,
       },
     };
     Ok(account)
@@ -449,17 +455,17 @@ impl AccountFile {
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
-enum LocalChange {
+enum StoredLocalChange {
   Write {
     key: HexBytes,
-    value: Option<StateValueFile>,
+    value: Option<StoredStateValue>,
   },
   Remove {
     key: HexBytes,
   },
 }
 
-impl LocalChange {
+impl StoredLocalChange {
   fn key(&self) -> &HexBytes {
     match self {
       Self::Write { key, .. } | Self::Remove { key } => key,
@@ -469,16 +475,22 @@ impl LocalChange {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ClearedAddresses {
-  add: Vec<AddressFile>,
-  remove: Vec<AddressFile>,
+struct StoredClearedAddresses {
+  add: Vec<StoredAddress>,
+  remove: Vec<StoredAddress>,
 }
 
-impl ClearedAddresses {
+impl StoredClearedAddresses {
   fn capture(
     previous: &imbl::HashSet<AddressWithSpace>,
     next: &imbl::HashSet<AddressWithSpace>,
   ) -> Self {
+    if previous.ptr_eq(next) {
+      return Self {
+        add: Vec::new(),
+        remove: Vec::new(),
+      };
+    }
     let sorted = |left: &imbl::HashSet<AddressWithSpace>,
                   right: &imbl::HashSet<AddressWithSpace>| {
       left
@@ -487,7 +499,7 @@ impl ClearedAddresses {
         .copied()
         .collect::<BTreeSet<_>>()
         .into_iter()
-        .map(AddressFile::from)
+        .map(StoredAddress::from)
         .collect()
     };
     Self {
@@ -516,16 +528,16 @@ impl ClearedAddresses {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct ForkEpochChanges {
+pub(super) struct StoredForkEpoch {
   height: u64,
-  entries: Vec<LocalChange>,
-  cleared_storage: ClearedAddresses,
-  cleared_code: ClearedAddresses,
+  entries: Vec<StoredLocalChange>,
+  cleared_storage: StoredClearedAddresses,
+  cleared_code: StoredClearedAddresses,
 }
 
 pub(super) fn capture<'a>(
   states: impl Iterator<Item = (u64, &'a StateVersion)>,
-) -> Result<Vec<ForkEpochChanges>, StateDumpError> {
+) -> Result<Vec<StoredForkEpoch>, StateDumpError> {
   let empty = LocalChanges::default();
   let mut previous = &empty;
   let mut entries = Vec::new();
@@ -542,7 +554,7 @@ pub(super) fn capture<'a>(
       diff
         .writes
         .into_iter()
-        .map(|(key, value)| LocalChange::Write {
+        .map(|(key, value)| StoredLocalChange::Write {
           key: HexBytes(key),
           value: value.as_ref().map(Into::into),
         }),
@@ -551,17 +563,17 @@ pub(super) fn capture<'a>(
       diff
         .removals
         .into_iter()
-        .map(|key| LocalChange::Remove { key: HexBytes(key) }),
+        .map(|key| StoredLocalChange::Remove { key: HexBytes(key) }),
     );
     updates.sort_unstable_by(|left, right| left.key().cmp(right.key()));
-    entries.push(ForkEpochChanges {
+    entries.push(StoredForkEpoch {
       height,
       entries: updates,
-      cleared_storage: ClearedAddresses::capture(
+      cleared_storage: StoredClearedAddresses::capture(
         previous.cleared_storage(),
         next.cleared_storage(),
       ),
-      cleared_code: ClearedAddresses::capture(previous.cleared_code(), next.cleared_code()),
+      cleared_code: StoredClearedAddresses::capture(previous.cleared_code(), next.cleared_code()),
     });
     previous = next;
   }
@@ -570,7 +582,7 @@ pub(super) fn capture<'a>(
 
 pub(super) fn restore(
   client: &ForkClient,
-  entries: Vec<ForkEpochChanges>,
+  entries: Vec<StoredForkEpoch>,
 ) -> Result<Vec<(u64, Arc<StateVersion>)>, StateLoadError> {
   let mut state = LocalChanges::default();
   let mut versions = Vec::with_capacity(entries.len());
@@ -583,24 +595,21 @@ pub(super) fn restore(
         "Fork states are not in ascending epoch order",
       ));
     }
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::with_capacity(epoch.entries.len());
     for change in epoch.entries {
       if !seen.insert(change.key().0.clone()) {
         return Err(StateLoadError::Integrity("duplicate Fork change key"));
       }
       match change {
-        LocalChange::Write { key, value } => {
-          let value = value.map(StateValueFile::restore).transpose()?;
-          validate_snapshot_key(&key.0)?;
-          let parsed = StorageKeyWithSpace::from_key_bytes::<CheckInput>(&key.0)
-            .map_err(|_| StateLoadError::Integrity("invalid Fork key"))?;
+        StoredLocalChange::Write { key, value } => {
+          let value = value.map(StoredStateValue::restore).transpose()?;
+          let parsed = validate_snapshot_key(&key.0)?;
           state
             .apply_raw_entry(parsed, value)
             .map_err(StateLoadError::Integrity)?;
         }
-        LocalChange::Remove { key } => {
-          let parsed = StorageKeyWithSpace::from_key_bytes::<CheckInput>(&key.0)
-            .map_err(|_| StateLoadError::Integrity("removal of a missing Fork key"))?;
+        StoredLocalChange::Remove { key } => {
+          let parsed = validate_snapshot_key(&key.0)?;
           if !state.remove_raw_entry(parsed) {
             return Err(StateLoadError::Integrity("removal of a missing Fork key"));
           }

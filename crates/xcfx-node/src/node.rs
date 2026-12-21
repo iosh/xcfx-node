@@ -48,7 +48,7 @@ use crate::{
   },
   runtime::{ChainChange, NodeRuntime, RuntimeConfig},
   signing::AccountConfigError,
-  state_file::{PendingStateFile, StateDumpError, StateLoadError, write_snapshot},
+  state_file::{LoadedStateFile, StateDumpError, StateLoadError, write_snapshot},
   transaction_pool::TransactionPoolPolicy,
 };
 use xcfx_execution::chain_spec::{ChainIds, ChainSpec};
@@ -371,7 +371,7 @@ impl Node {
     let loaded = config
       .state_file
       .as_ref()
-      .map(PendingStateFile::read)
+      .map(LoadedStateFile::read)
       .transpose()?
       .flatten();
     let loaded_ids = loaded
@@ -495,24 +495,28 @@ impl Node {
 
   fn from_state_file(
     io: Handle,
-    mut file: PendingStateFile,
+    file: LoadedStateFile,
     ids: ChainIds,
     make_runtime_config: impl FnOnce(ChainSpec) -> RuntimeConfig,
     fork: Option<ForkOptions>,
     on_hidden_whitelist_read: Option<HiddenWhitelistReadCallback>,
     fork_reset: ForkResetConfig,
   ) -> Result<Self, NodeStartError> {
-    let Some((base, seed)) = file.fork_base_and_cache()? else {
-      let config = make_runtime_config(ChainSpec::new(ids));
-      let runtime = file.restore(config, None)?;
-      return Ok(Self {
-        io,
-        runtime,
-        read_task: None,
-        instance_id: H256::random(),
-        fork_reset,
-      });
+    let fork_state = match file {
+      LoadedStateFile::Local(local) => {
+        let config = make_runtime_config(ChainSpec::new(ids));
+        let runtime = local.restore(config)?;
+        return Ok(Self {
+          io,
+          runtime,
+          read_task: None,
+          instance_id: H256::random(),
+          fork_reset,
+        });
+      }
+      LoadedStateFile::Fork(fork_state) => fork_state,
     };
+    let (base, seed, pending_restore) = fork_state.into_parts();
     let config = make_runtime_config(ChainSpec::for_fork(
       ids,
       source_chain_ids(base.anchor.network),
@@ -550,7 +554,7 @@ impl Node {
       }
       None => ForkReadTask::spawn_offline(Arc::new(base), &io, ForkCacheConfig::default(), seed),
     };
-    let runtime = match file.restore(config, Some(client)) {
+    let runtime = match pending_restore.restore(config, client) {
       Ok(runtime) => runtime,
       Err(error) => {
         let error = NodeStartError::from(error);

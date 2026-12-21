@@ -1,4 +1,4 @@
-//! Versioned JSON fields and their canonical protocol encodings.
+//! Versioned JSON DTOs and canonical protocol encodings for persisted state files.
 
 use std::{collections::HashSet, sync::Arc};
 
@@ -30,15 +30,15 @@ use xcfx_fork::base::ExecutionCommitment;
 
 use super::{
   StateDumpError, StateLoadError,
-  fork_codec::{ForkBaseFile, ForkCacheFile, ForkEpochChanges},
-  mpt_codec::MptEntryFile,
+  fork_codec::{StoredForkBase, StoredForkCache, StoredForkEpoch},
+  mpt_codec::StoredMptEntry,
 };
 
 pub(super) const FORMAT_VERSION: u32 = 1;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Version {
+pub(super) struct FileVersion {
   pub(super) format_version: u32,
 }
 
@@ -47,42 +47,42 @@ pub(super) struct Version {
 pub(super) struct StateFile {
   pub(super) format_version: u32,
   pub(super) spec_fingerprint: H256,
-  pub(super) mode: Mode,
-  pub(super) chain_identity: ChainIdentity,
-  pub(super) fork_base: Option<ForkBaseFile>,
-  pub(super) epoch_positions: PositionsFile,
-  pub(super) production_environment: EnvironmentFile,
-  pub(super) epochs: Vec<EpochFile>,
-  pub(super) detached_blocks: Vec<BlockFile>,
-  pub(super) states: StatesFile,
-  pub(super) state_overlay: Vec<ControlFile>,
-  pub(super) transaction_pool: PoolFile,
-  pub(super) fork_read_cache: Option<ForkCacheFile>,
+  pub(super) mode: StateMode,
+  pub(super) chain_identity: StoredChainIdentity,
+  pub(super) fork_base: Option<StoredForkBase>,
+  pub(super) epoch_positions: StoredPositions,
+  pub(super) production_environment: StoredEnvironment,
+  pub(super) epochs: Vec<StoredEpoch>,
+  pub(super) detached_blocks: Vec<StoredBlock>,
+  pub(super) states: StoredStates,
+  pub(super) state_overlay: Vec<StoredControl>,
+  pub(super) transaction_pool: StoredPool,
+  pub(super) fork_read_cache: Option<StoredForkCache>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) enum Mode {
+pub(super) enum StateMode {
   Local,
   Fork,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-pub(super) enum StatesFile {
-  Mpt { entries: Vec<MptEntryFile> },
-  Fork { entries: Vec<ForkEpochChanges> },
+pub(super) enum StoredStates {
+  Mpt { entries: Vec<StoredMptEntry> },
+  Fork { entries: Vec<StoredForkEpoch> },
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct ChainIdentity {
+pub(super) struct StoredChainIdentity {
   network_id: u64,
   core_chain_id: u32,
   espace_chain_id: u32,
 }
 
-impl From<ChainIds> for ChainIdentity {
+impl From<ChainIds> for StoredChainIdentity {
   fn from(ids: ChainIds) -> Self {
     Self {
       network_id: ids.network_id,
@@ -92,8 +92,8 @@ impl From<ChainIds> for ChainIdentity {
   }
 }
 
-impl From<&ChainIdentity> for ChainIds {
-  fn from(ids: &ChainIdentity) -> Self {
+impl From<&StoredChainIdentity> for ChainIds {
+  fn from(ids: &StoredChainIdentity) -> Self {
     Self {
       network_id: ids.network_id,
       chain_id: ids.core_chain_id,
@@ -145,28 +145,28 @@ impl HexBytes {
   rename_all = "camelCase",
   deny_unknown_fields
 )]
-pub(super) enum BlockFile {
+pub(super) enum StoredBlock {
   Standard(HexBytes),
-  Local(LocalBlockFile),
+  Local(StoredLocalBlock),
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct LocalBlockFile {
+pub(super) struct StoredLocalBlock {
   header: HexBytes,
-  transactions: Vec<TransactionFile>,
+  transactions: Vec<StoredTransaction>,
 }
 
-impl BlockFile {
+impl StoredBlock {
   pub(super) fn capture(block: &RuntimeBlock) -> Result<Self, StateDumpError> {
     match block.standard_block() {
       Some(block) => Ok(Self::Standard(HexBytes::encode(block))),
-      None => Ok(Self::Local(LocalBlockFile {
+      None => Ok(Self::Local(StoredLocalBlock {
         header: HexBytes::encode(block.header()),
         transactions: block
           .transactions()
           .iter()
-          .map(TransactionFile::capture)
+          .map(StoredTransaction::capture)
           .collect::<Result<_, _>>()?,
       })),
     }
@@ -223,7 +223,7 @@ impl BlockFile {
         let transactions = local
           .transactions
           .into_iter()
-          .map(TransactionFile::restore)
+          .map(StoredTransaction::restore)
           .collect::<Result<Vec<_>, _>>()?;
         if !transactions.iter().any(RuntimeTransaction::is_impersonated) {
           return Err(StateLoadError::Integrity(
@@ -244,7 +244,7 @@ impl BlockFile {
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-pub(super) enum TransactionFile {
+pub(super) enum StoredTransaction {
   Signed { raw: HexBytes },
   Impersonated { unsigned: HexBytes, sender: Address },
 }
@@ -267,7 +267,7 @@ fn recover_signed(
   ))
 }
 
-impl TransactionFile {
+impl StoredTransaction {
   fn capture(transaction: &RuntimeTransaction) -> Result<Self, StateDumpError> {
     match transaction.origin() {
       TransactionOrigin::Signed => Ok(Self::Signed {
@@ -310,31 +310,33 @@ impl TransactionFile {
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-pub(super) enum EpochFile {
-  Executed(ExecutedEpochFile),
+pub(super) enum StoredEpoch {
+  Executed(StoredExecutedEpoch),
   ForkBase { height: u64 },
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct ExecutedEpochFile {
+pub(super) struct StoredExecutedEpoch {
   pub(super) start_block_number: u64,
-  pub(super) ordered_blocks: Vec<ExecutedBlockFile>,
-  pub(super) skipped_blocks: Vec<BlockFile>,
-  pub(super) commitment: CommitmentFile,
+  pub(super) ordered_blocks: Vec<StoredExecutedBlock>,
+  pub(super) skipped_blocks: Vec<StoredBlock>,
+  pub(super) commitment: StoredCommitment,
   pub(super) has_state_controls: bool,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub(super) applied_state_controls: Vec<StoredControl>,
   pub(super) deferred_state_valid: bool,
-  pub(super) settled_reward: Option<Vec<RewardFile>>,
+  pub(super) settled_reward: Option<Vec<StoredReward>>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct ExecutedBlockFile {
-  pub(super) block: BlockFile,
-  pub(super) receipts: ReceiptsFile,
+pub(super) struct StoredExecutedBlock {
+  pub(super) block: StoredBlock,
+  pub(super) receipts: StoredReceipts,
 }
 
-impl ExecutedEpochFile {
+impl StoredExecutedEpoch {
   pub(super) fn capture(
     artifacts: &EpochArtifacts,
     validity: DeferredStateValidity,
@@ -346,9 +348,9 @@ impl ExecutedEpochFile {
         let receipts = block.block_receipts().ok_or(StateDumpError::Capture(
           "an executed block is missing receipts",
         ))?;
-        Ok(ExecutedBlockFile {
-          block: BlockFile::capture(block.runtime_block())?,
-          receipts: ReceiptsFile::from(receipts),
+        Ok(StoredExecutedBlock {
+          block: StoredBlock::capture(block.runtime_block())?,
+          receipts: StoredReceipts::from(receipts),
         })
       })
       .collect::<Result<_, StateDumpError>>()?;
@@ -358,28 +360,34 @@ impl ExecutedEpochFile {
       skipped_blocks: artifacts
         .skipped_blocks()
         .iter()
-        .map(|block| BlockFile::capture(block.runtime_block()))
+        .map(|block| StoredBlock::capture(block.runtime_block()))
         .collect::<Result<_, _>>()?,
-      commitment: CommitmentFile::from(artifacts.commitment()),
+      commitment: StoredCommitment::from(artifacts.commitment()),
       has_state_controls: artifacts.has_state_controls(),
+      applied_state_controls: artifacts
+        .applied_state_controls()
+        .recorded()
+        .map_or_else(Vec::new, |overlay| {
+          overlay.controls().iter().map(Into::into).collect()
+        }),
       deferred_state_valid: validity == DeferredStateValidity::Valid,
       settled_reward: artifacts
         .settled_reward()
-        .map(|reward| reward.blocks().iter().map(RewardFile::from).collect()),
+        .map(|reward| reward.blocks().iter().map(StoredReward::from).collect()),
     })
   }
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct ReceiptsFile {
+pub(super) struct StoredReceipts {
   block_number: u64,
   secondary_reward: U256,
   tx_execution_error_messages: Vec<String>,
   receipts: Vec<HexBytes>,
 }
 
-impl From<&BlockReceipts> for ReceiptsFile {
+impl From<&BlockReceipts> for StoredReceipts {
   fn from(receipts: &BlockReceipts) -> Self {
     Self {
       block_number: receipts.block_number,
@@ -390,7 +398,7 @@ impl From<&BlockReceipts> for ReceiptsFile {
   }
 }
 
-impl ReceiptsFile {
+impl StoredReceipts {
   pub(super) fn restore(self) -> Result<BlockReceipts, StateLoadError> {
     let receipts = self
       .receipts
@@ -408,13 +416,13 @@ impl ReceiptsFile {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct CommitmentFile {
+pub(super) struct StoredCommitment {
   state_root: Option<H256>,
   receipts_root: H256,
   logs_bloom_hash: H256,
 }
 
-impl From<&ExecutionCommitment> for CommitmentFile {
+impl From<&ExecutionCommitment> for StoredCommitment {
   fn from(value: &ExecutionCommitment) -> Self {
     Self {
       state_root: value.state_root,
@@ -424,8 +432,8 @@ impl From<&ExecutionCommitment> for CommitmentFile {
   }
 }
 
-impl From<CommitmentFile> for ExecutionCommitment {
-  fn from(value: CommitmentFile) -> Self {
+impl From<StoredCommitment> for ExecutionCommitment {
+  fn from(value: StoredCommitment) -> Self {
     Self {
       state_root: value.state_root,
       receipts_root: value.receipts_root,
@@ -436,7 +444,7 @@ impl From<CommitmentFile> for ExecutionCommitment {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct RewardFile {
+pub(super) struct StoredReward {
   hash: H256,
   author: Address,
   total_reward: U256,
@@ -444,7 +452,7 @@ pub(super) struct RewardFile {
   tx_fee: U256,
 }
 
-impl From<&BlockReward> for RewardFile {
+impl From<&BlockReward> for StoredReward {
   fn from(reward: &BlockReward) -> Self {
     Self {
       hash: reward.hash,
@@ -456,8 +464,8 @@ impl From<&BlockReward> for RewardFile {
   }
 }
 
-impl From<RewardFile> for BlockReward {
-  fn from(reward: RewardFile) -> Self {
+impl From<StoredReward> for BlockReward {
+  fn from(reward: StoredReward) -> Self {
     Self {
       hash: reward.hash,
       author: reward.author,
@@ -470,35 +478,35 @@ impl From<RewardFile> for BlockReward {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct PositionsFile {
-  confirmed: PositionFile,
-  finalized: PositionFile,
-  checkpoint: PositionFile,
+pub(super) struct StoredPositions {
+  confirmed: StoredPosition,
+  finalized: StoredPosition,
+  checkpoint: StoredPosition,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PositionFile {
+struct StoredPosition {
   height: u64,
-  source: PositionSource,
+  source: StoredPositionSource,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-enum PositionSource {
+enum StoredPositionSource {
   Genesis,
   Fork,
   Local,
 }
 
-impl From<EpochPositions> for PositionsFile {
+impl From<EpochPositions> for StoredPositions {
   fn from(positions: EpochPositions) -> Self {
-    let position = |value: EpochPosition| PositionFile {
+    let position = |value: EpochPosition| StoredPosition {
       height: value.height,
       source: match value.source {
-        EpochPositionSource::Genesis => PositionSource::Genesis,
-        EpochPositionSource::Fork => PositionSource::Fork,
-        EpochPositionSource::Local => PositionSource::Local,
+        EpochPositionSource::Genesis => StoredPositionSource::Genesis,
+        EpochPositionSource::Fork => StoredPositionSource::Fork,
+        EpochPositionSource::Local => StoredPositionSource::Local,
       },
     };
     Self {
@@ -509,14 +517,14 @@ impl From<EpochPositions> for PositionsFile {
   }
 }
 
-impl From<PositionsFile> for EpochPositions {
-  fn from(positions: PositionsFile) -> Self {
-    let position = |value: PositionFile| EpochPosition {
+impl From<StoredPositions> for EpochPositions {
+  fn from(positions: StoredPositions) -> Self {
+    let position = |value: StoredPosition| EpochPosition {
       height: value.height,
       source: match value.source {
-        PositionSource::Genesis => EpochPositionSource::Genesis,
-        PositionSource::Fork => EpochPositionSource::Fork,
-        PositionSource::Local => EpochPositionSource::Local,
+        StoredPositionSource::Genesis => EpochPositionSource::Genesis,
+        StoredPositionSource::Fork => EpochPositionSource::Fork,
+        StoredPositionSource::Local => EpochPositionSource::Local,
       },
     };
     Self {
@@ -529,7 +537,7 @@ impl From<PositionsFile> for EpochPositions {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct EnvironmentFile {
+pub(super) struct StoredEnvironment {
   time_offset: String,
   next_block_timestamp: Option<u64>,
   block_timestamp_interval: Option<u64>,
@@ -538,7 +546,7 @@ pub(super) struct EnvironmentFile {
   difficulty: U256,
 }
 
-impl From<ProductionEnvironment> for EnvironmentFile {
+impl From<ProductionEnvironment> for StoredEnvironment {
   fn from(env: ProductionEnvironment) -> Self {
     Self {
       time_offset: env.time_offset().to_string(),
@@ -551,7 +559,7 @@ impl From<ProductionEnvironment> for EnvironmentFile {
   }
 }
 
-impl EnvironmentFile {
+impl StoredEnvironment {
   pub(super) fn restore(
     self,
     parent_timestamp: u64,
@@ -578,12 +586,12 @@ impl EnvironmentFile {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct AddressFile {
+pub(super) struct StoredAddress {
   pub(super) address: Address,
   pub(super) space: Space,
 }
 
-impl From<AddressWithSpace> for AddressFile {
+impl From<AddressWithSpace> for StoredAddress {
   fn from(value: AddressWithSpace) -> Self {
     Self {
       address: value.address,
@@ -592,8 +600,8 @@ impl From<AddressWithSpace> for AddressFile {
   }
 }
 
-impl From<AddressFile> for AddressWithSpace {
-  fn from(value: AddressFile) -> Self {
+impl From<StoredAddress> for AddressWithSpace {
+  fn from(value: StoredAddress) -> Self {
     Self {
       address: value.address,
       space: value.space,
@@ -603,26 +611,26 @@ impl From<AddressFile> for AddressWithSpace {
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-pub(super) enum ControlFile {
+pub(super) enum StoredControl {
   Transfer {
-    from: AddressFile,
-    to: AddressFile,
+    from: StoredAddress,
+    to: StoredAddress,
     amount: U256,
   },
   Mint {
-    to: AddressFile,
+    to: StoredAddress,
     amount: U256,
   },
   Burn {
-    from: AddressFile,
+    from: StoredAddress,
     amount: U256,
   },
   SetBalance {
-    address: AddressFile,
+    address: StoredAddress,
     balance: U256,
   },
   SetNonce {
-    address: AddressFile,
+    address: StoredAddress,
     nonce: U256,
   },
   SetEspaceCode {
@@ -636,7 +644,7 @@ pub(super) enum ControlFile {
   },
 }
 
-impl From<&StateControl> for ControlFile {
+impl From<&StateControl> for StoredControl {
   fn from(control: &StateControl) -> Self {
     match control {
       StateControl::Transfer { from, to, amount } => Self::Transfer {
@@ -677,35 +685,35 @@ impl From<&StateControl> for ControlFile {
   }
 }
 
-impl From<ControlFile> for StateControl {
-  fn from(control: ControlFile) -> Self {
+impl From<StoredControl> for StateControl {
+  fn from(control: StoredControl) -> Self {
     match control {
-      ControlFile::Transfer { from, to, amount } => Self::Transfer {
+      StoredControl::Transfer { from, to, amount } => Self::Transfer {
         from: from.into(),
         to: to.into(),
         amount,
       },
-      ControlFile::Mint { to, amount } => Self::Mint {
+      StoredControl::Mint { to, amount } => Self::Mint {
         to: to.into(),
         amount,
       },
-      ControlFile::Burn { from, amount } => Self::Burn {
+      StoredControl::Burn { from, amount } => Self::Burn {
         from: from.into(),
         amount,
       },
-      ControlFile::SetBalance { address, balance } => Self::SetBalance {
+      StoredControl::SetBalance { address, balance } => Self::SetBalance {
         address: address.into(),
         balance,
       },
-      ControlFile::SetNonce { address, nonce } => Self::SetNonce {
+      StoredControl::SetNonce { address, nonce } => Self::SetNonce {
         address: address.into(),
         nonce,
       },
-      ControlFile::SetEspaceCode { address, code } => Self::SetEspaceCode {
+      StoredControl::SetEspaceCode { address, code } => Self::SetEspaceCode {
         address,
         code: Arc::new(code.0),
       },
-      ControlFile::SetEspaceStorage {
+      StoredControl::SetEspaceStorage {
         address,
         slot,
         value,
@@ -720,26 +728,26 @@ impl From<ControlFile> for StateControl {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct PoolFile {
+pub(super) struct StoredPool {
   pub(super) next_arrival_sequence: u64,
-  pub(super) entries: Vec<PoolEntryFile>,
+  pub(super) entries: Vec<StoredPoolEntry>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct PoolEntryFile {
-  pub(super) transaction: TransactionFile,
+pub(super) struct StoredPoolEntry {
+  pub(super) transaction: StoredTransaction,
   pub(super) arrival_sequence: u64,
 }
 
-impl PoolFile {
+impl StoredPool {
   pub(super) fn capture(pool: &TransactionPoolCheckpoint) -> Result<Self, StateDumpError> {
     let mut entries = pool
       .transactions()
       .iter()
       .map(|entry| {
-        Ok(PoolEntryFile {
-          transaction: TransactionFile::capture(entry.transaction())?,
+        Ok(StoredPoolEntry {
+          transaction: StoredTransaction::capture(entry.transaction())?,
           arrival_sequence: entry.arrival_sequence(),
         })
       })

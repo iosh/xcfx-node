@@ -1,4 +1,4 @@
-//! State files and the boundary between persisted data and the Runtime.
+//! State files and the typed boundary between persisted data and the Runtime.
 
 mod fork_codec;
 mod io;
@@ -10,16 +10,19 @@ use std::{
   collections::HashSet,
   fmt,
   path::{Path, PathBuf},
+  sync::Arc,
   time::{Duration, Instant},
 };
 
-use cfx_types::Space;
+use cfx_types::{H256, Space};
+use imbl::OrdMap;
 use thiserror::Error;
 
 use crate::{
   ChainIds, NodeConfig,
   block_producer::RuntimeBlock,
-  runtime::{NodeRuntime, RuntimeConfig, RuntimeSnapshot},
+  chain::{EpochExecutionView, latest_state_height},
+  runtime::{EpochPositions, NodeRuntime, RuntimeConfig, RuntimeSnapshot},
 };
 use xcfx_execution::chain_spec::ChainSpec;
 use xcfx_fork::{
@@ -27,9 +30,12 @@ use xcfx_fork::{
   service::{ForkCacheData, ForkClient},
 };
 
+use fork_codec::StoredForkEpoch;
+use mpt_codec::StoredMptEntry;
+use restore::RestorableStates;
 use schema::{
-  BlockFile, EpochFile, ExecutedEpochFile, FORMAT_VERSION, Mode, PoolFile, StateFile, StatesFile,
-  Version,
+  FORMAT_VERSION, StateFile, StateMode, StoredBlock, StoredControl, StoredEnvironment, StoredEpoch,
+  StoredExecutedEpoch, StoredPool, StoredPositions, StoredStates,
 };
 
 /// File loading and saving options for a node instance.
@@ -139,26 +145,194 @@ impl fmt::Debug for StateDumpError {
   }
 }
 
-pub(crate) struct PendingStateFile(StateFile);
+/// Minimum contiguous state window and fixed anchors shared by export and restore validation.
+struct StateRetentionWindow {
+  origin: u64,
+  head: u64,
+  lower: u64,
+  pinned: [u64; 4],
+}
 
-impl PendingStateFile {
+impl StateRetentionWindow {
+  fn new(origin: u64, head: u64, positions: EpochPositions) -> Self {
+    let latest = latest_state_height(origin, head);
+    let lower = origin.max(
+      latest
+        .min(positions.confirmed.height)
+        .min(positions.reorg_boundary()),
+    );
+    Self {
+      origin,
+      head,
+      lower,
+      pinned: positions.pinned_heights(origin),
+    }
+  }
+
+  fn retains(&self, height: u64, preserve_historical_states: bool) -> bool {
+    preserve_historical_states || height >= self.lower || self.pinned.contains(&height)
+  }
+
+  fn validate_complete(
+    &self,
+    states: &OrdMap<u64, Arc<EpochExecutionView>>,
+  ) -> Result<(), StateLoadError> {
+    let required = self
+      .head
+      .checked_sub(self.lower)
+      .and_then(|count| count.checked_add(1))
+      .ok_or(StateLoadError::Integrity("invalid state window bounds"))?;
+    if !states.contains_key(&self.origin)
+      || states.range(self.lower..=self.head).count() as u64 != required
+    {
+      return Err(StateLoadError::Integrity(
+        "state versions are missing from the safe history window",
+      ));
+    }
+    Ok(())
+  }
+}
+
+/// Mode-independent persisted payload kept intact until `restore` consumes it.
+struct StateFileBody {
+  spec_fingerprint: H256,
+  epoch_positions: StoredPositions,
+  production_environment: StoredEnvironment,
+  epochs: Vec<StoredEpoch>,
+  detached_blocks: Vec<StoredBlock>,
+  state_overlay: Vec<StoredControl>,
+  transaction_pool: StoredPool,
+}
+
+/// A validated Local state file ready to restore a `NodeRuntime`.
+pub(crate) struct PendingLocalState {
+  chain_ids: ChainIds,
+  body: StateFileBody,
+  states: Vec<StoredMptEntry>,
+}
+
+impl PendingLocalState {
+  pub(crate) fn restore(self, config: RuntimeConfig) -> Result<NodeRuntime, StateLoadError> {
+    restore::load(self.body, RestorableStates::Local(self.states), config)
+  }
+}
+
+/// A validated Fork state file with its restored origin and seed cache extracted once.
+pub(crate) struct PendingForkState {
+  chain_ids: ChainIds,
+  base: ForkBase,
+  seed: ForkCacheData,
+  body: StateFileBody,
+  states: Vec<StoredForkEpoch>,
+}
+
+impl PendingForkState {
+  pub(crate) fn into_parts(self) -> (ForkBase, ForkCacheData, PendingForkRestore) {
+    (
+      self.base,
+      self.seed,
+      PendingForkRestore {
+        body: self.body,
+        states: self.states,
+      },
+    )
+  }
+}
+
+/// Consuming handle that restores a Fork `NodeRuntime` once its read task is live.
+pub(crate) struct PendingForkRestore {
+  body: StateFileBody,
+  states: Vec<StoredForkEpoch>,
+}
+
+impl PendingForkRestore {
+  pub(crate) fn restore(
+    self,
+    config: RuntimeConfig,
+    client: ForkClient,
+  ) -> Result<NodeRuntime, StateLoadError> {
+    restore::load(
+      self.body,
+      RestorableStates::Fork {
+        client,
+        entries: self.states,
+      },
+      config,
+    )
+  }
+}
+
+/// A decoded state file partitioned by mode so mode/payload mismatches cannot occur downstream.
+pub(crate) enum LoadedStateFile {
+  Local(Box<PendingLocalState>),
+  Fork(Box<PendingForkState>),
+}
+
+impl LoadedStateFile {
   pub(crate) fn read(config: &StateFileConfig) -> Result<Option<Self>, StateLoadError> {
     let Some(path) = &config.load_path else {
       return Ok(None);
     };
-    let Some(raw) = io::read_file(path, config.load_if_exists)? else {
+    let Some(file) = io::read_state_file(path, config.load_if_exists)? else {
       return Ok(None);
     };
-    let version: Version = serde_json::from_slice(&raw).map_err(StateLoadError::Decode)?;
-    if version.format_version != FORMAT_VERSION {
-      return Err(StateLoadError::UnsupportedVersion(version.format_version));
+    Ok(Some(Self::from_file(file)?))
+  }
+
+  fn from_file(file: StateFile) -> Result<Self, StateLoadError> {
+    let chain_ids = ChainIds::from(&file.chain_identity);
+    let body = StateFileBody {
+      spec_fingerprint: file.spec_fingerprint,
+      epoch_positions: file.epoch_positions,
+      production_environment: file.production_environment,
+      epochs: file.epochs,
+      detached_blocks: file.detached_blocks,
+      state_overlay: file.state_overlay,
+      transaction_pool: file.transaction_pool,
+    };
+
+    match (file.mode, file.states) {
+      (StateMode::Local, StoredStates::Mpt { entries }) => {
+        if file.fork_base.is_some() || file.fork_read_cache.is_some() {
+          return Err(StateLoadError::Integrity(
+            "Local state file contains Fork data",
+          ));
+        }
+        Ok(Self::Local(Box::new(PendingLocalState {
+          chain_ids,
+          body,
+          states: entries,
+        })))
+      }
+      (StateMode::Fork, StoredStates::Fork { entries }) => {
+        let base = file
+          .fork_base
+          .ok_or(StateLoadError::Integrity("Fork origin is missing"))?
+          .restore()?;
+        let seed = file
+          .fork_read_cache
+          .map(|cache| cache.restore(base.anchor.epoch_height))
+          .transpose()?
+          .unwrap_or_default();
+        Ok(Self::Fork(Box::new(PendingForkState {
+          chain_ids,
+          base,
+          seed,
+          body,
+          states: entries,
+        })))
+      }
+      _ => Err(StateLoadError::Integrity(
+        "state versions do not match the file mode",
+      )),
     }
-    let file = serde_json::from_slice(&raw).map_err(StateLoadError::Decode)?;
-    Ok(Some(Self(file)))
   }
 
   pub(crate) fn chain_ids(&self, config: &NodeConfig) -> Result<ChainIds, StateLoadError> {
-    let ids = ChainIds::from(&self.0.chain_identity);
+    let ids = match self {
+      Self::Local(local) => local.chain_ids,
+      Self::Fork(fork) => fork.chain_ids,
+    };
     if config.chain_id.is_some_and(|id| id != ids.chain_id)
       || config
         .espace_chain_id
@@ -169,47 +343,12 @@ impl PendingStateFile {
         "chain identity differs from the file",
       ));
     }
-    if self.0.mode == Mode::Local && config.fork.is_some() {
+    if matches!(self, Self::Local(_)) && config.fork.is_some() {
       return Err(StateLoadError::IncompatibleConfig(
         "a Local state file cannot be loaded with a Fork endpoint",
       ));
     }
     Ok(ids)
-  }
-
-  pub(crate) fn fork_base_and_cache(
-    &mut self,
-  ) -> Result<Option<(ForkBase, ForkCacheData)>, StateLoadError> {
-    if self.0.mode == Mode::Local {
-      if self.0.fork_base.is_some() || self.0.fork_read_cache.is_some() {
-        return Err(StateLoadError::Integrity(
-          "Local state file contains Fork data",
-        ));
-      }
-      return Ok(None);
-    }
-    let base = self
-      .0
-      .fork_base
-      .take()
-      .ok_or(StateLoadError::Integrity("Fork origin is missing"))?
-      .restore()?;
-    let cache = self
-      .0
-      .fork_read_cache
-      .take()
-      .map(|cache| cache.restore(base.anchor.epoch_height))
-      .transpose()?
-      .unwrap_or_default();
-    Ok(Some((base, cache)))
-  }
-
-  pub(crate) fn restore(
-    self,
-    config: RuntimeConfig,
-    fork: Option<ForkClient>,
-  ) -> Result<NodeRuntime, StateLoadError> {
-    restore::load(self.0, config, fork)
   }
 }
 
@@ -226,17 +365,11 @@ pub(crate) fn write_snapshot(
   let head = snapshot.epochs.last().unwrap_or(origin);
   let positions = snapshot.epoch_positions;
   let fork = origin.fork_client();
-  let lower =
-    restore::earliest_required_state(origin.epoch_height(), head.epoch_height(), positions);
-  let pinned = [
-    origin.epoch_height(),
-    positions.confirmed.height,
-    positions.finalized.height,
-    positions.checkpoint.height,
-  ];
+  let window = StateRetentionWindow::new(origin.epoch_height(), head.epoch_height(), positions);
   let versions = snapshot.states.iter().filter_map(|(height, view)| {
     let height = *height;
-    (preserve_historical_states || height >= lower || pinned.contains(&height))
+    window
+      .retains(height, preserve_historical_states)
       .then_some((height, view.state().version.as_ref()))
   });
   let mut active_hashes = HashSet::new();
@@ -245,12 +378,12 @@ pub(crate) fn write_snapshot(
     .iter()
     .map(|epoch| {
       let Some(artifacts) = epoch.artifacts() else {
-        return Ok(EpochFile::ForkBase {
+        return Ok(StoredEpoch::ForkBase {
           height: epoch.epoch_height(),
         });
       };
       active_hashes.extend(artifacts.all_blocks().map(RuntimeBlock::hash));
-      Ok(EpochFile::Executed(ExecutedEpochFile::capture(
+      Ok(StoredEpoch::Executed(StoredExecutedEpoch::capture(
         artifacts,
         epoch.deferred_state_validity(),
       )?))
@@ -260,7 +393,7 @@ pub(crate) fn write_snapshot(
     .graph
     .blocks()
     .filter(|block| !active_hashes.contains(&block.hash()))
-    .map(BlockFile::capture)
+    .map(StoredBlock::capture)
     .collect::<Result<_, _>>()?;
   let params = spec.machine().params();
   let chain_identity = ChainIds {
@@ -271,7 +404,7 @@ pub(crate) fn write_snapshot(
   .into();
   let (mode, fork_base, fork_read_cache, states) = match fork {
     Some(client) => (
-      Mode::Fork,
+      StateMode::Fork,
       Some(client.base().into()),
       Some(
         client
@@ -279,15 +412,15 @@ pub(crate) fn write_snapshot(
           .map_err(|_| StateDumpError::Capture("Fork read cache is unavailable"))?
           .into(),
       ),
-      StatesFile::Fork {
+      StoredStates::Fork {
         entries: fork_codec::capture(versions)?,
       },
     ),
     None => (
-      Mode::Local,
+      StateMode::Local,
       None,
       None,
-      StatesFile::Mpt {
+      StoredStates::Mpt {
         entries: mpt_codec::capture(versions)?,
       },
     ),
@@ -309,8 +442,330 @@ pub(crate) fn write_snapshot(
       .iter()
       .map(Into::into)
       .collect(),
-    transaction_pool: PoolFile::capture(&snapshot.transaction_pool)?,
+    transaction_pool: StoredPool::capture(&snapshot.transaction_pool)?,
     fork_read_cache,
   };
   io::write_file(path, &file)
+}
+
+#[cfg(test)]
+mod tests {
+  use std::{collections::BTreeMap, fs, sync::Arc};
+
+  use cfx_types::{Address, AddressSpaceUtil, U256};
+  use cfxkey::{KeyPair, Secret};
+  use primitives::Action;
+  use xcfx_execution::{
+    chain_spec::{ChainIds, ChainSpec},
+    transaction_request::{RequestSpace, TransactionRequest},
+  };
+
+  use super::*;
+  use crate::{
+    genesis::GenesisHeaderInput,
+    pos::GenesisPosDefinition,
+    production_environment::{BlockTimestamp, ProductionDefaults},
+    runtime::{EpochPosition, EpochPositionSource, RuntimeTraceError},
+    signing::SigningKeys,
+    state_overlay::{StateControl, StateControlBatch},
+    transaction_pool::TransactionPoolPolicy,
+  };
+
+  fn test_runtime_config(signing_keys: SigningKeys) -> RuntimeConfig {
+    RuntimeConfig {
+      chain_spec: Arc::new(ChainSpec::new(ChainIds::default())),
+      signing_keys,
+      production_defaults: ProductionDefaults::default(),
+      transaction_pool_policy: TransactionPoolPolicy::new(1024),
+      max_state_controls: 64,
+      state_history_limit: None,
+      confirmed_depth: 10,
+      finalized_depth: 20,
+    }
+  }
+
+  fn test_signing_keys() -> (SigningKeys, Address) {
+    let key = KeyPair::from_secret(Secret::from_slice(&[0x22; 32]).expect("valid secret"))
+      .expect("valid key pair");
+    let sender = key.evm_address();
+    let mut signing_keys = SigningKeys::default();
+    signing_keys.add(key).expect("register test key");
+    (signing_keys, sender)
+  }
+
+  fn funded_runtime_without_initial_sender_balance() -> (NodeRuntime, Address, Address) {
+    let (signing_keys, sender) = test_signing_keys();
+    let recipient = Address::from_low_u64_be(0xCAFE);
+
+    let config = test_runtime_config(signing_keys);
+    let params = config.chain_spec.machine().params();
+    let header = GenesisHeaderInput {
+      timestamp: 1_700_000_000,
+      author: Address::zero(),
+      difficulty: U256::zero(),
+      custom: params.custom_prefix(0).expect("genesis custom prefix"),
+      base_price: Some(params.init_base_price()),
+    };
+    let runtime = NodeRuntime::from_genesis(
+      config,
+      BTreeMap::new(),
+      header,
+      GenesisPosDefinition::default(),
+    )
+    .expect("genesis runtime");
+    (runtime, sender, recipient)
+  }
+
+  #[test]
+  fn reloads_applied_state_controls_for_trace_and_guards_legacy_files() {
+    let (mut runtime, sender, recipient) = funded_runtime_without_initial_sender_balance();
+
+    // Advance to epoch 4 so epoch 5 (multiple of evm_transaction_block_ratio = 5)
+    // absorbs the StateOverlay and executes the eSpace transfer in the same epoch.
+    for offset in 1..=4 {
+      runtime
+        .produce_and_commit_block(BlockTimestamp::Exact(1_700_000_000 + offset))
+        .expect("advance to pre-eSpace epoch");
+    }
+
+    // Fund sender solely through a persistent StateOverlay absorbed by epoch 5.
+    let batch = StateControlBatch::new(vec![StateControl::SetBalance {
+      address: sender.with_evm_space(),
+      balance: U256::from(5_000_000_000_000_000_000u128),
+    }])
+    .expect("valid state control");
+    runtime
+      .apply_state_control_batch(&batch)
+      .expect("apply state control");
+
+    let tx_hash = runtime
+      .submit_transaction_request(TransactionRequest {
+        from: Some(sender),
+        nonce: None,
+        gas: Some(U256::from(21_000u64)),
+        action: Action::Call(recipient),
+        value: U256::from(1_000_000u64),
+        data: Vec::new(),
+        chain_id: None,
+        gas_price: None,
+        max_fee_per_gas: None,
+        max_priority_fee_per_gas: None,
+        access_list: None,
+        space: RequestSpace::Ethereum {
+          authorization_list: None,
+        },
+      })
+      .expect("submit transfer");
+    runtime
+      .produce_and_commit_block(BlockTimestamp::Exact(1_700_000_010))
+      .expect("mine eSpace epoch 5 with controls");
+    // Advance past Conflux's deferred state lag so epoch 5 becomes visible in latest_state.
+    for offset in 1..=4 {
+      runtime
+        .produce_and_commit_block(BlockTimestamp::Exact(1_700_000_010 + offset))
+        .expect("advance deferred state");
+    }
+
+    let live_trace = runtime
+      .espace_trace_transaction(tx_hash)
+      .expect("live trace succeeds")
+      .expect("trace present");
+    assert!(!live_trace.is_empty());
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let gz_path = dir.path().join("state.json.gz");
+    let (spec, snapshot) = runtime.capture_dump_snapshot();
+    write_snapshot(&gz_path, &spec, snapshot.clone(), true).expect("write gzip state file");
+
+    let load_config = StateFileConfig {
+      load_path: Some(gz_path),
+      ..Default::default()
+    };
+    let LoadedStateFile::Local(local) = LoadedStateFile::read(&load_config)
+      .expect("read gzip state file")
+      .expect("file exists")
+    else {
+      panic!("expected Local state file");
+    };
+    let restored = local
+      .restore(test_runtime_config(test_signing_keys().0))
+      .expect("restore runtime");
+    let restored_trace = restored
+      .espace_trace_transaction(tx_hash)
+      .expect("restored trace replays applied state controls")
+      .expect("trace present");
+    assert_eq!(restored_trace.len(), live_trace.len());
+
+    // Simulate a legacy v1 file that only recorded `hasStateControls: true`.
+    let json_path = dir.path().join("legacy.json");
+    write_snapshot(&json_path, &spec, snapshot, true).expect("write json state file");
+    let mut raw: serde_json::Value =
+      serde_json::from_slice(&fs::read(&json_path).expect("read json")).expect("valid json");
+    let removed = raw["epochs"][5]
+      .as_object_mut()
+      .expect("epoch 5 object")
+      .remove("appliedStateControls");
+    assert!(removed.is_some(), "epoch 5 must carry appliedStateControls");
+    fs::write(
+      &json_path,
+      serde_json::to_vec(&raw).expect("serialize legacy json"),
+    )
+    .expect("write legacy json");
+
+    let LoadedStateFile::Local(legacy) = LoadedStateFile::read(&StateFileConfig {
+      load_path: Some(json_path),
+      ..Default::default()
+    })
+    .expect("read legacy state file")
+    .expect("file exists") else {
+      panic!("expected Local state file");
+    };
+    let legacy_runtime = legacy
+      .restore(test_runtime_config(test_signing_keys().0))
+      .expect("restore legacy runtime");
+    assert!(matches!(
+      legacy_runtime.espace_trace_transaction(tx_hash),
+      Err(RuntimeTraceError::Unavailable(_))
+    ));
+  }
+
+  #[test]
+  fn streaming_decode_and_boundary_validation_reject_invalid_inputs() {
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // Future version with unknown fields still reports UnsupportedVersion via seek fallback.
+    let future_path = dir.path().join("future.json");
+    fs::write(
+      &future_path,
+      br#"{"formatVersion": 99, "futureOnlyField": true}"#,
+    )
+    .expect("write future file");
+    assert!(matches!(
+      LoadedStateFile::read(&StateFileConfig {
+        load_path: Some(future_path),
+        ..Default::default()
+      }),
+      Err(StateLoadError::UnsupportedVersion(99))
+    ));
+
+    // Malformed JSON reports Decode.
+    let bad_path = dir.path().join("bad.json");
+    fs::write(&bad_path, b"{not valid json").expect("write bad file");
+    assert!(matches!(
+      LoadedStateFile::read(&StateFileConfig {
+        load_path: Some(bad_path),
+        ..Default::default()
+      }),
+      Err(StateLoadError::Decode(_))
+    ));
+
+    // Non-canonical 21-byte key (trailing byte != 0x81) is rejected by canonical key validator.
+    let mut bad_espace_key = vec![0x11; 21];
+    bad_espace_key[20] = 0x00;
+    assert!(matches!(
+      mpt_codec::validate_snapshot_key(&bad_espace_key),
+      Err(StateLoadError::Integrity(_))
+    ));
+
+    // Local mode rejects checkpoint ahead of finalized and Local source at height 0.
+    let empty_states = OrdMap::new();
+    let bad_local = EpochPositions {
+      confirmed: EpochPosition {
+        height: 5,
+        source: EpochPositionSource::Local,
+      },
+      finalized: EpochPosition {
+        height: 2,
+        source: EpochPositionSource::Local,
+      },
+      checkpoint: EpochPosition {
+        height: 4,
+        source: EpochPositionSource::Local,
+      },
+    };
+    assert!(matches!(
+      restore::validate_state_window(&empty_states, bad_local, 0, 10, false),
+      Err(StateLoadError::Integrity(_))
+    ));
+
+    // Fork mode rejects Fork source beyond origin, while allowing Local positions <= origin
+    // produced when local confirmation depth advances past an older remote baseline.
+    let bad_fork = EpochPositions {
+      confirmed: EpochPosition {
+        height: 101,
+        source: EpochPositionSource::Fork,
+      },
+      finalized: EpochPosition {
+        height: 100,
+        source: EpochPositionSource::Fork,
+      },
+      checkpoint: EpochPosition {
+        height: 100,
+        source: EpochPositionSource::Fork,
+      },
+    };
+    assert!(matches!(
+      restore::validate_state_window(&empty_states, bad_fork, 100, 105, true),
+      Err(StateLoadError::Integrity(_))
+    ));
+
+    let (runtime, _, _) = funded_runtime_without_initial_sender_balance();
+    let (_, snapshot) = runtime.capture_dump_snapshot();
+    let view = Arc::clone(snapshot.states.get(&0).expect("genesis view"));
+    let fork_states: OrdMap<u64, Arc<EpochExecutionView>> = (100u64..=105)
+      .map(|height| (height, Arc::clone(&view)))
+      .collect();
+    for confirmed_height in [99, 100] {
+      let valid_fork = EpochPositions {
+        confirmed: EpochPosition {
+          height: confirmed_height,
+          source: EpochPositionSource::Local,
+        },
+        finalized: EpochPosition {
+          height: 95,
+          source: EpochPositionSource::Fork,
+        },
+        checkpoint: EpochPosition {
+          height: 90,
+          source: EpochPositionSource::Fork,
+        },
+      };
+      restore::validate_state_window(&fork_states, valid_fork, 100, 105, true)
+        .expect("Fork Local position advanced past remote baseline <= origin must be accepted");
+    }
+
+    // Overflowing collateral + used storage points in a persisted Fork account is rejected.
+    let overflowing_cache: fork_codec::StoredForkCache = serde_json::from_value(serde_json::json!({
+      "balances": [],
+      "stateValues": [[
+        { "kind": "account", "address": { "address": "0x1111111111111111111111111111111111111111", "space": "native" } },
+        {
+          "kind": "account",
+          "address": { "address": "0x1111111111111111111111111111111111111111", "space": "native" },
+          "balance": "0x0",
+          "nonce": "0x0",
+          "codeHash": "0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470",
+          "stakingBalance": "0x0",
+          "collateralForStorage": "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "accumulatedInterestReturn": "0x0",
+          "admin": "0x0000000000000000000000000000000000000000",
+          "sponsor": {
+            "sponsorForGas": "0x0000000000000000000000000000000000000000",
+            "sponsorForCollateral": "0x0000000000000000000000000000000000000000",
+            "sponsorGasBound": "0x0",
+            "sponsorBalanceForGas": "0x0",
+            "sponsorBalanceForCollateral": "0x0",
+            "storagePoints": { "kind": "initialized", "unused": "0x0", "used": "0x1" }
+          }
+        }
+      ]],
+      "storagePointsInitializations": [],
+      "commitments": []
+    }))
+    .expect("valid cache DTO");
+    assert!(matches!(
+      overflowing_cache.restore(100),
+      Err(StateLoadError::Integrity(_))
+    ));
+  }
 }

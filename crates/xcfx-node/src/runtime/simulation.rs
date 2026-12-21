@@ -2,8 +2,7 @@ use cfx_executor::machine::Machine;
 use thiserror::Error;
 
 use crate::{
-  chain::EpochExecutionView, execution::genesis_hash_storage_entries,
-  state::state_version::StateVersion,
+  chain::EpochExecutionView, execution::genesis_hash_storage_entries, state::StateVersion,
 };
 use xcfx_execution::{
   simulation::{

@@ -1,7 +1,7 @@
-//! Physical Conflux state layers and changes between retained epochs.
+//! Physical Conflux MPT layer snapshots and structural diffs between retained epochs.
 
 use std::{
-  collections::{BTreeMap, BTreeSet},
+  collections::{BTreeMap, HashSet},
   sync::Arc,
 };
 
@@ -13,48 +13,50 @@ use primitives::{
 use serde::{Deserialize, Serialize};
 
 use crate::state::{
-  delta_mpt::{DeltaMptEntries, DeltaMptVersion},
-  mpt_state::{IntermediateDeltaLayer, MptStateVersion},
-  snapshot_mpt::SnapshotMptVersion,
-  state_version::StateVersion,
+  StateVersion,
+  mpt::{IntermediateDeltaLayer, MptStateVersion},
+  mpt_layers::{DeltaMptEntries, DeltaMptVersion, SnapshotMptVersion},
 };
 
 use super::{StateDumpError, StateLoadError, schema::HexBytes};
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-pub(super) enum MptEntryFile {
-  Anchor(MptAnchorFile),
-  Delta { height: u64, changes: Vec<Change> },
+pub(super) enum StoredMptEntry {
+  Anchor(StoredMptAnchor),
+  Delta {
+    height: u64,
+    changes: Vec<MptPhysicalChange>,
+  },
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct MptAnchorFile {
+pub(super) struct StoredMptAnchor {
   height: u64,
   snapshot_epoch_id: H256,
   snapshot: Vec<(HexBytes, HexBytes)>,
-  intermediate: Option<IntermediateFile>,
-  current: Vec<Change>,
+  intermediate: Option<StoredIntermediateLayer>,
+  current: Vec<MptPhysicalChange>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct IntermediateFile {
+struct StoredIntermediateLayer {
   epoch_id: H256,
   key_padding: H256,
-  entries: Vec<Change>,
+  entries: Vec<MptPhysicalChange>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
-pub(super) enum Change {
+pub(super) enum MptPhysicalChange {
   Set { key: HexBytes, value: HexBytes },
   Tombstone { key: HexBytes },
   Remove { key: HexBytes },
 }
 
-impl Change {
+impl MptPhysicalChange {
   fn capture(key: Vec<u8>, value: MptValue<&[u8]>) -> Self {
     let key = HexBytes(key);
     match value {
@@ -81,23 +83,9 @@ impl Change {
   }
 }
 
-fn same_base(previous: &MptStateVersion, next: &MptStateVersion) -> bool {
-  let (previous_id, previous_snapshot, previous_layer, _) = previous.layers();
-  let (id, snapshot, layer, _) = next.layers();
-  previous_id == id
-    && Arc::ptr_eq(previous_snapshot, snapshot)
-    && match (previous_layer, layer) {
-      (None, None) => true,
-      (Some(previous), Some(next)) => {
-        previous.identity() == next.identity() && Arc::ptr_eq(previous.version(), next.version())
-      }
-      _ => false,
-    }
-}
-
 pub(super) fn capture<'a>(
   states: impl Iterator<Item = (u64, &'a StateVersion)>,
-) -> Result<Vec<MptEntryFile>, StateDumpError> {
+) -> Result<Vec<StoredMptEntry>, StateDumpError> {
   let mut previous: Option<&MptStateVersion> = None;
   let mut entries = Vec::new();
   for (height, state) in states {
@@ -106,34 +94,37 @@ pub(super) fn capture<'a>(
         "Local state has an unexpected backend",
       ));
     };
-    let (snapshot_epoch_id, snapshot, intermediate, current) = state.layers();
-    let entry = match previous.filter(|previous| same_base(previous, state)) {
-      Some(previous) => MptEntryFile::Delta {
+    let entry = match previous.filter(|previous| previous.shares_base_with(state)) {
+      Some(previous) => StoredMptEntry::Delta {
         height,
-        changes: diff(previous.layers().3, current),
-      },
-      None => MptEntryFile::Anchor(MptAnchorFile {
-        height,
-        snapshot_epoch_id,
-        snapshot: snapshot
-          .iter()
-          .map(|(key, value)| (HexBytes(key.to_vec()), HexBytes(value.to_vec())))
+        changes: previous
+          .current()
+          .diff(state.current())
+          .into_iter()
+          .map(|(key, value)| MptPhysicalChange::capture(key, value))
           .collect(),
-        intermediate: intermediate.map(|layer| {
-          let (epoch_id, padding) = layer.identity();
-          IntermediateFile {
-            epoch_id,
-            key_padding: H256(**padding),
-            entries: layer
-              .version()
-              .iter()
-              .map(|(key, value)| Change::capture(key, value))
-              .collect(),
-          }
-        }),
-        current: current
+      },
+      None => StoredMptEntry::Anchor(StoredMptAnchor {
+        height,
+        snapshot_epoch_id: state.snapshot_epoch_id(),
+        snapshot: state
+          .snapshot()
           .iter()
-          .map(|(key, value)| Change::capture(key, value))
+          .map(|(key, value)| (HexBytes(key), HexBytes(value.to_vec())))
+          .collect(),
+        intermediate: state.intermediate().map(|layer| StoredIntermediateLayer {
+          epoch_id: layer.epoch_id(),
+          key_padding: H256(**layer.key_padding()),
+          entries: layer
+            .version()
+            .iter()
+            .map(|(key, value)| MptPhysicalChange::capture(key, value))
+            .collect(),
+        }),
+        current: state
+          .current()
+          .iter()
+          .map(|(key, value)| MptPhysicalChange::capture(key, value))
           .collect(),
       }),
     };
@@ -143,48 +134,28 @@ pub(super) fn capture<'a>(
   Ok(entries)
 }
 
-fn diff(previous: &DeltaMptVersion, next: &DeltaMptVersion) -> Vec<Change> {
-  if previous.merkle_root() == next.merkle_root() {
-    return Vec::new();
-  }
-  let mut changes = Vec::new();
-  let mut previous = previous.iter().peekable();
-  let mut next = next.iter();
-  for (key, value) in next.by_ref() {
-    while let Some((removed, _)) = previous.next_if(|(old, _)| old < &key) {
-      changes.push(Change::capture(removed, MptValue::None));
-    }
-    match previous.next_if(|(old, _)| old == &key) {
-      Some((_, old_value)) if old_value == value => {}
-      _ => changes.push(Change::capture(key, value)),
-    }
-  }
-  changes.extend(previous.map(|(key, _)| Change::capture(key, MptValue::None)));
-  changes
-}
-
 pub(super) fn restore(
-  entries: Vec<MptEntryFile>,
+  entries: Vec<StoredMptEntry>,
 ) -> Result<Vec<(u64, Arc<StateVersion>)>, StateLoadError> {
-  let mut previous = None;
+  let mut previous: Option<Arc<MptStateVersion>> = None;
   let mut versions = Vec::with_capacity(entries.len());
   for entry in entries {
     let (height, state) = match entry {
-      MptEntryFile::Anchor(anchor) => (anchor.height, Arc::new(anchor.restore()?)),
-      MptEntryFile::Delta { height, changes } => {
-        let previous: &Arc<MptStateVersion> = previous
+      StoredMptEntry::Anchor(anchor) => (anchor.height, Arc::new(anchor.restore()?)),
+      StoredMptEntry::Delta { height, changes } => {
+        let previous = previous
           .as_ref()
           .ok_or(StateLoadError::Integrity("delta is missing its anchor"))?;
-        let (snapshot_id, snapshot, intermediate, current) = previous.layers();
-        let updates = validate_changes(changes, previous.current_key_padding(), Some(current))?;
+        let updates =
+          validate_delta_changes(changes, previous.current_key_padding(), previous.current())?;
         let next = if updates.is_empty() {
           Arc::clone(previous)
         } else {
           Arc::new(MptStateVersion::new(
-            snapshot_id,
-            Arc::clone(snapshot),
-            intermediate.cloned(),
-            Arc::new(current.apply_physical_changes(updates)),
+            previous.snapshot_epoch_id(),
+            Arc::clone(previous.snapshot()),
+            previous.intermediate().cloned(),
+            Arc::new(previous.current().apply_changes(updates)),
           ))
         };
         (height, next)
@@ -204,7 +175,7 @@ pub(super) fn restore(
   Ok(versions)
 }
 
-impl MptAnchorFile {
+impl StoredMptAnchor {
   fn restore(self) -> Result<MptStateVersion, StateLoadError> {
     let mut snapshot = BTreeMap::new();
     for (key, value) in self.snapshot {
@@ -245,15 +216,20 @@ impl MptAnchorFile {
 }
 
 fn restore_layer(
-  changes: Vec<Change>,
+  changes: Vec<MptPhysicalChange>,
   padding: &DeltaMptKeyPadding,
 ) -> Result<DeltaMptVersion, StateLoadError> {
   let mut entries = DeltaMptEntries::default();
-  for (key, value) in validate_changes(changes, padding, None)? {
-    match value {
-      Some(value) if !value.is_empty() => entries.set_value(key, value),
-      Some(_) => entries.set_tombstone(key),
+  for change in changes {
+    let (key, value) = change.into_change()?;
+    validate_delta_key(&key, padding)?;
+    let unique = match value {
+      Some(value) if !value.is_empty() => entries.insert_value(key, value),
+      Some(_) => entries.insert_tombstone(key),
       None => return Err(StateLoadError::Integrity("an anchor contains a removal")),
+    };
+    if !unique {
+      return Err(StateLoadError::Integrity("duplicate delta key"));
     }
   }
   Ok(DeltaMptVersion::new(entries))
@@ -261,12 +237,12 @@ fn restore_layer(
 
 type PhysicalChange = (Vec<u8>, Option<Box<[u8]>>);
 
-fn validate_changes(
-  changes: Vec<Change>,
+fn validate_delta_changes(
+  changes: Vec<MptPhysicalChange>,
   padding: &DeltaMptKeyPadding,
-  parent: Option<&DeltaMptVersion>,
+  parent: &DeltaMptVersion,
 ) -> Result<Vec<PhysicalChange>, StateLoadError> {
-  let mut seen = BTreeSet::new();
+  let mut seen = HashSet::with_capacity(changes.len());
   let mut updates = Vec::with_capacity(changes.len());
   for change in changes {
     let (key, value) = change.into_change()?;
@@ -274,7 +250,7 @@ fn validate_changes(
     if !seen.insert(key.clone()) {
       return Err(StateLoadError::Integrity("duplicate delta key"));
     }
-    if value.is_none() && parent.is_none_or(|parent| matches!(parent.get(&key), MptValue::None)) {
+    if value.is_none() && matches!(parent.get(&key), MptValue::None) {
       return Err(StateLoadError::Integrity("removal of a missing delta key"));
     }
     updates.push((key, value));
@@ -282,7 +258,8 @@ fn validate_changes(
   Ok(updates)
 }
 
-pub(super) fn validate_snapshot_key(key: &[u8]) -> Result<(), StateLoadError> {
+/// Validates and decodes a canonical logical/snapshot storage key in one pass.
+pub(super) fn validate_snapshot_key(key: &[u8]) -> Result<StorageKeyWithSpace<'_>, StateLoadError> {
   if key.len() < 20 {
     return Err(StateLoadError::Integrity("invalid physical snapshot key"));
   }
@@ -293,7 +270,7 @@ pub(super) fn validate_snapshot_key(key: &[u8]) -> Result<(), StateLoadError> {
       "non-canonical physical snapshot key",
     ));
   }
-  Ok(())
+  Ok(logical)
 }
 
 fn validate_delta_key(key: &[u8], padding: &DeltaMptKeyPadding) -> Result<(), StateLoadError> {

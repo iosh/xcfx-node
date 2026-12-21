@@ -49,6 +49,16 @@ impl EpochPositions {
   pub(crate) fn reorg_boundary(&self) -> BlockHeight {
     self.finalized.height.max(self.checkpoint.height)
   }
+
+  /// Returns all fixed anchor heights that must remain retained when present on the active chain.
+  pub(crate) fn pinned_heights(&self, origin: BlockHeight) -> [BlockHeight; 4] {
+    [
+      origin,
+      self.confirmed.height,
+      self.finalized.height,
+      self.checkpoint.height,
+    ]
+  }
 }
 
 /// Immutable offsets behind `latest_state` for local confirmation and finality.

@@ -46,10 +46,7 @@ use crate::{
   pos::{
     CommittedPosState, GENESIS_POS_REFERENCE, GenesisPosDefinition, bootstrap_genesis_pos_state,
   },
-  state::{
-    StateError,
-    state_version::{CommittedStateVersion, StateCandidate, StateVersion},
-  },
+  state::{CommittedStateVersion, StateCandidate, StateError, StateVersion},
 };
 use xcfx_fork::base::ExecutionCommitment;
 
@@ -489,7 +486,7 @@ mod tests {
   use hex_literal::hex;
 
   use super::{GenesisHeaderInput, execute_genesis_with_pos};
-  use crate::state::state_version::StateVersion;
+  use crate::state::StateVersion;
 
   use diem_crypto::ValidCryptoMaterialStringExt;
   use diem_types::{

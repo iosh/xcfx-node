@@ -1,6 +1,6 @@
-//! In-memory Conflux MPT construction and access.
+//! In-memory Conflux MPT construction, batch updates, and structural diffs.
 
-use std::{ops::Range, sync::Arc};
+use std::{cmp::Ordering, ops::Range, sync::Arc};
 
 use cfx_mpt::{
   CompressedPathRaw, CompressedPathTrait,
@@ -53,6 +53,28 @@ fn compressed_path_from_key(key: &[u8], nibble_range: Range<usize>) -> Compresse
   let byte_end = nibble_range.end.div_ceil(2);
 
   CompressedPathRaw::new_and_apply_mask(&key[byte_start..byte_end], path_mask)
+}
+
+fn path_nibble_at(path: &CompressedPathRaw, path_start: usize, offset: usize) -> u8 {
+  let base = usize::from(!path_start.is_multiple_of(2));
+  nibble_at(path.path_slice(), base + offset)
+}
+
+fn slice_compressed_path(
+  path: &CompressedPathRaw,
+  path_start: usize,
+  range: Range<usize>,
+) -> CompressedPathRaw {
+  let base = usize::from(!path_start.is_multiple_of(2));
+  compressed_path_from_key(path.path_slice(), (base + range.start)..(base + range.end))
+}
+
+fn same_value(left: &Option<Arc<[u8]>>, right: &Option<Arc<[u8]>>) -> bool {
+  match (left, right) {
+    (None, None) => true,
+    (Some(left), Some(right)) => Arc::ptr_eq(left, right) || left.as_ref() == right.as_ref(),
+    _ => false,
+  }
 }
 
 #[derive(Clone)]
@@ -117,20 +139,6 @@ impl Node {
       .map(|link| &link.node)
   }
 
-  fn with_child(&self, child_index: u8, node: Arc<Self>) -> Arc<Self> {
-    let mut children = self.children.to_vec();
-    match children.binary_search_by_key(&child_index, |link| link.child_index) {
-      Ok(index) => children[index].node = node,
-      Err(index) => children.insert(index, ChildLink { child_index, node }),
-    }
-
-    Arc::new(Self::new(
-      self.compressed_path.clone(),
-      self.value.clone(),
-      children.into_boxed_slice(),
-    ))
-  }
-
   fn node_merkle(&self) -> MerkleHash {
     let child_merkles = children_merkles(&self.children);
     compute_node_merkle(
@@ -179,8 +187,15 @@ pub(crate) struct Mpt {
 }
 
 impl Mpt {
-  pub(crate) fn build<'a>(entries: impl IntoIterator<Item = MptEntry<'a>>) -> Self {
+  /// Builds an immutable MPT from strictly ascending, unique physical keys.
+  pub(crate) fn from_sorted_entries<'a>(entries: impl IntoIterator<Item = MptEntry<'a>>) -> Self {
     let ordered_entries = entries.into_iter().collect::<Vec<_>>();
+    debug_assert!(
+      ordered_entries
+        .windows(2)
+        .all(|pair| pair[0].key < pair[1].key),
+      "MPT construction requires strictly ascending unique keys",
+    );
 
     let root = if ordered_entries.is_empty() {
       Node::empty_root()
@@ -191,23 +206,46 @@ impl Mpt {
     Self { root }
   }
 
-  /// Applies physical changes without modifying this version.
+  /// Applies physical changes as one batch without modifying this version.
   ///
-  /// None removes the key; Some(empty) stores a tombstone. Each changed path
-  /// is copied and hashed, while untouched nodes and their values stay shared.
-  pub(crate) fn apply(
+  /// `None` removes the key; `Some(empty)` stores a tombstone. Duplicate keys
+  /// keep the last change in iteration order. Each affected node is rebuilt and
+  /// hashed once while untouched subtrees and values stay shared.
+  pub(crate) fn apply<V: Into<Arc<[u8]>>>(
     &self,
-    changes: impl IntoIterator<Item = (Vec<u8>, Option<Box<[u8]>>)>,
+    changes: impl IntoIterator<Item = (Vec<u8>, Option<V>)>,
   ) -> Self {
-    let mut root = Arc::clone(&self.root);
-    for (key, value) in changes {
-      root = match value {
-        Some(value) => insert_value(&root, &key, Arc::from(value)),
-        None => remove_value(&root, &key, true)
-          .expect("physical deletion always preserves the explicit MPT root"),
-      };
+    let mut ordered = changes
+      .into_iter()
+      .map(|(key, value)| (key, value.map(Into::into)))
+      .collect::<Vec<_>>();
+    if ordered.is_empty() {
+      return self.clone();
     }
+
+    ordered.sort_by(|left, right| left.0.cmp(&right.0));
+    dedup_keep_last(&mut ordered);
+
+    let root = apply_batch(&self.root, 0, &ordered, true)
+      .expect("physical deletion always preserves the explicit MPT root");
     Self { root }
+  }
+
+  /// Computes ordered physical differences from `self` to `next`, skipping
+  /// structurally shared subtrees in O(1) via `Arc::ptr_eq`.
+  pub(crate) fn diff<'a>(&'a self, next: &'a Self) -> Vec<(Vec<u8>, MptValue<&'a [u8]>)> {
+    if Arc::ptr_eq(&self.root, &next.root) {
+      return Vec::new();
+    }
+
+    let mut changes = Vec::new();
+    diff_aligned_nodes(
+      &self.root,
+      &next.root,
+      CompressedPathRaw::default(),
+      &mut changes,
+    );
+    changes
   }
 
   pub(crate) fn merkle_root(&self) -> MerkleHash {
@@ -294,6 +332,21 @@ impl Mpt {
     MptIterator::from_subtree(&self.root, Default::default())
   }
 
+  /// Iterates ordered physical entries while sharing stored `Arc<[u8]>` values without copying.
+  pub(crate) fn iter_shared(&self) -> impl Iterator<Item = (Vec<u8>, MptValue<Arc<[u8]>>)> + '_ {
+    let mut iter = self.iter();
+    std::iter::from_fn(move || {
+      iter.next_entry().map(|(key, value)| {
+        let value = if value.is_empty() {
+          MptValue::TombStone
+        } else {
+          MptValue::Some(Arc::clone(value))
+        };
+        (key, value)
+      })
+    })
+  }
+
   pub(crate) fn iter_prefix(&self, prefix: &[u8]) -> MptIterator<'_> {
     let mut node = self.root.as_ref();
     let mut path = CompressedPathRaw::default();
@@ -340,12 +393,8 @@ impl<'a> MptIterator<'a> {
       pending: vec![(node, path)],
     }
   }
-}
 
-impl<'a> Iterator for MptIterator<'a> {
-  type Item = (Vec<u8>, MptValue<&'a [u8]>);
-
-  fn next(&mut self) -> Option<Self::Item> {
+  fn next_entry(&mut self) -> Option<(Vec<u8>, &'a Arc<[u8]>)> {
     while let Some((node, path)) = self.pending.pop() {
       for child in node.children.iter().rev() {
         let child_path = CompressedPathRaw::join_connected_paths(
@@ -356,129 +405,269 @@ impl<'a> Iterator for MptIterator<'a> {
         self.pending.push((&child.node, child_path));
       }
 
-      if node.value.is_some() {
-        return Some((path.path_slice().to_vec(), node.value_as_slice()));
+      if let Some(value) = &node.value {
+        return Some((path.path_slice().to_vec(), value));
       }
     }
     None
   }
 }
 
-fn insert_value(node: &Arc<Node>, key: &[u8], value: Arc<[u8]>) -> Arc<Node> {
-  match walk::<access_mode::Write, _>(key, &node.compressed_path, node.as_ref()) {
-    WalkStop::Arrived => {
-      if node.value.as_deref() == Some(value.as_ref()) {
-        return Arc::clone(node);
-      }
-      Arc::new(Node::new(
-        node.compressed_path.clone(),
-        Some(value),
-        node.children.clone(),
-      ))
-    }
-    WalkStop::ChildNotFound {
-      child_index,
-      key_remaining,
-    } => {
-      let child = Arc::new(Node::new(key_remaining.into(), Some(value), Box::default()));
-      node.with_child(child_index, child)
-    }
-    WalkStop::Descent {
-      key_remaining,
-      child_index,
-      child_node,
-    } => {
-      let child = insert_value(child_node, key_remaining, value);
-      if Arc::ptr_eq(child_node, &child) {
-        Arc::clone(node)
-      } else {
-        node.with_child(child_index, child)
-      }
-    }
-    WalkStop::PathDiverted {
-      key_child_index,
-      key_remaining,
-      matched_path,
-      unmatched_child_index,
-      unmatched_path_remaining,
-    } => {
-      let old_child = Arc::new(Node::new(
-        unmatched_path_remaining,
-        node.value.clone(),
-        node.children.clone(),
-      ));
-      let mut children = vec![ChildLink {
-        child_index: unmatched_child_index,
-        node: old_child,
-      }];
-      let parent_value = match key_child_index {
-        None => Some(value),
-        Some(child_index) => {
-          children.push(ChildLink {
-            child_index,
-            node: Arc::new(Node::new(key_remaining.into(), Some(value), Box::default())),
-          });
-          children.sort_unstable_by_key(|link| link.child_index);
-          None
-        }
+impl<'a> Iterator for MptIterator<'a> {
+  type Item = (Vec<u8>, MptValue<&'a [u8]>);
+
+  fn next(&mut self) -> Option<Self::Item> {
+    self.next_entry().map(|(key, value)| {
+      let value = match value.as_ref() {
+        [] => MptValue::TombStone,
+        bytes => MptValue::Some(bytes),
       };
-      Arc::new(Node::new(
-        matched_path,
-        parent_value,
-        children.into_boxed_slice(),
-      ))
-    }
+      (key, value)
+    })
   }
 }
 
-fn remove_value(node: &Arc<Node>, key: &[u8], is_root: bool) -> Option<Arc<Node>> {
-  let children = match walk::<access_mode::Read, _>(key, &node.compressed_path, node.as_ref()) {
-    WalkStop::Arrived => {
-      if node.value.is_none() {
-        return Some(Arc::clone(node));
-      }
-      return normalize_node(
-        node.compressed_path.clone(),
-        None,
-        node.children.clone(),
-        is_root,
-      );
-    }
-    WalkStop::PathDiverted { .. } | WalkStop::ChildNotFound { .. } => {
-      return Some(Arc::clone(node));
-    }
-    WalkStop::Descent {
-      key_remaining,
-      child_index,
-      child_node,
-    } => {
-      let child = remove_value(child_node, key_remaining, false);
-      if child
-        .as_ref()
-        .is_some_and(|child| Arc::ptr_eq(child_node, child))
-      {
-        return Some(Arc::clone(node));
-      }
+type BatchChange = (Vec<u8>, Option<Arc<[u8]>>);
 
-      let mut children = node.children.to_vec();
-      let index = children
-        .binary_search_by_key(&child_index, |link| link.child_index)
-        .expect("a descended child must exist in the node's child links");
-      match child {
-        Some(child) => children[index].node = child,
+fn dedup_keep_last(changes: &mut Vec<BatchChange>) {
+  if changes.len() <= 1 {
+    return;
+  }
+
+  let mut write = 0;
+  for read in 1..changes.len() {
+    if changes[write].0 == changes[read].0 {
+      changes[write].1 = changes[read].1.take();
+    } else {
+      write += 1;
+      if write != read {
+        changes.swap(write, read);
+      }
+    }
+  }
+  changes.truncate(write + 1);
+}
+
+fn apply_batch(
+  node: &Arc<Node>,
+  path_start: usize,
+  changes: &[BatchChange],
+  is_root: bool,
+) -> Option<Arc<Node>> {
+  debug_assert!(!changes.is_empty());
+
+  let steps = usize::from(node.compressed_path.path_steps());
+  let mut common = 0;
+  if !is_root {
+    let first = &changes[0].0;
+    let last = &changes[changes.len() - 1].0;
+    let limit = steps
+      .min(nibble_len(first) - path_start)
+      .min(nibble_len(last) - path_start);
+    while common < limit {
+      let expected = path_nibble_at(&node.compressed_path, path_start, common);
+      if nibble_at(first, path_start + common) != expected
+        || nibble_at(last, path_start + common) != expected
+      {
+        break;
+      }
+      common += 1;
+    }
+  }
+
+  if common == steps {
+    return apply_at_branch(
+      node,
+      &node.compressed_path,
+      &node.value,
+      &node.children,
+      path_start + steps,
+      changes,
+      is_root,
+    );
+  }
+
+  let split = path_start + common;
+  let old_child_index = path_nibble_at(&node.compressed_path, path_start, common);
+  let matched_path = slice_compressed_path(&node.compressed_path, path_start, 0..common);
+
+  let (value_change, mut next_change) = if nibble_len(&changes[0].0) == split {
+    (Some(&changes[0].1), 1)
+  } else {
+    (None, 0)
+  };
+  let new_value = value_change.and_then(|value| value.clone());
+
+  let mut children = Vec::new();
+  let mut old_child_handled = false;
+  let mut old_child_changed = false;
+
+  while next_change < changes.len() {
+    let group_start = next_change;
+    let child_index = nibble_at(&changes[group_start].0, split);
+    next_change += 1;
+    while next_change < changes.len() && nibble_at(&changes[next_change].0, split) == child_index {
+      next_change += 1;
+    }
+    let group = &changes[group_start..next_change];
+
+    if !old_child_handled && child_index > old_child_index {
+      let old_child = split_old_child(node, path_start, common, steps);
+      children.push(ChildLink {
+        child_index: old_child_index,
+        node: old_child,
+      });
+      old_child_handled = true;
+    }
+
+    if child_index == old_child_index {
+      old_child_handled = true;
+      let old_child = split_old_child(node, path_start, common, steps);
+      match apply_batch(&old_child, split + 1, group, false) {
+        Some(updated) => {
+          old_child_changed = !Arc::ptr_eq(&old_child, &updated);
+          children.push(ChildLink {
+            child_index,
+            node: updated,
+          });
+        }
         None => {
-          children.remove(index);
+          old_child_changed = true;
         }
       }
-      children.into_boxed_slice()
+    } else if let Some(created) = build_from_changes(group, split + 1) {
+      children.push(ChildLink {
+        child_index,
+        node: created,
+      });
     }
-  };
-  normalize_node(
-    node.compressed_path.clone(),
+  }
+
+  if !old_child_handled {
+    children.push(ChildLink {
+      child_index: old_child_index,
+      node: split_old_child(node, path_start, common, steps),
+    });
+  }
+
+  if new_value.is_none() && !old_child_changed && children.len() == 1 {
+    return Some(Arc::clone(node));
+  }
+
+  normalize_node(matched_path, new_value, children.into_boxed_slice(), false)
+}
+
+fn split_old_child(node: &Node, path_start: usize, common: usize, steps: usize) -> Arc<Node> {
+  let remaining_path =
+    slice_compressed_path(&node.compressed_path, path_start, (common + 1)..steps);
+  Arc::new(Node::new(
+    remaining_path,
     node.value.clone(),
-    children,
+    node.children.clone(),
+  ))
+}
+
+fn apply_at_branch(
+  original: &Arc<Node>,
+  compressed_path: &CompressedPathRaw,
+  current_value: &Option<Arc<[u8]>>,
+  current_children: &[ChildLink],
+  branch_pos: usize,
+  changes: &[BatchChange],
+  is_root: bool,
+) -> Option<Arc<Node>> {
+  let (next_value, value_changed, mut next_change) = if nibble_len(&changes[0].0) == branch_pos {
+    let target = &changes[0].1;
+    let changed = !same_value(current_value, target);
+    let value = if changed {
+      target.clone()
+    } else {
+      current_value.clone()
+    };
+    (value, changed, 1)
+  } else {
+    (current_value.clone(), false, 0)
+  };
+
+  let mut children = Vec::with_capacity(current_children.len());
+  let mut children_changed = false;
+  let mut existing_index = 0;
+
+  while next_change < changes.len() {
+    let group_start = next_change;
+    let child_index = nibble_at(&changes[group_start].0, branch_pos);
+    next_change += 1;
+    while next_change < changes.len()
+      && nibble_at(&changes[next_change].0, branch_pos) == child_index
+    {
+      next_change += 1;
+    }
+    let group = &changes[group_start..next_change];
+
+    while existing_index < current_children.len()
+      && current_children[existing_index].child_index < child_index
+    {
+      children.push(current_children[existing_index].clone());
+      existing_index += 1;
+    }
+
+    if existing_index < current_children.len()
+      && current_children[existing_index].child_index == child_index
+    {
+      let existing = &current_children[existing_index];
+      existing_index += 1;
+      match apply_batch(&existing.node, branch_pos + 1, group, false) {
+        Some(updated) => {
+          if !Arc::ptr_eq(&existing.node, &updated) {
+            children_changed = true;
+          }
+          children.push(ChildLink {
+            child_index,
+            node: updated,
+          });
+        }
+        None => {
+          children_changed = true;
+        }
+      }
+    } else if let Some(created) = build_from_changes(group, branch_pos + 1) {
+      children_changed = true;
+      children.push(ChildLink {
+        child_index,
+        node: created,
+      });
+    }
+  }
+
+  if existing_index < current_children.len() {
+    children.extend_from_slice(&current_children[existing_index..]);
+  }
+
+  if !value_changed && !children_changed {
+    return Some(Arc::clone(original));
+  }
+
+  normalize_node(
+    compressed_path.clone(),
+    next_value,
+    children.into_boxed_slice(),
     is_root,
   )
+}
+
+fn build_from_changes(changes: &[BatchChange], path_start: usize) -> Option<Arc<Node>> {
+  let present = changes
+    .iter()
+    .filter_map(|(key, value)| {
+      value
+        .as_ref()
+        .map(|value| (key.as_slice(), Arc::clone(value)))
+    })
+    .collect::<Vec<_>>();
+  if present.is_empty() {
+    return None;
+  }
+  Some(build_node(&present, path_start, false))
 }
 
 fn normalize_node(
@@ -506,6 +695,113 @@ fn normalize_node(
     }
   }
   Some(Arc::new(Node::new(path, value, children)))
+}
+
+fn diff_aligned_nodes<'a>(
+  previous: &'a Arc<Node>,
+  next: &'a Arc<Node>,
+  path: CompressedPathRaw,
+  out: &mut Vec<(Vec<u8>, MptValue<&'a [u8]>)>,
+) {
+  if Arc::ptr_eq(previous, next) {
+    return;
+  }
+
+  if !same_value(&previous.value, &next.value) {
+    out.push((path.path_slice().to_vec(), next.value_as_slice()));
+  }
+
+  let mut prev_index = 0;
+  let mut next_index = 0;
+  while prev_index < previous.children.len() || next_index < next.children.len() {
+    let ordering = match (
+      previous.children.get(prev_index),
+      next.children.get(next_index),
+    ) {
+      (Some(prev_child), Some(next_child)) => prev_child.child_index.cmp(&next_child.child_index),
+      (Some(_), None) => Ordering::Less,
+      (None, Some(_)) => Ordering::Greater,
+      (None, None) => break,
+    };
+
+    match ordering {
+      Ordering::Less => {
+        let prev_child = &previous.children[prev_index];
+        prev_index += 1;
+        let child_path = CompressedPathRaw::join_connected_paths(
+          &path,
+          prev_child.child_index,
+          &prev_child.node.compressed_path,
+        );
+        for (key, _) in MptIterator::from_subtree(&prev_child.node, child_path) {
+          out.push((key, MptValue::None));
+        }
+      }
+      Ordering::Greater => {
+        let next_child = &next.children[next_index];
+        next_index += 1;
+        let child_path = CompressedPathRaw::join_connected_paths(
+          &path,
+          next_child.child_index,
+          &next_child.node.compressed_path,
+        );
+        out.extend(MptIterator::from_subtree(&next_child.node, child_path));
+      }
+      Ordering::Equal => {
+        let prev_child = &previous.children[prev_index];
+        let next_child = &next.children[next_index];
+        prev_index += 1;
+        next_index += 1;
+
+        if Arc::ptr_eq(&prev_child.node, &next_child.node) {
+          continue;
+        }
+
+        if prev_child.node.compressed_path == next_child.node.compressed_path {
+          let child_path = CompressedPathRaw::join_connected_paths(
+            &path,
+            next_child.child_index,
+            &next_child.node.compressed_path,
+          );
+          diff_aligned_nodes(&prev_child.node, &next_child.node, child_path, out);
+        } else {
+          let prev_path = CompressedPathRaw::join_connected_paths(
+            &path,
+            prev_child.child_index,
+            &prev_child.node.compressed_path,
+          );
+          let next_path = CompressedPathRaw::join_connected_paths(
+            &path,
+            next_child.child_index,
+            &next_child.node.compressed_path,
+          );
+          diff_subtrees(
+            MptIterator::from_subtree(&prev_child.node, prev_path),
+            MptIterator::from_subtree(&next_child.node, next_path),
+            out,
+          );
+        }
+      }
+    }
+  }
+}
+
+fn diff_subtrees<'a>(
+  previous: MptIterator<'a>,
+  next: MptIterator<'a>,
+  out: &mut Vec<(Vec<u8>, MptValue<&'a [u8]>)>,
+) {
+  let mut previous = previous.peekable();
+  for (key, value) in next {
+    while let Some((removed, _)) = previous.next_if(|(old, _)| old < &key) {
+      out.push((removed, MptValue::None));
+    }
+    match previous.next_if(|(old, _)| old == &key) {
+      Some((_, old_value)) if old_value == value => {}
+      _ => out.push((key, value)),
+    }
+  }
+  out.extend(previous.map(|(key, _)| (key, MptValue::None)));
 }
 
 fn index_key_byte_len(value_count: usize) -> usize {
@@ -545,7 +841,7 @@ pub(crate) fn indexed_mpt_root<'a>(values: impl ExactSizeIterator<Item = &'a [u8
     key_bytes.extend_from_slice(&big_endian_bytes[key_start..]);
   }
 
-  let mpt = Mpt::build(
+  let mpt = Mpt::from_sorted_entries(
     key_bytes
       .chunks_exact(key_byte_len)
       .zip(values)
@@ -565,24 +861,53 @@ pub(crate) fn indexed_mpt_root<'a>(values: impl ExactSizeIterator<Item = &'a [u8
   mpt.merkle_root()
 }
 
-/// Builds from the complete ordered range independently of incremental updates.
-fn build_node(entries: &[MptEntry<'_>], path_start: usize, is_root: bool) -> Arc<Node> {
+trait SortedMptEntry {
+  fn key(&self) -> &[u8];
+  fn value_arc(&self) -> Arc<[u8]>;
+}
+
+impl SortedMptEntry for MptEntry<'_> {
+  fn key(&self) -> &[u8] {
+    self.key
+  }
+
+  fn value_arc(&self) -> Arc<[u8]> {
+    Arc::<[u8]>::from(self.value)
+  }
+}
+
+impl SortedMptEntry for (&[u8], Arc<[u8]>) {
+  fn key(&self) -> &[u8] {
+    self.0
+  }
+
+  fn value_arc(&self) -> Arc<[u8]> {
+    Arc::clone(&self.1)
+  }
+}
+
+/// Builds from a complete strictly ascending entry range.
+fn build_node<E: SortedMptEntry>(entries: &[E], path_start: usize, is_root: bool) -> Arc<Node> {
   let path_end = if is_root {
     path_start
   } else {
-    common_nibble_prefix_end(entries[0].key, entries[entries.len() - 1].key, path_start)
+    common_nibble_prefix_end(
+      entries[0].key(),
+      entries[entries.len() - 1].key(),
+      path_start,
+    )
   };
 
   let compressed_path = if is_root {
     CompressedPathRaw::default()
   } else {
-    compressed_path_from_key(entries[0].key, path_start..path_end)
+    compressed_path_from_key(entries[0].key(), path_start..path_end)
   };
 
   let mut next_entry = 0;
-  let node_value = if nibble_len(entries[0].key) == path_end {
+  let node_value = if nibble_len(entries[0].key()) == path_end {
     next_entry = 1;
-    Some(Arc::<[u8]>::from(entries[0].value))
+    Some(entries[0].value_arc())
   } else {
     None
   };
@@ -591,10 +916,11 @@ fn build_node(entries: &[MptEntry<'_>], path_start: usize, is_root: bool) -> Arc
 
   while next_entry < entries.len() {
     let group_start = next_entry;
-    let child_index = nibble_at(entries[group_start].key, path_end);
+    let child_index = nibble_at(entries[group_start].key(), path_end);
 
     next_entry += 1;
-    while next_entry < entries.len() && nibble_at(entries[next_entry].key, path_end) == child_index
+    while next_entry < entries.len()
+      && nibble_at(entries[next_entry].key(), path_end) == child_index
     {
       next_entry += 1;
     }
@@ -614,6 +940,8 @@ fn build_node(entries: &[MptEntry<'_>], path_start: usize, is_root: bool) -> Arc
 
 #[cfg(test)]
 mod tests {
+  use std::collections::BTreeMap;
+
   use super::*;
   use hex_literal::hex;
 
@@ -662,7 +990,7 @@ mod tests {
 
   #[test]
   fn builder_matches_conflux_root_read_and_proof_fixtures() {
-    let empty = Mpt::build(std::iter::empty::<MptEntry<'static>>());
+    let empty = Mpt::from_sorted_entries(std::iter::empty::<MptEntry<'static>>());
     assert_eq!(empty.merkle_root(), MERKLE_NULL_NODE);
 
     let value_key = [0x12, 0x30];
@@ -674,7 +1002,7 @@ mod tests {
       "47d1332d15c79e86487b687395ef41e36cf860597d691e4628b7db37ddf6e6eb"
     ));
 
-    let mpt = Mpt::build([
+    let mpt = Mpt::from_sorted_entries([
       MptEntry {
         key: &value_key,
         value: &value,
@@ -703,6 +1031,97 @@ mod tests {
 
     let missing_proof = mpt.proof(&[0x12, 0x50]);
     assert!(missing_proof.is_valid_kv(&[0x12, 0x50], None, &expected,));
+  }
+
+  #[test]
+  fn batch_apply_and_diff_match_full_rebuild_across_splits_and_removals() {
+    let mut model = BTreeMap::<Vec<u8>, Vec<u8>>::from([
+      (vec![0x12, 0x34, 0x56], vec![0x01]),
+      (vec![0x12, 0x34, 0x78], vec![0x02]),
+      (vec![0x12, 0x39], vec![0x03]),
+      (vec![0xaa, 0xbb, 0xcc, 0xdd], vec![0x04]),
+      (vec![0xfe], vec![]),
+    ]);
+    let mut mpt = Mpt::from_sorted_entries(model.iter().map(|(key, value)| MptEntry {
+      key: key.as_slice(),
+      value: value.as_slice(),
+    }));
+
+    let batches: Vec<Vec<(Vec<u8>, Option<Vec<u8>>)>> = vec![
+      // Split compressed paths at odd/even nibble boundaries, duplicate key keeps last,
+      // and ignore deletions of missing keys.
+      vec![
+        (vec![0x12, 0x34], Some(vec![0x10])),
+        (vec![0x12, 0x34, 0x57], Some(vec![0x11])),
+        (vec![0x12, 0x34, 0x57], Some(vec![0x12])),
+        (vec![0xaa, 0xbb], Some(vec![])),
+        (vec![0xaa, 0xbd, 0x00], None),
+        (vec![0x01], Some(vec![0x99])),
+      ],
+      // Overwrite values, convert to tombstone, and collapse branches via removal.
+      vec![
+        (vec![0x12, 0x34, 0x56], None),
+        (vec![0x12, 0x34, 0x78], None),
+        (vec![0x12, 0x39], Some(vec![])),
+        (vec![0xaa, 0xbb, 0xcc, 0xdd], Some(vec![0x44])),
+        (vec![0xfe], Some(vec![0xee])),
+      ],
+      // No-op batch preserves exact root pointer.
+      vec![
+        (vec![0xaa, 0xbb, 0xcc, 0xdd], Some(vec![0x44])),
+        (vec![0x99, 0x99], None),
+      ],
+      // Empty out the entire trie back to MERKLE_NULL_NODE.
+      vec![
+        (vec![0x01], None),
+        (vec![0x12, 0x34], None),
+        (vec![0x12, 0x34, 0x57], None),
+        (vec![0x12, 0x39], None),
+        (vec![0xaa, 0xbb], None),
+        (vec![0xaa, 0xbb, 0xcc, 0xdd], None),
+        (vec![0xfe], None),
+      ],
+    ];
+
+    for (batch_index, batch) in batches.into_iter().enumerate() {
+      let previous_mpt = mpt.clone();
+      let previous_model = model.clone();
+
+      for (key, value) in &batch {
+        match value {
+          Some(value) => {
+            model.insert(key.clone(), value.clone());
+          }
+          None => {
+            model.remove(key);
+          }
+        }
+      }
+
+      mpt = mpt.apply(
+        batch
+          .into_iter()
+          .map(|(key, value)| (key, value.map(Vec::into_boxed_slice))),
+      );
+
+      let rebuilt = Mpt::from_sorted_entries(model.iter().map(|(key, value)| MptEntry {
+        key: key.as_slice(),
+        value: value.as_slice(),
+      }));
+      assert_eq!(mpt.merkle_root(), rebuilt.merkle_root());
+      if batch_index == 2 {
+        assert!(Arc::ptr_eq(&previous_mpt.root, &mpt.root));
+      }
+
+      let mut expected_diff = Vec::new();
+      diff_subtrees(previous_mpt.iter(), mpt.iter(), &mut expected_diff);
+      assert_eq!(previous_mpt.diff(&mpt), expected_diff);
+      if previous_model == model {
+        assert!(expected_diff.is_empty());
+      }
+    }
+
+    assert_eq!(mpt.merkle_root(), MERKLE_NULL_NODE);
   }
 
   #[test]

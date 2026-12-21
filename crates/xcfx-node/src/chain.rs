@@ -26,10 +26,8 @@ use crate::{
   genesis::ExecutedGenesisWithPos,
   pos::{PosContext, PosEnvInput},
   rewards::SettledEpochReward,
-  state::{
-    balance::prepare_initial_balances,
-    state_version::{CommittedStateVersion, StateVersion},
-  },
+  state::{CommittedStateVersion, StateVersion, prepare_initial_balances},
+  state_overlay::StateOverlay,
 };
 use xcfx_execution::runtime_transaction::RuntimeTransaction;
 use xcfx_fork::{
@@ -38,6 +36,37 @@ use xcfx_fork::{
 };
 use xcfx_state::balance::BalanceChangeError;
 
+/// Persistent state controls absorbed before executing an epoch's blocks.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) enum AppliedStateControls {
+  #[default]
+  None,
+  Recorded(StateOverlay),
+  /// Restored from a legacy state file that recorded only that controls existed.
+  Unrecorded,
+}
+
+impl AppliedStateControls {
+  pub(crate) fn from_overlay(overlay: StateOverlay) -> Self {
+    if overlay.is_empty() {
+      Self::None
+    } else {
+      Self::Recorded(overlay)
+    }
+  }
+
+  pub(crate) fn is_present(&self) -> bool {
+    !matches!(self, Self::None)
+  }
+
+  pub(crate) fn recorded(&self) -> Option<&StateOverlay> {
+    match self {
+      Self::Recorded(overlay) => Some(overlay),
+      Self::None | Self::Unrecorded => None,
+    }
+  }
+}
+
 /// Blocks, receipts, and execution commitments retained for one local epoch.
 pub(crate) struct EpochArtifacts {
   start_block_number: BlockNumber,
@@ -45,7 +74,7 @@ pub(crate) struct EpochArtifacts {
   skipped_blocks: Vec<EpochBlock>,
   commitment: ExecutionCommitment,
   espace: EspaceProjection,
-  has_state_controls: bool,
+  applied_state_controls: AppliedStateControls,
   deferred_state_validity: DeferredStateValidity,
   settled_reward: Option<SettledEpochReward>,
 }
@@ -229,7 +258,12 @@ impl EpochArtifacts {
 
   /// Whether this epoch committed developer state controls, including no-op controls.
   pub(crate) fn has_state_controls(&self) -> bool {
-    self.has_state_controls
+    self.applied_state_controls.is_present()
+  }
+
+  /// Persistent state controls absorbed before executing this epoch's blocks.
+  pub(crate) fn applied_state_controls(&self) -> &AppliedStateControls {
+    &self.applied_state_controls
   }
 
   /// Includes failed executions with receipts, but excludes skipped transactions.
@@ -283,7 +317,7 @@ pub(crate) struct RestoredEpoch {
   pub(crate) ordered_blocks: Vec<(RuntimeBlock, Arc<BlockReceipts>)>,
   pub(crate) skipped_blocks: Vec<RuntimeBlock>,
   pub(crate) commitment: ExecutionCommitment,
-  pub(crate) has_state_controls: bool,
+  pub(crate) applied_state_controls: AppliedStateControls,
   pub(crate) deferred_state_validity: DeferredStateValidity,
   pub(crate) settled_reward: Option<SettledEpochReward>,
 }
@@ -323,7 +357,7 @@ impl EpochExecutionView {
           skipped_blocks: Vec::new(),
           commitment,
           espace: EspaceProjection::default(),
-          has_state_controls: false,
+          applied_state_controls: AppliedStateControls::None,
           deferred_state_validity: DeferredStateValidity::Valid,
           settled_reward: None,
         })),
@@ -374,7 +408,7 @@ impl EpochExecutionView {
     machine: &Machine,
     executed: ExecutedEpoch,
     skipped_blocks: Vec<RuntimeBlock>,
-    has_state_controls: bool,
+    applied_state_controls: StateOverlay,
     pre_execution_state: Option<Arc<StateVersion>>,
   ) -> Self {
     let epoch_height = executed.pivot_block().header().height();
@@ -407,7 +441,7 @@ impl EpochExecutionView {
           skipped_blocks,
           commitment,
           espace,
-          has_state_controls,
+          applied_state_controls: AppliedStateControls::from_overlay(applied_state_controls),
           deferred_state_validity,
           settled_reward,
         })),
@@ -451,7 +485,7 @@ impl EpochRecord {
       ordered_blocks,
       skipped_blocks,
       commitment,
-      has_state_controls,
+      applied_state_controls,
       deferred_state_validity,
       settled_reward,
     } = epoch;
@@ -485,7 +519,7 @@ impl EpochRecord {
           .collect(),
         commitment,
         espace,
-        has_state_controls,
+        applied_state_controls,
         deferred_state_validity,
         settled_reward,
       })),
