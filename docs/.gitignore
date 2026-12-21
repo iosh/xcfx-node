@@ -1,3 +1,4 @@
 node_modules/
 dist/
+.vercel/
 src/pages.gen.ts

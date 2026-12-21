@@ -9,8 +9,9 @@ export default defineConfig({
     link: "https://github.com/iosh/xcfx-node/edit/main/docs/src/pages/:path",
     text: "Edit on GitHub",
   },
-  renderStrategy: "full-static",
+  renderStrategy: "partial-static",
   basePath: process.env.DOCS_BASE_PATH ?? "/",
+  baseUrl: process.env.DOCS_BASE_URL,
   codeHighlight: {
     shellPrompt: {
       promptChars: ["$"],

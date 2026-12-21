@@ -1,3 +1,5 @@
+import type { MarkdownRenderer } from "vocs";
+
 export function EpochTimeline() {
   const axisY = 122;
 
@@ -401,3 +403,19 @@ export function EpochTimeline() {
     </figure>
   );
 }
+
+const renderEpochTimeline: MarkdownRenderer = () =>
+  [
+    "**Example timeline** (`confirmedDepth: 2`, `finalizedDepth: 4`, 15 mined epochs):",
+    "",
+    "- `epoch 0` — `latest_checkpoint` (`era = 20,000`, finalized / immutable)",
+    "- `epoch 7` — `latest_finalized` (eSpace `finalized`, **reorg boundary**, immutable)",
+    "- `epoch 9` — `latest_confirmed` (eSpace `safe`, executed & queryable, `confirmedDepth = 2` behind `latest_state`)",
+    "- `epoch 11` — `latest_state` (eSpace `latest`, executed & queryable, 4-epoch deferred gap behind `latest_mined`)",
+    "- `epoch 15` — `latest_mined` (chain tip, deferred execution)",
+    "- Max `xcfx_rollback` depth = `4` (`11 - 7`); max `xcfx_reorg` depth = `8` (`15 - 7`, fork point `>= 7`, keeps `latest_state = 11`).",
+  ].join("\n");
+
+export const markdown = {
+  EpochTimeline: renderEpochTimeline,
+};
