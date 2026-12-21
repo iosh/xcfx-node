@@ -372,7 +372,7 @@ impl NodeRuntime {
   fn state_epoch_source(&self, epoch: EpochSelector) -> Result<StateSource<'_>, StateUnavailable> {
     let height = self.epoch_height(epoch);
     if let Some(client) = self.reset_state.origin_record().fork_client()
-      && height < client.base().epoch_height
+      && height < client.base().anchor.epoch_height
     {
       return Ok(StateSource::Fork {
         client,
@@ -423,7 +423,7 @@ impl NodeRuntime {
       return Err(StateSelectionError::UnknownBlock(hash));
     }
     if let Some(client) = initial.fork_client()
-      && let Some(height) = client.history_epoch_by_hash(hash, require_pivot)?
+      && let Some(height) = client.epoch_by_hash(hash, require_pivot)?
     {
       return Ok(height);
     }

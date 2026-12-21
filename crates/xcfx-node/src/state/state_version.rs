@@ -61,14 +61,16 @@ pub(crate) struct CommittedStateVersion {
 /// Unpublished changes whose backend kind is fixed by their parent.
 pub(crate) enum StateCandidate {
   Mpt(MptStateCandidate),
-  Fork(ForkStateCandidate),
+  Fork(Box<ForkStateCandidate>),
 }
 
 impl StateCandidate {
   pub(crate) fn new(parent: Arc<StateVersion>) -> Self {
     match parent.as_ref() {
       StateVersion::Mpt(version) => Self::Mpt(MptStateCandidate::new(Arc::clone(version))),
-      StateVersion::Fork(version) => Self::Fork(ForkStateCandidate::new(Arc::clone(version))),
+      StateVersion::Fork(version) => {
+        Self::Fork(Box::new(ForkStateCandidate::new(Arc::clone(version))))
+      }
     }
   }
 
@@ -105,7 +107,7 @@ impl StateCandidate {
   pub(super) fn open_state_db(&mut self) -> cfx_statedb::Result<State<'_>> {
     match self {
       Self::Mpt(candidate) => State::from_database(Box::new(MptDatabase::new(candidate))),
-      Self::Fork(candidate) => State::borrow_database(candidate),
+      Self::Fork(candidate) => State::borrow_database(candidate.as_mut()),
     }
   }
 

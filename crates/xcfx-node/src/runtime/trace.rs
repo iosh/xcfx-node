@@ -326,7 +326,7 @@ impl NodeRuntime {
     let height = self.epoch_height(selector);
 
     if let Some(client) = initial.fork_client()
-      && height <= client.base().epoch_height
+      && height <= client.base().anchor.epoch_height
     {
       return Err(RuntimeTraceError::Unavailable(
         REMOTE_FORK_HISTORY_UNSUPPORTED.into(),
@@ -355,7 +355,7 @@ impl NodeRuntime {
     epoch_hash: H256,
     replayed: Vec<ReplayedTrace>,
   ) -> Vec<CoreLocalizedTrace> {
-    let network = xcfx_fork::base::network(self.network_id());
+    let network = xcfx_fork::base::cip37_network(self.network_id());
     let mut traces = Vec::new();
     for entry in replayed {
       traces.extend(core_localized_traces(
@@ -459,7 +459,7 @@ impl NodeRuntime {
     };
 
     if let Some(client) = initial.fork_client()
-      && height <= client.base().epoch_height
+      && height <= client.base().anchor.epoch_height
     {
       return Err(RuntimeTraceError::Unavailable(
         REMOTE_FORK_HISTORY_UNSUPPORTED.into(),

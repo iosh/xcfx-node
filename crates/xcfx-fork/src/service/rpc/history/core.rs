@@ -10,28 +10,35 @@ use cfx_rpc_cfx_types::{
 };
 use cfx_types::{H256, Space, U256};
 use primitives::{TransactionStatus, block::BlockHeight};
+use tokio::task::JoinSet;
 
-use crate::base::network;
+use crate::base::cip37_network;
 
-use super::{ForkReadError, ForkRpc, HistoryBlockId};
+use super::{
+  super::unwrap_subtask_join,
+  {ForkReadError, HistoryBlockId, RemoteReader},
+};
 
 // The Core RPC filter accepts at most 128 block hashes.
 const MAX_CORE_LOG_BLOCK_HASHES: usize = 128;
+const MAX_LOG_CHUNK_FANOUT: usize = 8;
 
-impl ForkRpc {
-  pub(super) async fn read_core_block_rewards(
+impl RemoteReader {
+  pub(super) async fn fetch_core_block_rewards(
     &self,
     epoch_height: BlockHeight,
   ) -> Result<Vec<RewardInfo>, ForkReadError> {
-    let pivot = self.load_historical_pivot(epoch_height).await?;
-    let hashes = self.load_block_hashes(epoch_height, pivot.hash).await?;
+    let ((_, hashes), results) =
+      tokio::try_join!(self.fetch_epoch_pivot_and_hashes(epoch_height), async {
+        self
+          .rpc
+          .core()
+          .cfx_get_block_reward_info(EpochNumber::Num(epoch_height.into()))
+          .await
+          .map_err(ForkReadError::from)
+      },)?;
     let members: HashSet<_> = hashes.into_iter().collect();
-    let expected_network = network(self.base.network.network_id);
-    let results = self
-      .rpc
-      .core()
-      .cfx_get_block_reward_info(EpochNumber::Num(epoch_height.into()))
-      .await?;
+    let expected_network = cip37_network(self.base.anchor.network.network_id);
     let mut seen = HashSet::new();
     for reward in &results {
       if !members.contains(&reward.block_hash) || !seen.insert(reward.block_hash) {
@@ -55,17 +62,19 @@ impl ForkRpc {
     Ok(results)
   }
 
-  pub(super) async fn read_core_skipped_blocks(
+  pub(super) async fn fetch_core_skipped_blocks(
     &self,
     epoch_height: BlockHeight,
   ) -> Result<Arc<[H256]>, ForkReadError> {
-    let pivot = self.load_historical_pivot(epoch_height).await?;
-    let ordered = self.load_block_hashes(epoch_height, pivot.hash).await?;
-    let skipped = self
-      .rpc
-      .core()
-      .cfx_get_skipped_blocks_by_epoch(EpochNumber::Num(epoch_height.into()))
-      .await?;
+    let ((_, ordered), skipped) =
+      tokio::try_join!(self.fetch_epoch_pivot_and_hashes(epoch_height), async {
+        self
+          .rpc
+          .core()
+          .cfx_get_skipped_blocks_by_epoch(EpochNumber::Num(epoch_height.into()))
+          .await
+          .map_err(ForkReadError::from)
+      },)?;
     let mut known: HashSet<_> = ordered.into_iter().collect();
     if skipped.iter().any(|hash| !known.insert(*hash)) {
       return Err(ForkReadError::InvalidResponse("skipped epoch block set"));
@@ -73,27 +82,36 @@ impl ForkRpc {
     Ok(skipped.into())
   }
 
-  pub(super) async fn read_core_block(
+  pub(super) async fn fetch_core_block(
     &self,
     selector: HistoryBlockId,
     full_transactions: bool,
   ) -> Result<Option<Block>, ForkReadError> {
-    let Some(block) = self.core_history_block(selector).await? else {
+    let Some(block) = self.fetch_core_history_block(selector).await? else {
       return Ok(None);
     };
     Ok(Some(project_block_transactions(block, full_transactions)?))
   }
 
-  pub(super) async fn read_core_block_with_pivot(
+  pub(super) async fn fetch_core_block_with_pivot(
     &self,
     hash: H256,
     pivot: H256,
     epoch_height: BlockHeight,
   ) -> Result<Block, ForkReadError> {
-    if self.load_historical_pivot(epoch_height).await?.hash != pivot {
+    let (historical_pivot, metadata) =
+      tokio::try_join!(self.fetch_historical_pivot(epoch_height), async {
+        self
+          .rpc
+          .core()
+          .cfx_get_block_by_hash(hash, false)
+          .await
+          .map_err(ForkReadError::from)
+      },)?;
+    if historical_pivot.hash != pivot {
       return Err(ForkReadError::PivotAssumption);
     }
-    let Some(metadata) = self.rpc.core().cfx_get_block_by_hash(hash, false).await? else {
+    let Some(metadata) = metadata else {
       return Err(ForkReadError::PivotAssumption);
     };
     if metadata.hash != hash {
@@ -102,11 +120,11 @@ impl ForkRpc {
     if metadata.epoch_number != Some(epoch_height.into()) {
       return Err(ForkReadError::PivotAssumption);
     }
-    let block = self.load_block_at_pivot(epoch_height, pivot, hash).await?;
+    let block = self.fetch_block_at_pivot(epoch_height, pivot, hash).await?;
     project_block_transactions(block, true)
   }
 
-  pub(super) async fn read_core_transaction(
+  pub(super) async fn fetch_core_transaction(
     &self,
     hash: H256,
   ) -> Result<Option<Transaction>, ForkReadError> {
@@ -139,7 +157,7 @@ impl ForkRpc {
       return Err(ForkReadError::InvalidResponse("transaction block hash"));
     }
 
-    let Some(block) = self.load_core_block_from_metadata(metadata).await? else {
+    let Some(block) = self.fetch_core_block_from_metadata(metadata).await? else {
       return Ok(None);
     };
     let BlockTransactions::Full(transactions) = block.transactions else {
@@ -163,7 +181,7 @@ impl ForkRpc {
     Ok(Some(transaction))
   }
 
-  pub(super) async fn read_core_receipt(
+  pub(super) async fn fetch_core_receipt(
     &self,
     hash: H256,
   ) -> Result<Option<Receipt>, ForkReadError> {
@@ -176,7 +194,7 @@ impl ForkRpc {
     let epoch = receipt
       .epoch_number
       .ok_or(ForkReadError::InvalidResponse("receipt epoch"))?;
-    if epoch > self.base.epoch_height.into() {
+    if epoch > self.base.anchor.epoch_height.into() {
       return Ok(None);
     }
 
@@ -184,9 +202,9 @@ impl ForkRpc {
     let block_hash = receipt.block_hash;
     let transaction_index = receipt.index;
     let epoch_height = epoch.as_u64();
-    let pivot = self.load_historical_pivot(epoch_height).await?;
+    let pivot = self.fetch_historical_pivot(epoch_height).await?;
     let receipts = self
-      .load_receipts_at_pivot(epoch_height, pivot.hash, false)
+      .fetch_receipts_at_pivot(epoch_height, pivot.hash, false)
       .await?;
 
     // Epoch receipts are grouped by block, including empty groups. Locate the
@@ -217,54 +235,75 @@ impl ForkRpc {
     Ok(Some(receipt))
   }
 
-  pub(super) async fn read_core_logs(
+  pub(super) async fn fetch_core_logs(
     &self,
     epoch_height: BlockHeight,
   ) -> Result<Vec<Log>, ForkReadError> {
-    let pivot = self.load_historical_pivot(epoch_height).await?;
-    let hashes = self.load_block_hashes(epoch_height, pivot.hash).await?;
-    let mut logs = Vec::new();
-    for chunk in hashes.chunks(MAX_CORE_LOG_BLOCK_HASHES) {
-      let mut previous: Option<(usize, U256)> = None;
-      for log in self.rpc.core().cfx_get_logs(chunk.to_vec()).await? {
-        if log.epoch_number != Some(epoch_height.into()) {
-          return Err(ForkReadError::InvalidResponse("Core log position"));
-        }
-        let block_index = log
-          .block_hash
-          .and_then(|hash| chunk.iter().position(|expected| *expected == hash))
-          .ok_or(ForkReadError::InvalidResponse("Core log position"))?;
-        let log_index = log
-          .log_index
-          .ok_or(ForkReadError::InvalidResponse("Core log index"))?;
-        // This request has no address or topic predicate. Every nonempty block
-        // starts at zero, and its logs must be consecutive and in execution order.
-        let expected_index = match previous {
-          Some((block, index)) if block == block_index => index.checked_add(U256::one()),
-          Some((block, _)) if block > block_index => None,
-          _ => Some(U256::zero()),
-        };
-        if expected_index != Some(log_index) {
-          return Err(ForkReadError::InvalidResponse("Core log order"));
-        }
-        previous = Some((block_index, log_index));
-        logs.push(log);
+    let (_, hashes) = self.fetch_epoch_pivot_and_hashes(epoch_height).await?;
+    let chunks: Vec<Vec<H256>> = hashes
+      .chunks(MAX_CORE_LOG_BLOCK_HASHES)
+      .map(<[H256]>::to_vec)
+      .collect();
+
+    if chunks.len() <= 1 {
+      let Some(chunk) = chunks.into_iter().next() else {
+        return Ok(Vec::new());
+      };
+      let raw = self.rpc.core().cfx_get_logs(chunk.clone()).await?;
+      return validate_core_log_chunk(epoch_height, &chunk, raw);
+    }
+
+    let mut ordered_chunks: Vec<Option<Vec<Log>>> = vec![None; chunks.len()];
+    let mut next_index = 0usize;
+    let mut tasks = JoinSet::new();
+
+    while next_index < chunks.len() || !tasks.is_empty() {
+      while next_index < chunks.len() && tasks.len() < MAX_LOG_CHUNK_FANOUT {
+        let index = next_index;
+        next_index += 1;
+        let chunk = chunks[index].clone();
+        let rpc = self.rpc.clone();
+        let permits = Arc::clone(&self.subtask_permits);
+        tasks.spawn(async move {
+          let _permit = permits
+            .acquire_owned()
+            .await
+            .expect("fork subtask semaphore is never closed");
+          let raw = rpc
+            .core()
+            .cfx_get_logs(chunk.clone())
+            .await
+            .map_err(ForkReadError::from)?;
+          let validated = validate_core_log_chunk(epoch_height, &chunk, raw)?;
+          Ok::<(usize, Vec<Log>), ForkReadError>((index, validated))
+        });
       }
+      let joined = tasks
+        .join_next()
+        .await
+        .expect("nonempty log chunk task set must yield");
+      let (index, chunk_logs) = unwrap_subtask_join(joined)?;
+      ordered_chunks[index] = Some(chunk_logs);
+    }
+
+    let mut logs = Vec::new();
+    for chunk_logs in ordered_chunks.into_iter().flatten() {
+      logs.extend(chunk_logs);
     }
     Ok(logs)
   }
 
-  async fn core_history_block(
+  async fn fetch_core_history_block(
     &self,
     selector: HistoryBlockId,
   ) -> Result<Option<Block>, ForkReadError> {
     match selector {
       HistoryBlockId::Epoch(epoch_height) => {
-        let pivot = self.load_historical_pivot(epoch_height).await?;
+        let pivot = self.fetch_historical_pivot(epoch_height).await?;
         let block = self
-          .load_block_at_pivot(epoch_height, pivot.hash, pivot.hash)
+          .fetch_block_at_pivot(epoch_height, pivot.hash, pivot.hash)
           .await?;
-        if block.block_number != pivot.block_number {
+        if block.block_number != Some(pivot.block_number.into()) {
           return Err(ForkReadError::InvalidResponse(
             "historical pivot block number",
           ));
@@ -286,7 +325,7 @@ impl ForkRpc {
         if metadata.epoch_number.is_none() {
           return Err(ForkReadError::InvalidResponse("numbered block epoch"));
         }
-        let block = self.load_core_block_from_metadata(metadata).await?;
+        let block = self.fetch_core_block_from_metadata(metadata).await?;
         if block
           .as_ref()
           .is_some_and(|block| block.block_number != Some(number.into()))
@@ -304,33 +343,33 @@ impl ForkRpc {
         if metadata.hash != hash {
           return Err(ForkReadError::InvalidResponse("historical block hash"));
         }
-        self.load_core_block_from_metadata(metadata).await
+        self.fetch_core_block_from_metadata(metadata).await
       }
     }
   }
 
-  async fn load_core_block_from_metadata(
+  async fn fetch_core_block_from_metadata(
     &self,
     metadata: Block,
   ) -> Result<Option<Block>, ForkReadError> {
     let Some(epoch) = metadata.epoch_number else {
       return Ok(None);
     };
-    if epoch > self.base.epoch_height.into() {
+    if epoch > self.base.anchor.epoch_height.into() {
       return Ok(None);
     }
 
     // Metadata only locates the epoch. Reload with its pivot assumption so
     // execution-dependent fields belong to the selected historical ordering.
     let epoch_height = epoch.as_u64();
-    let pivot = self.load_historical_pivot(epoch_height).await?;
+    let pivot = self.fetch_historical_pivot(epoch_height).await?;
     let block = self
-      .load_block_at_pivot(epoch_height, pivot.hash, metadata.hash)
+      .fetch_block_at_pivot(epoch_height, pivot.hash, metadata.hash)
       .await?;
     // A skipped block can belong to an epoch without an execution-order number.
     if block
       .block_number
-      .is_some_and(|number| number > self.base.pivot_block_number.into())
+      .is_some_and(|number| number > self.base.anchor.pivot_block_number.into())
     {
       return Err(ForkReadError::InvalidResponse(
         "historical block number exceeds fork base",
@@ -338,6 +377,40 @@ impl ForkRpc {
     }
     Ok(Some(block))
   }
+}
+
+fn validate_core_log_chunk(
+  epoch_height: BlockHeight,
+  chunk: &[H256],
+  raw: Vec<Log>,
+) -> Result<Vec<Log>, ForkReadError> {
+  let mut previous: Option<(usize, U256)> = None;
+  let mut logs = Vec::with_capacity(raw.len());
+  for log in raw {
+    if log.epoch_number != Some(epoch_height.into()) {
+      return Err(ForkReadError::InvalidResponse("Core log position"));
+    }
+    let block_index = log
+      .block_hash
+      .and_then(|hash| chunk.iter().position(|expected| *expected == hash))
+      .ok_or(ForkReadError::InvalidResponse("Core log position"))?;
+    let log_index = log
+      .log_index
+      .ok_or(ForkReadError::InvalidResponse("Core log index"))?;
+    // This request has no address or topic predicate. Every nonempty block
+    // starts at zero, and its logs must be consecutive and in execution order.
+    let expected_index = match previous {
+      Some((block, index)) if block == block_index => index.checked_add(U256::one()),
+      Some((block, _)) if block > block_index => None,
+      _ => Some(U256::zero()),
+    };
+    if expected_index != Some(log_index) {
+      return Err(ForkReadError::InvalidResponse("Core log order"));
+    }
+    previous = Some((block_index, log_index));
+    logs.push(log);
+  }
+  Ok(logs)
 }
 
 fn project_block_transactions(mut block: Block, full: bool) -> Result<Block, ForkReadError> {

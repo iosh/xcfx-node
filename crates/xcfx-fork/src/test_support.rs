@@ -16,37 +16,49 @@ use primitives::{SkipInputCheck, StorageKeyWithSpace};
 use tokio::sync::{mpsc, watch};
 
 use crate::{
-  base::{ForkBase, NetworkIdentity},
-  service::{ForkClient, ForkReadError, ReadRequest},
+  base::{ForkAnchor, ForkBase, NetworkIdentity, SourceStatus},
+  service::{ForkCacheConfig, ForkClient, ForkReadError, ReadRequest},
   state::{StateKey, StateValue},
 };
 
+/// Returns a PoS-finalized test fork baseline (`epoch_height == latest_finalized`).
 pub fn base() -> ForkBase {
   ForkBase {
-    latest_confirmed: 7,
-    latest_finalized: 7,
-    latest_checkpoint: 0,
-    network: NetworkIdentity {
-      chain_id: 2029,
-      espace_chain_id: 2030,
-      network_id: 2029,
-      genesis_hash: H256::zero(),
+    status: SourceStatus {
+      latest_confirmed: 7,
+      latest_finalized: 7,
+      latest_checkpoint: 0,
     },
-    era_epoch_count: NonZeroU64::new(100).unwrap(),
-    epoch_height: 7,
-    pivot_hash: H256::from_low_u64_be(0xabc),
-    pivot_block_number: 12,
-    timestamp: 100,
-    author: Address::zero(),
-    header_gas_limit: 30_000_000.into(),
-    base_price: None,
-    pos_reference: Default::default(),
-    pos_view: 0,
-    pivot_decision: PivotBlockDecision {
-      height: 0,
-      block_hash: H256::zero(),
+    anchor: ForkAnchor {
+      network: NetworkIdentity {
+        chain_id: 2029,
+        espace_chain_id: 2030,
+        network_id: 2029,
+        genesis_hash: H256::zero(),
+      },
+      era_epoch_count: NonZeroU64::new(100).unwrap(),
+      epoch_height: 7,
+      pivot_hash: H256::from_low_u64_be(0xabc),
+      pivot_block_number: 12,
+      timestamp: 100,
+      author: Address::zero(),
+      header_gas_limit: 30_000_000.into(),
+      base_price: None,
+      pos_reference: Default::default(),
+      pos_view: 0,
+      pivot_decision: PivotBlockDecision {
+        height: 0,
+        block_hash: H256::zero(),
+      },
     },
   }
+}
+
+/// Returns an unfinalized test fork baseline (`epoch_height > latest_finalized`).
+pub fn unfinalized_base() -> ForkBase {
+  let mut fork_base = base();
+  fork_base.status.latest_finalized = fork_base.anchor.epoch_height - 1;
+  fork_base
 }
 
 /// A fixed remote dataset for state/version tests; it performs no HTTP requests.
@@ -74,7 +86,10 @@ impl MockFork {
       .collect::<HashMap<_, _>>();
     let (requests, mut receiver) = mpsc::channel(64);
     let (stop, mut stopping) = watch::channel(false);
-    let client = ForkClient::new(Arc::new(base()), requests, stopping.clone());
+    let shared_cache = Arc::new(Mutex::new(crate::service::cache_for_test(
+      ForkCacheConfig::new(0, 0),
+    )));
+    let client = ForkClient::new(Arc::new(base()), shared_cache, requests, stopping.clone());
     let initialization_reads = Arc::new(AtomicUsize::new(0));
     let counts = Arc::clone(&initialization_reads);
     let reads = Arc::new(Mutex::new(HashMap::new()));

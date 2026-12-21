@@ -210,11 +210,11 @@ impl ForkInfo {
 impl From<&ForkBase> for ForkInfo {
   fn from(base: &ForkBase) -> Self {
     Self {
-      chain_ids: super::source_chain_ids(base.network),
-      genesis_hash: base.network.genesis_hash,
-      epoch_height: base.epoch_height,
-      pivot_hash: base.pivot_hash,
-      core_block_number: base.pivot_block_number,
+      chain_ids: super::source_chain_ids(base.anchor.network),
+      genesis_hash: base.anchor.network.genesis_hash,
+      epoch_height: base.anchor.epoch_height,
+      pivot_hash: base.anchor.pivot_hash,
+      core_block_number: base.anchor.pivot_block_number,
     }
   }
 }

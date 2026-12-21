@@ -48,7 +48,7 @@ use xcfx_execution::{
   transaction_request::TransactionRequest,
 };
 use xcfx_fork::{
-  base::network,
+  base::cip37_network,
   fee_history::{FeeHistory, RewardPercentiles},
   service::ForkReadError,
 };
@@ -119,7 +119,7 @@ pub(super) fn run(
     if worker.lifecycle.mark_ready() {
       did_start = true;
       let _ = worker.events.send(NodeEvent::Ready {
-        network: network(worker.node.runtime().network_id()),
+        network: cip37_network(worker.node.runtime().network_id()),
       });
       worker.scheduler.publish_schedule();
       let _ = started.send(Ok(()));
@@ -490,7 +490,7 @@ impl NodeCall<'_, '_> {
 
   /// Active CIP-37 address network of this node at the current operation boundary.
   pub fn network(&self) -> Network {
-    network(self.network_id())
+    cip37_network(self.network_id())
   }
 
   pub fn info(&self) -> NodeInfo {
@@ -527,7 +527,7 @@ impl NodeCall<'_, '_> {
     let runtime = self.worker.node.runtime();
     let result = match request {
       ObservationRequest::Chain => Ok(Observation::Chain {
-        network: network(runtime.network_id()),
+        network: cip37_network(runtime.network_id()),
         mined_epoch: runtime.epoch_height(EpochSelector::LatestMined),
         visible_epoch: runtime.epoch_height(EpochSelector::LatestState),
       }),
@@ -535,7 +535,7 @@ impl NodeCall<'_, '_> {
         runtime
           .prepare_log_filter(input)
           .map(|filter| Observation::Logs {
-            network: network(runtime.network_id()),
+            network: cip37_network(runtime.network_id()),
             filter: (*filter).clone(),
             visible_epoch: runtime.epoch_height(EpochSelector::LatestState),
           })

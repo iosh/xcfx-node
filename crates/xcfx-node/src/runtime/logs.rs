@@ -20,7 +20,7 @@ use crate::{
   logs::{LogFilterInput, LogIndexScope, LogQueryError, visit_local_logs},
 };
 use xcfx_fork::{
-  base::network,
+  base::cip37_network,
   service::{ForkReadError, HistoryBlockId},
 };
 
@@ -45,7 +45,7 @@ impl NodeRuntime {
     &self,
     input: LogFilterInput,
   ) -> Result<LogFilter, LogQueryError> {
-    let filter = input.into_filter(network(self.network_id()))?;
+    let filter = input.into_filter(cip37_network(self.network_id()))?;
     // eSpace resolves blockHash once at installation. Later getFilterLogs
     // queries that epoch's current pivot, as in Conflux's into_primitive.
     match filter {
@@ -178,7 +178,7 @@ impl NodeRuntime {
         Space::Native => {
           // The Fork boundary returns all Native logs in epoch execution order.
           // Derive polling positions before applying this consumer's predicates.
-          let source_network = network(client.base().network.network_id);
+          let source_network = cip37_network(client.base().anchor.network.network_id);
           for (epoch_log_index, log) in client.core_logs(epoch_height)?.iter().enumerate() {
             let mut log = core_log(log, source_network)?;
             if matches!(index_scope, LogIndexScope::Epoch) {
@@ -335,7 +335,7 @@ impl NodeRuntime {
       return Ok(block.epoch_height());
     }
     if let Some(client) = self.reset_state.origin_record().fork_client()
-      && let Some(epoch) = client.history_epoch_by_hash(hash, space == Space::Ethereum)?
+      && let Some(epoch) = client.epoch_by_hash(hash, space == Space::Ethereum)?
     {
       return Ok(epoch);
     }

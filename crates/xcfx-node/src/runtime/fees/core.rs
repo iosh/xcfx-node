@@ -74,7 +74,7 @@ impl NodeRuntime {
     let mut samples = Vec::new();
 
     if let Some(client) = self.reset_state.origin_record().fork_client() {
-      let fork_height = client.base().epoch_height;
+      let fork_height = client.base().anchor.epoch_height;
 
       if oldest_height <= fork_height {
         let remote_end = newest_height.min(fork_height);

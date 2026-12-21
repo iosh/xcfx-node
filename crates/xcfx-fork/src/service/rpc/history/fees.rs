@@ -8,7 +8,7 @@ use primitives::block::BlockHeight;
 
 use crate::fee_history::{FeeHistoryBlock, FeeHistoryRange, RewardPercentiles};
 
-use super::{ForkReadError, ForkRpc};
+use super::{ForkReadError, RemoteReader};
 
 /// Validates remote fee-history columns and discards the trailing next-block base fee,
 /// which may belong to a remote future block outside the fixed fork prefix.
@@ -53,8 +53,8 @@ pub(super) fn build_fee_history_range(
   Ok(FeeHistoryRange::new(oldest_height, blocks))
 }
 
-impl ForkRpc {
-  pub(super) async fn read_core_fee_history(
+impl RemoteReader {
+  pub(super) async fn fetch_core_fee_history(
     &self,
     block_count: NonZeroU64,
     newest_height: BlockHeight,

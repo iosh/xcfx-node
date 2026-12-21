@@ -7,7 +7,7 @@ use cfx_types::{Address, H256, Space, SpaceMap, U64, U256};
 use serde::Serialize;
 
 use xcfx_execution::chain_spec::ChainIds;
-use xcfx_fork::base::network;
+use xcfx_fork::base::cip37_network;
 use xcfx_node::{
   MiningMode, NodeInfo as RawNodeInfo,
   query::{EpochRecord, NodeMetadata},
@@ -142,7 +142,7 @@ struct Environment {
 
 pub(super) fn node_info(info: RawNodeInfo) -> NodeInfo {
   let ids = info.chain_ids();
-  let network = network(ids.network_id);
+  let network = cip37_network(ids.network_id);
   let chain = info.chain();
   let limits = info.limits();
   let production = info.production();

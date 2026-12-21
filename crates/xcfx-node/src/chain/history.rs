@@ -411,7 +411,7 @@ impl ChainHistory {
     epoch_height: BlockHeight,
   ) -> Option<EpochHistoryView> {
     if let EpochSource::ForkBase(client) = &self.initial_epoch().source
-      && epoch_height <= client.base().epoch_height
+      && epoch_height <= client.base().anchor.epoch_height
     {
       return Some(EpochHistoryView::Fork {
         client: client.clone(),

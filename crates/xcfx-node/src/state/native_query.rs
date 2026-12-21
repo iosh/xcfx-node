@@ -17,7 +17,7 @@ use xcfx_fork::{
     StorageCollateralInfo, TokenSupplyInfo, VoteParams,
   },
   service::{ForkClient, ForkReadError},
-  state::ForkStateVersion,
+  state::{ForkStateVersion, StateKey},
 };
 use xcfx_state::{
   account::{Account, SponsorInfo as AccountSponsorInfo},
@@ -48,12 +48,25 @@ impl StateVersion {
 }
 
 impl NativeStateReader<'_> {
-  fn inherited_account_client(&self, address: Address) -> Option<&ForkClient> {
+  /// Returns the base client only when the account is inherited and absent from
+  /// the read cache and offline seed. Cached/seeded accounts fall through to
+  /// `account_record` with zero remote RPCs.
+  fn uncached_inherited_account_client(
+    &self,
+    address: Address,
+  ) -> Result<Option<&ForkClient>, StateError> {
     match &self.backend {
       Backend::Fork(version) if version.inherits_native_account(address) => {
-        Some(version.base_client())
+        let client = version.client();
+        if client
+          .cached_state_value(&StateKey::Account(address.with_native_space()))?
+          .is_some()
+        {
+          return Ok(None);
+        }
+        Ok(Some(client))
       }
-      _ => None,
+      _ => Ok(None),
     }
   }
 
@@ -89,21 +102,21 @@ impl NativeStateReader<'_> {
           .get_storage_entry(&address.with_native_space(), key)?
           .map_or(U256::zero(), |entry| entry.value()),
       ),
-      Backend::Fork(version) => Ok(version.native_storage_value(address, key)?),
+      Backend::Fork(version) => Ok(version.native_internal_storage(address, key)?),
     }
   }
 
   pub(crate) fn admin(&self, address: Address) -> Result<Option<Address>, StateError> {
-    if let Some(client) = self.inherited_account_client(address) {
-      return Ok(client.core_admin_at(address, client.base().epoch_height)?);
+    if let Some(client) = self.uncached_inherited_account_client(address)? {
+      return Ok(client.core_admin_at(address, client.base().anchor.epoch_height)?);
     }
 
     Ok(self.account_record(address)?.map(|account| account.admin))
   }
 
   pub(crate) fn sponsor_info(&self, address: Address) -> Result<SponsorInfo, StateError> {
-    if let Some(client) = self.inherited_account_client(address) {
-      return Ok(client.core_sponsor_info_at(address, client.base().epoch_height)?);
+    if let Some(client) = self.uncached_inherited_account_client(address)? {
+      return Ok(client.core_sponsor_info_at(address, client.base().anchor.epoch_height)?);
     }
 
     let sponsor = self
@@ -124,8 +137,8 @@ impl NativeStateReader<'_> {
   }
 
   pub(crate) fn staking_balance(&self, address: Address) -> Result<U256, StateError> {
-    if let Some(client) = self.inherited_account_client(address) {
-      return Ok(client.core_staking_balance_at(address, client.base().epoch_height)?);
+    if let Some(client) = self.uncached_inherited_account_client(address)? {
+      return Ok(client.core_staking_balance_at(address, client.base().anchor.epoch_height)?);
     }
 
     Ok(
@@ -136,8 +149,10 @@ impl NativeStateReader<'_> {
   }
 
   pub(crate) fn collateral_for_storage(&self, address: Address) -> Result<U256, StateError> {
-    if let Some(client) = self.inherited_account_client(address) {
-      return Ok(client.core_collateral_for_storage_at(address, client.base().epoch_height)?);
+    if let Some(client) = self.uncached_inherited_account_client(address)? {
+      return Ok(
+        client.core_collateral_for_storage_at(address, client.base().anchor.epoch_height)?,
+      );
     }
 
     Ok(
@@ -148,8 +163,8 @@ impl NativeStateReader<'_> {
   }
 
   pub(crate) fn account(&self, address: Address) -> Result<AccountInfo, StateError> {
-    if let Some(client) = self.inherited_account_client(address) {
-      return Ok(client.core_account_at(address, client.base().epoch_height)?);
+    if let Some(client) = self.uncached_inherited_account_client(address)? {
+      return Ok(client.core_account_at(address, client.base().anchor.epoch_height)?);
     }
 
     let account = self

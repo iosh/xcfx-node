@@ -82,7 +82,7 @@ impl StateVersion {
           .get_storage_entry(&address.with_native_space(), position.as_bytes())?
           .map(|entry| H256::from_uint(&entry.value())),
       ),
-      Self::Fork(version) => Ok(version.native_storage(address, position)?),
+      Self::Fork(version) => Ok(version.native_storage_slot(address, position)?),
     }
   }
 }

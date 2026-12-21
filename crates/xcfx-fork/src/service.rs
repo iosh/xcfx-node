@@ -2,7 +2,6 @@
 
 mod cache;
 mod client;
-mod history;
 mod rpc;
 mod storage_points;
 mod task;
@@ -10,12 +9,15 @@ mod task;
 #[cfg(test)]
 mod tests;
 
-pub use cache::{ForkCacheConfig, ForkReadCacheSnapshot};
+pub use cache::{ForkCacheConfig, ForkCacheData};
 pub use client::ForkClient;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use client::ReadRequest;
-pub use history::HistoryBlockId;
-pub use rpc::ForkRpc;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn cache_for_test(config: ForkCacheConfig) -> cache::ForkCache {
+  cache::ForkCache::new(config)
+}
+pub use rpc::{ForkRpc, history::HistoryBlockId};
 #[cfg(any(test, feature = "test-support"))]
 pub use storage_points::InitializationProbe;
 pub use task::{ForkReadTask, HiddenWhitelistRead, HiddenWhitelistReadCallback};

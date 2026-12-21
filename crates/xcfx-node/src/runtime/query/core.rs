@@ -121,9 +121,9 @@ impl NodeRuntime {
       .ok_or(EpochNumberTooLarge)?;
     if let Some(client) = self.reset_state.origin_record().fork_client()
       && height != 0
-      && height <= client.base().epoch_height
+      && height <= client.base().anchor.epoch_height
     {
-      if paying_height > client.base().epoch_height {
+      if paying_height > client.base().anchor.epoch_height {
         return Err(CoreBlockRewardsError::HistoricalSettlementUnsupported);
       }
       return Ok(CoreBlockRewards::Fork(client.core_block_rewards(height)?));
@@ -391,7 +391,7 @@ impl NodeRuntime {
       .ok_or(EpochNumberTooLarge)?;
 
     if let Some(client) = self.reset_state.origin_record().fork_client()
-      && epoch_height <= client.base().epoch_height
+      && epoch_height <= client.base().anchor.epoch_height
     {
       return Ok(CoreDebugTransactions::Fork(
         client.core_debug_epoch(epoch_height)?,
@@ -471,7 +471,7 @@ impl NodeRuntime {
     } else if self.runtime_state.graph.block(&hash).is_some() {
       None
     } else if let Some(client) = initial.fork_client() {
-      client.history_epoch_by_hash(hash, false)?
+      client.epoch_by_hash(hash, false)?
     } else {
       None
     };
@@ -507,7 +507,7 @@ impl NodeRuntime {
       CoreBlockSelector::Epoch(epoch) => {
         let height = self.core_epoch_number(epoch).ok_or(EpochNumberTooLarge)?;
         if let Some(client) = client
-          && height <= client.base().epoch_height
+          && height <= client.base().anchor.epoch_height
         {
           Some((client, HistoryBlockId::Epoch(height)))
         } else {
@@ -523,7 +523,7 @@ impl NodeRuntime {
       }
       CoreBlockSelector::Number(number) => {
         if let Some(client) = client
-          && number <= client.base().pivot_block_number
+          && number <= client.base().anchor.pivot_block_number
         {
           Some((client, HistoryBlockId::Number(number)))
         } else {
@@ -554,7 +554,7 @@ impl NodeRuntime {
     let history = &self.runtime_state.history;
 
     if let Some(client) = self.reset_state.origin_record().fork_client()
-      && epoch_height <= client.base().epoch_height
+      && epoch_height <= client.base().anchor.epoch_height
     {
       if history.mined_block_by_hash(&hash).is_some()
         || self.runtime_state.graph.block(&hash).is_some()
@@ -660,7 +660,7 @@ impl NodeRuntime {
       return Ok(None);
     }
     if let Some(client) = self.reset_state.origin_record().fork_client()
-      && height <= client.base().epoch_height
+      && height <= client.base().anchor.epoch_height
     {
       return Ok(Some(CoreEpochReceipts::Fork(
         client.receipts(height, include_espace)?,
@@ -746,7 +746,7 @@ impl NodeRuntime {
       EpochHistoryView::Fork {
         client,
         epoch_height,
-      } => Ok(client.skipped_block_hashes(epoch_height)?),
+      } => Ok(client.core_skipped_block_hashes(epoch_height)?),
     }
   }
 

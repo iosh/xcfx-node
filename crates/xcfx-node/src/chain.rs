@@ -346,17 +346,17 @@ impl EpochExecutionView {
   ) -> Result<Self, BalanceChangeError> {
     let base = client.base();
     let state = CommittedStateVersion {
-      epoch_id: base.pivot_hash,
+      epoch_id: base.anchor.pivot_hash,
       version: prepare_initial_balances(
         Arc::new(StateVersion::from_fork(client.clone(), globals)),
         allocations,
       )?,
     };
     let pos_context = PosContext::Fixed {
-      reference: base.pos_reference,
+      reference: base.anchor.pos_reference,
       environment: PosEnvInput {
-        pos_view: base.pos_view,
-        finalized_epoch: base.pivot_decision.height,
+        pos_view: base.anchor.pos_view,
+        finalized_epoch: base.anchor.pivot_decision.height,
       },
     };
 
@@ -502,7 +502,7 @@ impl EpochRecord {
 
   pub fn epoch_id(&self) -> H256 {
     match &self.source {
-      EpochSource::ForkBase(client) => client.base().pivot_hash,
+      EpochSource::ForkBase(client) => client.base().anchor.pivot_hash,
       EpochSource::Executed(artifacts) => artifacts.pivot_runtime_block().hash(),
     }
   }
@@ -557,7 +557,7 @@ impl EpochRecord {
 
   pub fn epoch_height(&self) -> BlockHeight {
     match &self.source {
-      EpochSource::ForkBase(client) => client.base().epoch_height,
+      EpochSource::ForkBase(client) => client.base().anchor.epoch_height,
       EpochSource::Executed(artifacts) => artifacts.pivot_runtime_block().header().height(),
     }
   }
@@ -565,15 +565,15 @@ impl EpochRecord {
   pub(crate) fn execution_parent(&self) -> BlockParent {
     match &self.source {
       EpochSource::ForkBase(client) => {
-        let base = client.base();
+        let anchor = &client.base().anchor;
         BlockParent {
-          hash: base.pivot_hash,
-          height: base.epoch_height,
-          timestamp: base.timestamp,
-          author: base.author,
-          gas_limit: base.header_gas_limit,
-          base_price: base.base_price,
-          pos_reference: base.pos_reference,
+          hash: anchor.pivot_hash,
+          height: anchor.epoch_height,
+          timestamp: anchor.timestamp,
+          author: anchor.author,
+          gas_limit: anchor.header_gas_limit,
+          base_price: anchor.base_price,
+          pos_reference: anchor.pos_reference,
         }
       }
       EpochSource::Executed(artifacts) => {
@@ -584,7 +584,7 @@ impl EpochRecord {
 
   pub(crate) fn pivot_block_number(&self) -> BlockNumber {
     match &self.source {
-      EpochSource::ForkBase(client) => client.base().pivot_block_number,
+      EpochSource::ForkBase(client) => client.base().anchor.pivot_block_number,
       EpochSource::Executed(artifacts) => artifacts.pivot_block_number(),
     }
   }

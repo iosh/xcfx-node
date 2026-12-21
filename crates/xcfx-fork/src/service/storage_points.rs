@@ -66,13 +66,16 @@ impl InitializationProbe {
     let sponsor = SPONSOR_WHITELIST_CONTROL_CONTRACT_ADDRESS;
     let mut code = ProbeCode::default();
     code.query(CONTEXT_CONTRACT_ADDRESS, "epochNumber()", &[]);
-    code.require_word(U256::from(base.epoch_height) + U256::one(), b"EPOCH");
+    code.require_word(U256::from(base.anchor.epoch_height) + U256::one(), b"EPOCH");
     code.query(
       CONTEXT_CONTRACT_ADDRESS,
       "epochHash(uint256)",
-      &[U256::from(base.epoch_height)],
+      &[U256::from(base.anchor.epoch_height)],
     );
-    code.require_word(U256::from_big_endian(base.pivot_hash.as_bytes()), b"PIVOT");
+    code.require_word(
+      U256::from_big_endian(base.anchor.pivot_hash.as_bytes()),
+      b"PIVOT",
+    );
     code.query(sponsor, "getSponsorForCollateral(address)", &[target]);
     code.require_word(
       address_word(account.sponsor_info.sponsor_for_collateral),

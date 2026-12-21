@@ -3,23 +3,15 @@
 use std::sync::Arc;
 
 use cfx_rpc_cfx_types::{EpochNumber, RpcAddress};
-use cfx_types::{Address, BigEndianHash, H256};
+use cfx_types::{Address, BigEndianHash};
 use primitives::block::BlockHeight;
 use xcfx_rpc_client::EpochOrPivot;
 
 use crate::native_state;
 
-use super::{CoreStateQuery, ForkReadError, ForkRpc, HistoryResult};
+use super::{CoreStateQuery, ForkReadError, HistoryResult, RemoteReader};
 
-impl ForkRpc {
-  async fn core_state_pivot_hash(&self, epoch_height: BlockHeight) -> Result<H256, ForkReadError> {
-    if epoch_height == self.base.epoch_height {
-      Ok(self.base.pivot_hash)
-    } else {
-      Ok(self.load_historical_pivot(epoch_height).await?.hash)
-    }
-  }
-
+impl RemoteReader {
   fn core_response_address(&self, address: RpcAddress) -> Result<Address, ForkReadError> {
     if address.network != self.core_address(address.hex_address).network {
       return Err(ForkReadError::InvalidResponse(
@@ -30,7 +22,7 @@ impl ForkRpc {
     Ok(address.hex_address)
   }
 
-  pub(super) async fn read_core_state(
+  pub(super) async fn fetch_core_state(
     &self,
     epoch_height: BlockHeight,
     query: CoreStateQuery,
@@ -40,7 +32,7 @@ impl ForkRpc {
 
     Ok(match query {
       CoreStateQuery::Balance(address) => {
-        let pivot_hash = self.core_state_pivot_hash(epoch_height).await?;
+        let pivot_hash = self.fetch_historical_pivot(epoch_height).await?.hash;
         HistoryResult::CoreQuantity(
           core
             .cfx_get_balance(self.core_address(address), EpochOrPivot::pivot(pivot_hash))
@@ -48,7 +40,7 @@ impl ForkRpc {
         )
       }
       CoreStateQuery::Nonce(address) => {
-        let pivot_hash = self.core_state_pivot_hash(epoch_height).await?;
+        let pivot_hash = self.fetch_historical_pivot(epoch_height).await?.hash;
         HistoryResult::CoreQuantity(
           core
             .cfx_get_next_nonce(self.core_address(address), EpochOrPivot::pivot(pivot_hash))
@@ -56,7 +48,7 @@ impl ForkRpc {
         )
       }
       CoreStateQuery::Code(address) => {
-        let pivot_hash = self.core_state_pivot_hash(epoch_height).await?;
+        let pivot_hash = self.fetch_historical_pivot(epoch_height).await?.hash;
         HistoryResult::CoreCode(Arc::new(
           core
             .cfx_get_code(self.core_address(address), EpochOrPivot::pivot(pivot_hash))
@@ -65,7 +57,7 @@ impl ForkRpc {
         ))
       }
       CoreStateQuery::Storage { address, position } => {
-        let pivot_hash = self.core_state_pivot_hash(epoch_height).await?;
+        let pivot_hash = self.fetch_historical_pivot(epoch_height).await?.hash;
         HistoryResult::CoreStorage(
           core
             .cfx_get_storage_at(

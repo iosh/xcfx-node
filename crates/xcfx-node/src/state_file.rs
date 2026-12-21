@@ -24,7 +24,7 @@ use crate::{
 use xcfx_execution::chain_spec::ChainSpec;
 use xcfx_fork::{
   base::ForkBase,
-  service::{ForkClient, ForkReadCacheSnapshot},
+  service::{ForkCacheData, ForkClient},
 };
 
 use schema::{
@@ -179,7 +179,7 @@ impl PendingStateFile {
 
   pub(crate) fn fork_base_and_cache(
     &mut self,
-  ) -> Result<Option<(ForkBase, ForkReadCacheSnapshot)>, StateLoadError> {
+  ) -> Result<Option<(ForkBase, ForkCacheData)>, StateLoadError> {
     if self.0.mode == Mode::Local {
       if self.0.fork_base.is_some() || self.0.fork_read_cache.is_some() {
         return Err(StateLoadError::Integrity(
@@ -198,7 +198,7 @@ impl PendingStateFile {
       .0
       .fork_read_cache
       .take()
-      .map(|cache| cache.restore(base.epoch_height))
+      .map(|cache| cache.restore(base.anchor.epoch_height))
       .transpose()?
       .unwrap_or_default();
     Ok(Some((base, cache)))
@@ -275,7 +275,7 @@ pub(crate) fn write_snapshot(
       Some(client.base().into()),
       Some(
         client
-          .cache_snapshot()
+          .export_cache()
           .map_err(|_| StateDumpError::Capture("Fork read cache is unavailable"))?
           .into(),
       ),

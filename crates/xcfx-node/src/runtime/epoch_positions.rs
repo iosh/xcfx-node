@@ -77,15 +77,14 @@ pub(super) fn derive_epoch_positions(
     };
     (
       EpochPositions {
-        confirmed: position(base.latest_confirmed.min(base.epoch_height)),
-        finalized: position(base.latest_finalized.min(base.epoch_height)),
-        checkpoint: position(
-          base
-            .latest_checkpoint
-            .min(align_to_era(base.epoch_height, base.era_epoch_count)),
-        ),
+        confirmed: position(base.status.latest_confirmed.min(base.anchor.epoch_height)),
+        finalized: position(base.status.latest_finalized.min(base.anchor.epoch_height)),
+        checkpoint: position(base.status.latest_checkpoint.min(align_to_era(
+          base.anchor.epoch_height,
+          base.anchor.era_epoch_count,
+        ))),
       },
-      base.era_epoch_count,
+      base.anchor.era_epoch_count,
     )
   } else {
     let genesis = EpochPosition {

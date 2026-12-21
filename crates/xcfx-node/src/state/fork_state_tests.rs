@@ -755,7 +755,7 @@ fn committed_new_contract_keeps_unwritten_storage_local() {
   );
   assert_eq!(
     version
-      .native_storage(contract.address, H256::from(unwritten_key))
+      .native_storage_slot(contract.address, H256::from(unwritten_key))
       .unwrap(),
     None
   );
@@ -815,7 +815,7 @@ impl ProbeFixture {
     pivot_hash: H256,
   ) -> ExecutionOutcome {
     let base = base();
-    let chain = ChainSpec::new(source_chain_ids(base.network));
+    let chain = ChainSpec::new(source_chain_ids(base.anchor.network));
     let parent = initialized_parent(&chain);
     let root_before = parent.root_with_aux_info();
     let (mut state, committed) = reference(&parent);
@@ -862,7 +862,7 @@ impl ProbeFixture {
       .unwrap();
     state
       .set_system_storage(
-        epoch_hash_slot(base.epoch_height).to_vec(),
+        epoch_hash_slot(base.anchor.epoch_height).to_vec(),
         U256::from_big_endian(pivot_hash.as_bytes()),
       )
       .unwrap();
@@ -872,14 +872,18 @@ impl ProbeFixture {
     state.commit_cache(false);
     let mut request = probe.request().clone();
     request.from =
-      Some(RpcAddress::try_from_h160(sender, Network::Id(base.network.network_id)).unwrap());
+      Some(RpcAddress::try_from_h160(sender, Network::Id(base.anchor.network.network_id)).unwrap());
     let gas = U256::from(2_000_000);
     request.gas = Some(gas);
     let tx = request
-      .sign_call(base.epoch_height, base.network.chain_id, Some(gas))
+      .sign_call(
+        base.anchor.epoch_height,
+        base.anchor.network.chain_id,
+        Some(gas),
+      )
       .unwrap();
     let env = Env {
-      number: base.pivot_block_number + 1,
+      number: base.anchor.pivot_block_number + 1,
       epoch_height,
       chain_id: chain.machine().params().chain_id_map(epoch_height),
       gas_limit: gas,
@@ -939,8 +943,8 @@ fn probe_distinguishes_known_flags_in_the_conflux_vm() {
       let result = fixture.execute(
         &probe,
         initialized,
-        base().epoch_height + 1,
-        base().pivot_hash,
+        base().anchor.epoch_height + 1,
+        base().anchor.pivot_hash,
       );
       let ExecutionOutcome::Finished(executed) = result else {
         panic!(
@@ -963,11 +967,15 @@ fn probe_reverts_when_the_simulated_epoch_or_pivot_is_wrong() {
   let probe = fixture.probe();
   for (epoch, pivot, reason) in [
     (
-      base().epoch_height + 2,
-      base().pivot_hash,
+      base().anchor.epoch_height + 2,
+      base().anchor.pivot_hash,
       b"EPOCH".as_slice(),
     ),
-    (base().epoch_height + 1, H256::zero(), b"PIVOT".as_slice()),
+    (
+      base().anchor.epoch_height + 1,
+      H256::zero(),
+      b"PIVOT".as_slice(),
+    ),
   ] {
     let result = fixture.execute(&probe, false, epoch, pivot);
     let ExecutionOutcome::ExecutionErrorBumpNonce(

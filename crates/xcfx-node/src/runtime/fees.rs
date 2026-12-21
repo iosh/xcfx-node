@@ -90,7 +90,7 @@ impl NodeRuntime {
     let mut local_start_height = oldest_height;
     let mut blocks = Vec::new();
     if let Some(client) = self.reset_state.origin_record().fork_client() {
-      let fork_height = client.base().epoch_height;
+      let fork_height = client.base().anchor.epoch_height;
       if oldest_height <= fork_height {
         let remote_end_height = newest_height.min(fork_height);
         let remote_count = NonZeroU64::new(remote_end_height - oldest_height + 1)
@@ -137,7 +137,7 @@ impl NodeRuntime {
       );
     }
     if let Some(client) = self.reset_state.origin_record().fork_client()
-      && next_height <= client.base().epoch_height
+      && next_height <= client.base().anchor.epoch_height
     {
       return Ok(match space {
         Space::Native => client

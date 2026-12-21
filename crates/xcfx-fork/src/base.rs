@@ -20,8 +20,8 @@ use xcfx_rpc_client::ConfluxRpcClient;
 pub const REWARD_EPOCH_DELAY: u64 = 12;
 
 /// Maps a Conflux Core network ID to its canonical CIP-37 address network.
-pub fn network(id: u64) -> Network {
-  match id {
+pub fn cip37_network(network_id: u64) -> Network {
+  match network_id {
     1 => Network::Test,
     1029 => Network::Main,
     id => Network::Id(id),
@@ -55,13 +55,18 @@ pub enum ForkEpoch {
   Number(BlockHeight),
 }
 
-/// A remote pivot and the parent inputs needed to extend it locally.
-#[derive(Debug)]
-pub struct ForkBase {
-  /// Original status positions, before clamping to the selected fork epoch.
+/// Remote status positions observed once when pinning the fork baseline,
+/// before clamping to the selected anchor epoch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SourceStatus {
   pub latest_confirmed: BlockHeight,
   pub latest_finalized: BlockHeight,
   pub latest_checkpoint: BlockHeight,
+}
+
+/// Immutable remote pivot and parent inputs that identify a fixed fork anchor.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ForkAnchor {
   pub network: NetworkIdentity,
   /// Source network's Core epochs per consensus era, used to align checkpoints.
   /// Defaults to Conflux's standard era length (`20000`) unless overridden.
@@ -81,21 +86,65 @@ pub struct ForkBase {
   pub pivot_decision: PivotBlockDecision,
 }
 
+/// A remote pivot and the parent inputs needed to extend it locally.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ForkBase {
+  pub status: SourceStatus,
+  pub anchor: ForkAnchor,
+}
+
+fn validate_source_status(
+  status: SourceStatus,
+  era_epoch_count: NonZeroU64,
+) -> Result<(), Cow<'static, str>> {
+  if !status
+    .latest_checkpoint
+    .is_multiple_of(era_epoch_count.get())
+  {
+    return Err(Cow::Owned(format!(
+      "remote checkpoint {} is not aligned with era_epoch_count {era_epoch_count}; set fork.eraEpochCount to match the source network",
+      status.latest_checkpoint,
+    )));
+  }
+  if status.latest_confirmed < status.latest_finalized {
+    return Err(Cow::Borrowed(
+      "remote latestConfirmed is behind latestFinalized",
+    ));
+  }
+  Ok(())
+}
+
 impl ForkBase {
+  /// Validates structural invariants shared by live RPC loading and state-file restoration.
+  pub fn validate(&self) -> Result<(), Cow<'static, str>> {
+    validate_source_status(self.status, self.anchor.era_epoch_count)?;
+    // The first local epoch and block each advance by one.
+    // BlockReceipts preserves Conflux's historical extra increment, so the
+    // first local execution needs room for two block-number increments.
+    if self.anchor.epoch_height == BlockHeight::MAX
+      || self.anchor.pivot_block_number.checked_add(2).is_none()
+    {
+      return Err(Cow::Borrowed("fork epoch or block number cannot advance"));
+    }
+    if self.anchor.pivot_block_number < self.anchor.epoch_height {
+      return Err(Cow::Borrowed(
+        "Core pivot blockNumber is below epoch height",
+      ));
+    }
+    if self.anchor.header_gas_limit.is_zero() {
+      return Err(Cow::Borrowed("Core gasLimit must be nonzero"));
+    }
+    Ok(())
+  }
+
   /// Compares the pinned execution inputs independently of the source's advancing status.
   pub fn matches_anchor(&self, other: &Self) -> bool {
-    self.network == other.network
-      && self.era_epoch_count == other.era_epoch_count
-      && self.epoch_height == other.epoch_height
-      && self.pivot_hash == other.pivot_hash
-      && self.pivot_block_number == other.pivot_block_number
-      && self.timestamp == other.timestamp
-      && self.author == other.author
-      && self.header_gas_limit == other.header_gas_limit
-      && self.base_price == other.base_price
-      && self.pos_reference == other.pos_reference
-      && self.pos_view == other.pos_view
-      && self.pivot_decision == other.pivot_decision
+    self.anchor == other.anchor
+  }
+
+  /// Returns whether the anchored epoch was already PoS-finalized on the source network.
+  pub const fn is_finalized(&self) -> bool {
+    self.anchor.epoch_height <= self.status.latest_finalized
   }
 }
 
@@ -145,12 +194,12 @@ pub async fn load_fork_base(
   let era_epoch_count = era_epoch_count.unwrap_or_else(|| {
     NonZeroU64::new(ERA_DEFAULT_EPOCH_COUNT).expect("the default era length must be nonzero")
   });
-  let latest_checkpoint = status.latest_checkpoint.as_u64();
-  if !latest_checkpoint.is_multiple_of(era_epoch_count.get()) {
-    return Err(ForkLoadError::invalid(format!(
-      "remote checkpoint {latest_checkpoint} is not aligned with era_epoch_count {era_epoch_count}; set fork.eraEpochCount to match the source network",
-    )));
-  }
+  let source_status = SourceStatus {
+    latest_confirmed: status.latest_confirmed.as_u64(),
+    latest_finalized: status.latest_finalized.as_u64(),
+    latest_checkpoint: status.latest_checkpoint.as_u64(),
+  };
+  validate_source_status(source_status, era_epoch_count).map_err(ForkLoadError::invalid)?;
 
   // Keep the selected epoch fixed while the remote chain advances.
   let latest_state = status.latest_state.as_u64();
@@ -164,40 +213,31 @@ pub async fn load_fork_base(
     )));
   }
 
-  let genesis = load_pivot(rpc, 0).await?;
+  let (genesis, pivot, espace) = if epoch_height == 0 {
+    let (genesis, espace) = tokio::try_join!(load_pivot(rpc, 0), load_espace_header(rpc, 0))?;
+    (genesis.clone(), genesis, espace)
+  } else {
+    tokio::try_join!(
+      load_pivot(rpc, 0),
+      load_pivot(rpc, epoch_height),
+      load_espace_header(rpc, epoch_height),
+    )?
+  };
+
   let network = NetworkIdentity {
     chain_id,
     espace_chain_id,
     network_id,
     genesis_hash: genesis.hash,
   };
-  let pivot = if epoch_height == 0 {
-    genesis
-  } else {
-    load_pivot(rpc, epoch_height).await?
-  };
   let block_number = pivot
     .block_number
     .ok_or_else(|| ForkLoadError::invalid("missing Core blockNumber"))?;
   let block_number = BlockNumber::try_from(block_number)
     .map_err(|_| ForkLoadError::invalid("Core blockNumber exceeds supported range"))?;
-  // The first local epoch and block each advance by one.
-  // BlockReceipts preserves Conflux's historical extra increment, so the
-  // first local execution needs room for two block-number increments.
-  if epoch_height == BlockHeight::MAX || block_number.checked_add(2).is_none() {
-    return Err(ForkLoadError::invalid(
-      "fork epoch or block number cannot advance",
-    ));
-  }
   let timestamp = u64::try_from(pivot.timestamp)
     .map_err(|_| ForkLoadError::invalid("Core timestamp exceeds u64 range"))?;
 
-  let espace = rpc
-    .espace()
-    .eth_get_block_by_number(epoch_height.into(), false)
-    .await?
-    .ok_or_else(|| ForkLoadError::invalid(format!("missing eSpace block at epoch {epoch_height}")))?
-    .header;
   let espace_height = espace.number.as_u64();
   if espace_height != epoch_height {
     return Err(ForkLoadError::invalid(format!(
@@ -227,23 +267,25 @@ pub async fn load_fork_base(
     )));
   }
 
-  Ok(ForkBase {
-    latest_confirmed: status.latest_confirmed.as_u64(),
-    latest_finalized: status.latest_finalized.as_u64(),
-    latest_checkpoint,
-    network,
-    era_epoch_count,
-    epoch_height,
-    pivot_hash: pivot.hash,
-    pivot_block_number: block_number,
-    timestamp,
-    author: pivot.miner.hex_address,
-    header_gas_limit: header_gas_limit_lower_bound,
-    base_price,
-    pos_reference,
-    pos_view,
-    pivot_decision,
-  })
+  let base = ForkBase {
+    status: source_status,
+    anchor: ForkAnchor {
+      network,
+      era_epoch_count,
+      epoch_height,
+      pivot_hash: pivot.hash,
+      pivot_block_number: block_number,
+      timestamp,
+      author: pivot.miner.hex_address,
+      header_gas_limit: header_gas_limit_lower_bound,
+      base_price,
+      pos_reference,
+      pos_view,
+      pivot_decision,
+    },
+  };
+  base.validate().map_err(ForkLoadError::invalid)?;
+  Ok(base)
 }
 
 async fn load_pos_metadata(
@@ -279,6 +321,22 @@ async fn load_pivot(
     .cfx_get_block_by_epoch_number(EpochNumber::Num(epoch_height.into()), false)
     .await?
     .ok_or_else(|| ForkLoadError::invalid(format!("missing Core pivot at epoch {epoch_height}")))
+}
+
+async fn load_espace_header(
+  rpc: &ConfluxRpcClient,
+  epoch_height: BlockHeight,
+) -> Result<cfx_rpc_eth_types::Header, ForkLoadError> {
+  Ok(
+    rpc
+      .espace()
+      .eth_get_block_by_number(epoch_height.into(), false)
+      .await?
+      .ok_or_else(|| {
+        ForkLoadError::invalid(format!("missing eSpace block at epoch {epoch_height}"))
+      })?
+      .header,
+  )
 }
 
 /// Returns source base prices and the header gas-limit lower bound.

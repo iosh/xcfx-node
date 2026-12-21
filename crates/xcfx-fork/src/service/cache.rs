@@ -1,15 +1,20 @@
-//! Remote read cache with O(1) LRU eviction.
+//! Remote read cache with O(1) LRU eviction and immutable offline seed layer.
 
-use std::collections::{BTreeMap, HashMap};
+use std::{
+  collections::{BTreeMap, HashMap},
+  sync::{Arc, Mutex},
+};
 
-use cfx_types::{Address, AddressWithSpace, U256};
+use cfx_types::{Address, AddressWithSpace, H256, U256};
+use primitives::BlockNumber;
+use xcfx_state::account::Account;
 
 use crate::{
   base::ExecutionCommitment,
   state::{StateKey, StateValue},
 };
 
-/// Retention limits for remote state and execution commitments.
+/// Retention limits for remote state, historical pivots, and execution commitments.
 #[derive(Clone, Copy, Debug)]
 pub struct ForkCacheConfig {
   /// Maximum retained entries; zero disables caching.
@@ -34,6 +39,13 @@ impl Default for ForkCacheConfig {
   }
 }
 
+/// Immutable pivot identity for an epoch inside the fixed remote prefix.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct HistoricalPivot {
+  pub(super) hash: H256,
+  pub(super) block_number: BlockNumber,
+}
+
 struct CacheEntry<T> {
   value: T,
   bytes: usize,
@@ -46,6 +58,7 @@ enum CacheKey {
   StateValue(StateKey),
   StoragePointsInitialization(Address),
   Commitment(u64),
+  HistoricalPivot(u64),
 }
 
 struct LruNode {
@@ -167,57 +180,68 @@ impl LruList {
   }
 }
 
-/// Successful reads at one immutable Fork origin.
+/// Persisted cache entries exported from or preloaded into one immutable Fork origin.
 #[derive(Clone, Debug, Default)]
-pub struct ForkReadCacheSnapshot {
+pub struct ForkCacheData {
   pub balances: BTreeMap<AddressWithSpace, U256>,
   pub state_values: BTreeMap<StateKey, Option<StateValue>>,
   pub storage_points_initializations: BTreeMap<Address, bool>,
   pub commitments: BTreeMap<u64, ExecutionCommitment>,
 }
 
-pub(super) struct ForkCache {
-  seed: ForkReadCacheSnapshot,
+/// Shared handle to the in-memory fork cache for lock-short client fast-path reads.
+pub(crate) type SharedForkCache = Arc<Mutex<ForkCache>>;
+
+pub(crate) struct ForkCache {
+  seeded: ForkCacheData,
   balances: HashMap<AddressWithSpace, CacheEntry<U256>>,
   state_values: HashMap<StateKey, CacheEntry<Option<StateValue>>>,
   storage_points_initializations: HashMap<Address, CacheEntry<bool>>,
   commitments: HashMap<u64, CacheEntry<ExecutionCommitment>>,
+  historical_pivots: HashMap<u64, CacheEntry<HistoricalPivot>>,
   lru: LruList,
   bytes: usize,
   config: ForkCacheConfig,
 }
 
 impl ForkCache {
-  #[cfg(test)]
-  pub(super) fn new(config: ForkCacheConfig) -> Self {
-    Self::with_seed(config, ForkReadCacheSnapshot::default())
+  #[cfg(any(test, feature = "test-support"))]
+  pub(crate) fn new(config: ForkCacheConfig) -> Self {
+    Self::with_seeded(config, ForkCacheData::default())
   }
 
-  pub(super) fn with_seed(config: ForkCacheConfig, seed: ForkReadCacheSnapshot) -> Self {
+  pub(crate) fn with_seeded(config: ForkCacheConfig, seeded: ForkCacheData) -> Self {
     Self {
-      seed,
+      seeded,
       balances: HashMap::new(),
       state_values: HashMap::new(),
       storage_points_initializations: HashMap::new(),
       commitments: HashMap::new(),
+      historical_pivots: HashMap::new(),
       lru: LruList::new(),
       bytes: 0,
       config,
     }
   }
 
-  pub(super) fn balance(&mut self, address: &AddressWithSpace) -> Option<U256> {
-    if let Some(value) = self.seed.balances.get(address) {
+  pub(crate) fn balance(&mut self, address: &AddressWithSpace) -> Option<U256> {
+    if let Some(value) = self.seeded.balances.get(address) {
       return Some(*value);
     }
-    let entry = self.balances.get(address)?;
-    let (value, node) = (entry.value, entry.node);
-    self.lru.touch(node);
-    Some(value)
+    if let Some(entry) = self.balances.get(address) {
+      let (value, node) = (entry.value, entry.node);
+      self.lru.touch(node);
+      return Some(value);
+    }
+    // Reuse a cached full account record to avoid redundant balance RPCs and fix offline misses.
+    match self.state_value(&StateKey::Account(*address))? {
+      Some(value) => Some(value.account().balance),
+      None => Some(U256::zero()),
+    }
   }
 
-  pub(super) fn state_value(&mut self, key: &StateKey) -> Option<Option<StateValue>> {
-    if let Some(value) = self.seed.state_values.get(key) {
+  pub(crate) fn state_value(&mut self, key: &StateKey) -> Option<Option<StateValue>> {
+    if let Some(value) = self.seeded.state_values.get(key) {
       return Some(value.clone());
     }
     let entry = self.state_values.get(key)?;
@@ -226,8 +250,36 @@ impl ForkCache {
     Some(value)
   }
 
+  /// Resolves the CIP-107 initialization flag from cached flags or cached account records.
+  ///
+  /// Returns `Ok(flag)` when resolved locally, or `Err(maybe_account)` with any cached
+  /// account record that still requires a remote probe.
+  pub(crate) fn resolve_storage_points_initialized(
+    &mut self,
+    address: &Address,
+  ) -> Result<bool, Option<Arc<Account>>> {
+    if let Some(value) = self.storage_points_initialized(address) {
+      return Ok(value);
+    }
+    match self.state_value(&StateKey::Account(AddressWithSpace {
+      address: *address,
+      space: cfx_types::Space::Native,
+    })) {
+      Some(Some(StateValue::Account(account))) => {
+        if let Some(value) = account.sponsor_info.storage_points.initialization() {
+          Ok(value)
+        } else {
+          Err(Some(account))
+        }
+      }
+      Some(None) => Ok(false),
+      None => Err(None),
+      Some(Some(_)) => unreachable!("an account cache key must contain account data"),
+    }
+  }
+
   pub(super) fn storage_points_initialized(&mut self, address: &Address) -> Option<bool> {
-    if let Some(value) = self.seed.storage_points_initializations.get(address) {
+    if let Some(value) = self.seeded.storage_points_initializations.get(address) {
       return Some(*value);
     }
     let entry = self.storage_points_initializations.get(address)?;
@@ -236,8 +288,8 @@ impl ForkCache {
     Some(value)
   }
 
-  pub(super) fn commitment(&mut self, epoch: u64) -> Option<ExecutionCommitment> {
-    if let Some(value) = self.seed.commitments.get(&epoch) {
+  pub(crate) fn commitment(&mut self, epoch: u64) -> Option<ExecutionCommitment> {
+    if let Some(value) = self.seeded.commitments.get(&epoch) {
       return Some(value.clone());
     }
     let entry = self.commitments.get(&epoch)?;
@@ -246,33 +298,48 @@ impl ForkCache {
     Some(value)
   }
 
-  pub(super) fn snapshot(&self) -> ForkReadCacheSnapshot {
-    let mut snapshot = self.seed.clone();
-    snapshot
+  pub(super) fn historical_pivot(&mut self, epoch: u64) -> Option<HistoricalPivot> {
+    let entry = self.historical_pivots.get(&epoch)?;
+    let (value, node) = (entry.value, entry.node);
+    self.lru.touch(node);
+    Some(value)
+  }
+
+  pub(crate) fn export(&self) -> ForkCacheData {
+    let mut exported = self.seeded.clone();
+    exported
       .balances
       .extend(self.balances.iter().map(|(key, entry)| (*key, entry.value)));
-    snapshot.state_values.extend(
+    exported.state_values.extend(
       self
         .state_values
         .iter()
         .map(|(key, entry)| (*key, entry.value.clone())),
     );
-    snapshot.storage_points_initializations.extend(
+    exported.storage_points_initializations.extend(
       self
         .storage_points_initializations
         .iter()
         .map(|(key, entry)| (*key, entry.value)),
     );
-    snapshot.commitments.extend(
+    exported.commitments.extend(
       self
         .commitments
         .iter()
         .map(|(key, entry)| (*key, entry.value.clone())),
     );
-    snapshot
+    exported
   }
 
   pub(super) fn insert_balance(&mut self, address: AddressWithSpace, value: U256) {
+    if self.seeded.balances.contains_key(&address)
+      || self
+        .seeded
+        .state_values
+        .contains_key(&StateKey::Account(address))
+    {
+      return;
+    }
     if let Some(entry) = self.balances.get(&address) {
       self.lru.touch(entry.node);
       return;
@@ -289,6 +356,9 @@ impl ForkCache {
   }
 
   pub(super) fn insert_state_value(&mut self, key: StateKey, value: Option<StateValue>) {
+    if self.seeded.state_values.contains_key(&key) {
+      return;
+    }
     if let Some(entry) = self.state_values.get(&key) {
       self.lru.touch(entry.node);
       return;
@@ -305,6 +375,13 @@ impl ForkCache {
   }
 
   pub(super) fn insert_storage_points_initialized(&mut self, address: Address, value: bool) {
+    if self
+      .seeded
+      .storage_points_initializations
+      .contains_key(&address)
+    {
+      return;
+    }
     if let Some(entry) = self.storage_points_initializations.get(&address) {
       self.lru.touch(entry.node);
       return;
@@ -323,6 +400,9 @@ impl ForkCache {
   }
 
   pub(super) fn insert_commitment(&mut self, epoch: u64, value: ExecutionCommitment) {
+    if self.seeded.commitments.contains_key(&epoch) {
+      return;
+    }
     if let Some(entry) = self.commitments.get(&epoch) {
       self.lru.touch(entry.node);
       return;
@@ -334,6 +414,22 @@ impl ForkCache {
     let node = self.lru.push_front(CacheKey::Commitment(epoch));
     self
       .commitments
+      .insert(epoch, CacheEntry { value, bytes, node });
+    self.bytes += bytes;
+  }
+
+  pub(super) fn insert_historical_pivot(&mut self, epoch: u64, value: HistoricalPivot) {
+    if let Some(entry) = self.historical_pivots.get(&epoch) {
+      self.lru.touch(entry.node);
+      return;
+    }
+    let bytes = 40;
+    if !self.make_room(bytes) {
+      return;
+    }
+    let node = self.lru.push_front(CacheKey::HistoricalPivot(epoch));
+    self
+      .historical_pivots
       .insert(epoch, CacheEntry { value, bytes, node });
     self.bytes += bytes;
   }
@@ -381,6 +477,13 @@ impl ForkCache {
             .expect("commitment eviction must reference a cached commitment")
             .bytes
         }
+        CacheKey::HistoricalPivot(epoch) => {
+          self
+            .historical_pivots
+            .remove(&epoch)
+            .expect("historical pivot eviction must reference a cached pivot")
+            .bytes
+        }
       };
       self.bytes -= removed_bytes;
     }
@@ -416,5 +519,33 @@ mod tests {
     assert_eq!(cache.storage_points_initialized(&second), Some(true));
     assert_eq!(cache.balance(&payer), Some(U256::from(2)));
     assert_eq!(cache.lru.nodes.len(), 2);
+  }
+
+  #[test]
+  fn balance_reuses_cached_account_and_seed_is_not_duplicated_into_lru() {
+    let addr = Address::from([0x33; 20]).with_native_space();
+    let mut account = Account::new_empty(&addr);
+    account.balance = U256::from(777);
+
+    let mut seeded = ForkCacheData::default();
+    seeded.state_values.insert(
+      StateKey::Account(addr),
+      Some(StateValue::Account(Arc::new(account))),
+    );
+
+    let mut cache = ForkCache::with_seeded(ForkCacheConfig::new(1, 1024), seeded);
+    assert_eq!(cache.balance(&addr), Some(U256::from(777)));
+    // Inserting a balance already covered by a seeded account must not consume LRU capacity.
+    cache.insert_balance(addr, U256::from(777));
+    assert_eq!(cache.lru.len(), 0);
+
+    let other = Address::from([0x44; 20]).with_evm_space();
+    let mut other_account = Account::new_empty(&other);
+    other_account.balance = U256::from(999);
+    cache.insert_state_value(
+      StateKey::Account(other),
+      Some(StateValue::Account(Arc::new(other_account))),
+    );
+    assert_eq!(cache.balance(&other), Some(U256::from(999)));
   }
 }

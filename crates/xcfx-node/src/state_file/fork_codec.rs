@@ -9,14 +9,14 @@ use std::{
 use cfx_types::{Address, AddressWithSpace, H256, Space, SpaceMap, U256};
 use diem_types::block_info::PivotBlockDecision;
 use primitives::{
-  CheckInput, DepositInfo, DepositList, StorageKey, StorageKeyWithSpace, VoteStakeInfo,
-  VoteStakeList, account::StoragePoints,
+  CheckInput, DepositInfo, DepositList, StorageKeyWithSpace, VoteStakeInfo, VoteStakeList,
+  account::StoragePoints,
 };
 use serde::{Deserialize, Serialize};
 use xcfx_execution::chain_spec::ChainIds;
 use xcfx_fork::{
-  base::{ForkBase, NetworkIdentity},
-  service::{ForkClient, ForkReadCacheSnapshot},
+  base::{ForkAnchor, ForkBase, NetworkIdentity, SourceStatus},
+  service::{ForkCacheData, ForkClient},
   state::{ForkStateVersion, LocalChanges, StateKey, StateValue},
 };
 use xcfx_state::{
@@ -57,74 +57,73 @@ pub(super) struct ForkBaseFile {
 impl From<&ForkBase> for ForkBaseFile {
   fn from(base: &ForkBase) -> Self {
     Self {
-      source_identity: source_chain_ids(base.network).into(),
-      genesis_hash: base.network.genesis_hash,
-      era_epoch_count: base.era_epoch_count,
-      epoch_height: base.epoch_height,
-      pivot_hash: base.pivot_hash,
-      pivot_block_number: base.pivot_block_number,
-      latest_confirmed: base.latest_confirmed,
-      latest_finalized: base.latest_finalized,
-      latest_checkpoint: base.latest_checkpoint,
-      timestamp: base.timestamp,
-      author: base.author,
-      header_gas_limit: base.header_gas_limit,
-      base_price: base.base_price.map(|price| {
+      source_identity: source_chain_ids(base.anchor.network).into(),
+      genesis_hash: base.anchor.network.genesis_hash,
+      era_epoch_count: base.anchor.era_epoch_count,
+      epoch_height: base.anchor.epoch_height,
+      pivot_hash: base.anchor.pivot_hash,
+      pivot_block_number: base.anchor.pivot_block_number,
+      latest_confirmed: base.status.latest_confirmed,
+      latest_finalized: base.status.latest_finalized,
+      latest_checkpoint: base.status.latest_checkpoint,
+      timestamp: base.anchor.timestamp,
+      author: base.anchor.author,
+      header_gas_limit: base.anchor.header_gas_limit,
+      base_price: base.anchor.base_price.map(|price| {
         [
           *price.in_space(Space::Native),
           *price.in_space(Space::Ethereum),
         ]
       }),
-      pos_reference: base.pos_reference,
-      pos_view: base.pos_view,
-      pos_pivot_height: base.pivot_decision.height,
-      pos_pivot_hash: base.pivot_decision.block_hash,
+      pos_reference: base.anchor.pos_reference,
+      pos_view: base.anchor.pos_view,
+      pos_pivot_height: base.anchor.pivot_decision.height,
+      pos_pivot_hash: base.anchor.pivot_decision.block_hash,
     }
   }
 }
 
 impl ForkBaseFile {
   pub(super) fn restore(self) -> Result<ForkBase, StateLoadError> {
-    if self.epoch_height == u64::MAX
-      || self.pivot_block_number.checked_add(2).is_none()
-      || self.pivot_block_number < self.epoch_height
-      || !self
-        .latest_checkpoint
-        .is_multiple_of(self.era_epoch_count.get())
-      || self.latest_confirmed < self.latest_finalized
-      || self.header_gas_limit.is_zero()
-      || self.base_price.is_none()
-    {
+    if self.base_price.is_none() {
       return Err(StateLoadError::Integrity("invalid Fork origin"));
     }
     let source_ids: ChainIds = (&self.source_identity).into();
-    Ok(ForkBase {
-      network: NetworkIdentity {
-        chain_id: source_ids.chain_id,
-        espace_chain_id: source_ids.espace_chain_id,
-        network_id: source_ids.network_id,
-        genesis_hash: self.genesis_hash,
+    let base = ForkBase {
+      status: SourceStatus {
+        latest_confirmed: self.latest_confirmed,
+        latest_finalized: self.latest_finalized,
+        latest_checkpoint: self.latest_checkpoint,
       },
-      era_epoch_count: self.era_epoch_count,
-      epoch_height: self.epoch_height,
-      pivot_hash: self.pivot_hash,
-      pivot_block_number: self.pivot_block_number,
-      latest_confirmed: self.latest_confirmed,
-      latest_finalized: self.latest_finalized,
-      latest_checkpoint: self.latest_checkpoint,
-      timestamp: self.timestamp,
-      author: self.author,
-      header_gas_limit: self.header_gas_limit,
-      base_price: self
-        .base_price
-        .map(|[core, espace]| SpaceMap::new(core, espace)),
-      pos_reference: self.pos_reference,
-      pos_view: self.pos_view,
-      pivot_decision: PivotBlockDecision {
-        height: self.pos_pivot_height,
-        block_hash: self.pos_pivot_hash,
+      anchor: ForkAnchor {
+        network: NetworkIdentity {
+          chain_id: source_ids.chain_id,
+          espace_chain_id: source_ids.espace_chain_id,
+          network_id: source_ids.network_id,
+          genesis_hash: self.genesis_hash,
+        },
+        era_epoch_count: self.era_epoch_count,
+        epoch_height: self.epoch_height,
+        pivot_hash: self.pivot_hash,
+        pivot_block_number: self.pivot_block_number,
+        timestamp: self.timestamp,
+        author: self.author,
+        header_gas_limit: self.header_gas_limit,
+        base_price: self
+          .base_price
+          .map(|[core, espace]| SpaceMap::new(core, espace)),
+        pos_reference: self.pos_reference,
+        pos_view: self.pos_view,
+        pivot_decision: PivotBlockDecision {
+          height: self.pos_pivot_height,
+          block_hash: self.pos_pivot_hash,
+        },
       },
-    })
+    };
+    base
+      .validate()
+      .map_err(|_| StateLoadError::Integrity("invalid Fork origin"))?;
+    Ok(base)
   }
 }
 
@@ -137,8 +136,8 @@ pub(super) struct ForkCacheFile {
   commitments: Vec<(u64, CommitmentFile)>,
 }
 
-impl From<ForkReadCacheSnapshot> for ForkCacheFile {
-  fn from(cache: ForkReadCacheSnapshot) -> Self {
+impl From<ForkCacheData> for ForkCacheFile {
+  fn from(cache: ForkCacheData) -> Self {
     Self {
       balances: cache
         .balances
@@ -161,7 +160,7 @@ impl From<ForkReadCacheSnapshot> for ForkCacheFile {
 }
 
 impl ForkCacheFile {
-  pub(super) fn restore(self, anchor: u64) -> Result<ForkReadCacheSnapshot, StateLoadError> {
+  pub(super) fn restore(self, anchor: u64) -> Result<ForkCacheData, StateLoadError> {
     let balances = unique(
       self
         .balances
@@ -193,7 +192,7 @@ impl ForkCacheFile {
         "Fork commitment is beyond its anchor",
       ));
     }
-    Ok(ForkReadCacheSnapshot {
+    Ok(ForkCacheData {
       balances,
       state_values,
       storage_points_initializations,
@@ -537,30 +536,32 @@ pub(super) fn capture<'a>(
       ));
     };
     let next = state.changes();
-    let mut updates = next
-      .entries
-      .iter()
-      .filter(|&(key, value)| previous.entries.get(key) != Some(value))
-      .map(|(key, value)| LocalChange::Write {
-        key: HexBytes(key.clone()),
-        value: value.as_ref().map(Into::into),
-      })
-      .collect::<Vec<_>>();
+    let diff = LocalChanges::diff_raw_entries(previous, next);
+    let mut updates = Vec::with_capacity(diff.writes.len() + diff.removals.len());
     updates.extend(
-      previous
-        .entries
-        .keys()
-        .filter(|key| !next.entries.contains_key(*key))
-        .map(|key| LocalChange::Remove {
-          key: HexBytes(key.clone()),
+      diff
+        .writes
+        .into_iter()
+        .map(|(key, value)| LocalChange::Write {
+          key: HexBytes(key),
+          value: value.as_ref().map(Into::into),
         }),
+    );
+    updates.extend(
+      diff
+        .removals
+        .into_iter()
+        .map(|key| LocalChange::Remove { key: HexBytes(key) }),
     );
     updates.sort_unstable_by(|left, right| left.key().cmp(right.key()));
     entries.push(ForkEpochChanges {
       height,
       entries: updates,
-      cleared_storage: ClearedAddresses::capture(&previous.cleared_storage, &next.cleared_storage),
-      cleared_code: ClearedAddresses::capture(&previous.cleared_code, &next.cleared_code),
+      cleared_storage: ClearedAddresses::capture(
+        previous.cleared_storage(),
+        next.cleared_storage(),
+      ),
+      cleared_code: ClearedAddresses::capture(previous.cleared_code(), next.cleared_code()),
     });
     previous = next;
   }
@@ -590,18 +591,24 @@ pub(super) fn restore(
       match change {
         LocalChange::Write { key, value } => {
           let value = value.map(StateValueFile::restore).transpose()?;
-          validate_local_value(&key.0, value.as_ref())?;
-          state.entries.insert(key.0, value);
+          validate_snapshot_key(&key.0)?;
+          let parsed = StorageKeyWithSpace::from_key_bytes::<CheckInput>(&key.0)
+            .map_err(|_| StateLoadError::Integrity("invalid Fork key"))?;
+          state
+            .apply_raw_entry(parsed, value)
+            .map_err(StateLoadError::Integrity)?;
         }
         LocalChange::Remove { key } => {
-          if state.entries.remove(&key.0).is_none() {
+          let parsed = StorageKeyWithSpace::from_key_bytes::<CheckInput>(&key.0)
+            .map_err(|_| StateLoadError::Integrity("removal of a missing Fork key"))?;
+          if !state.remove_raw_entry(parsed) {
             return Err(StateLoadError::Integrity("removal of a missing Fork key"));
           }
         }
       }
     }
-    epoch.cleared_storage.apply(&mut state.cleared_storage)?;
-    epoch.cleared_code.apply(&mut state.cleared_code)?;
+    epoch.cleared_storage.apply(state.cleared_storage_mut())?;
+    epoch.cleared_code.apply(state.cleared_code_mut())?;
     let version = ForkStateVersion::from_restored(client.clone(), state.clone());
     versions.push((
       epoch.height,
@@ -609,28 +616,4 @@ pub(super) fn restore(
     ));
   }
   Ok(versions)
-}
-
-fn validate_local_value(key: &[u8], value: Option<&StateValue>) -> Result<(), StateLoadError> {
-  validate_snapshot_key(key)?;
-  let error = StateLoadError::Integrity("Fork local key and value disagree");
-  let key = StorageKeyWithSpace::from_key_bytes::<CheckInput>(key)
-    .map_err(|_| StateLoadError::Integrity("invalid Fork key"))?;
-  match key.key {
-    // The local state also stores internal-contract keys with non-slot length.
-    StorageKey::StorageKey { .. }
-      if value.is_none_or(|value| matches!(value, StateValue::Storage(_))) =>
-    {
-      Ok(())
-    }
-    _ => {
-      let key =
-        StateKey::try_from(key).map_err(|_| StateLoadError::Integrity("invalid Fork state key"))?;
-      if value.is_some_and(|value| !value.matches_key(key)) {
-        Err(error)
-      } else {
-        Ok(())
-      }
-    }
-  }
 }

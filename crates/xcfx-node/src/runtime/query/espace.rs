@@ -80,7 +80,7 @@ impl NodeRuntime {
     };
 
     if let Some(client) = initial.fork_client()
-      && height <= client.base().epoch_height
+      && height <= client.base().anchor.epoch_height
     {
       return Some(EspaceBlockTarget::Fork {
         client,
@@ -104,7 +104,7 @@ impl NodeRuntime {
       Some(EspaceBlockTarget::Local(block)) => Ok(Some(block.epoch_height())),
       Some(EspaceBlockTarget::Fork { client, selector }) => match selector {
         HistoryBlockId::Epoch(height) | HistoryBlockId::Number(height) => Ok(Some(height)),
-        HistoryBlockId::Hash(hash) => client.history_epoch_by_hash(hash, true),
+        HistoryBlockId::Hash(hash) => client.epoch_by_hash(hash, true),
       },
     }
   }
@@ -206,7 +206,11 @@ impl NodeRuntime {
       return Ok(None);
     }
     match self.reset_state.origin_record().fork_client() {
-      Some(client) => Ok(client.espace_receipt(*hash)?.map(EspaceReceipt::Fork)),
+      Some(client) => Ok(
+        client
+          .espace_receipt_by_hash(*hash)?
+          .map(EspaceReceipt::Fork),
+      ),
       None => Ok(None),
     }
   }

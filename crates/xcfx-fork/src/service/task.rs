@@ -1,18 +1,19 @@
-//! Background fork read service owning cache, in-flight coalescing, and RPC tasks.
+//! Background fork read service owning in-flight coalescing, bounded dispatch, and RPC tasks.
 
 use std::{
-  collections::{HashMap, hash_map::Entry},
+  collections::{HashMap, VecDeque, hash_map::Entry},
   hash::Hash,
-  sync::Arc,
+  sync::{Arc, Mutex},
 };
 
 use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, H256, U256};
 use primitives::block::BlockHeight;
 use tokio::{
   runtime::Handle,
-  sync::{mpsc, watch},
+  sync::{Semaphore, mpsc, watch},
   task::{JoinError, JoinHandle, JoinSet},
 };
+use xcfx_state::account::Account;
 
 use crate::{
   base::{ExecutionCommitment, ForkBase},
@@ -21,15 +22,20 @@ use crate::{
 
 use super::{
   ForkEpochReceipts, ForkReadError,
-  cache::{ForkCache, ForkCacheConfig, ForkReadCacheSnapshot},
+  cache::{ForkCache, ForkCacheConfig, ForkCacheData, SharedForkCache},
   client::{ForkClient, ReadRequest, Reply},
-  history::{HistoryQuery, HistoryResult},
-  rpc::ForkRpc,
+  rpc::{
+    FetchedStateValue, FetchedStoragePointsInitialization, ForkRpc, MAX_SUBTASK_CONCURRENCY,
+    RemoteReader,
+    history::{HistoryQuery, HistoryResult},
+    lock_cache,
+  },
 };
 
-// Saturation makes callers wait; these bounds do not limit cumulative reads.
+// Saturation makes cache-miss callers wait; cache hits resolve directly on `ForkClient`.
 const READ_QUEUE_CAPACITY: usize = 64;
-const MAX_PENDING_READERS: usize = 64;
+const MAX_PENDING_WAITERS: usize = 256;
+const MAX_CONCURRENT_RPC_TASKS: usize = 16;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HiddenWhitelistRead {
@@ -42,7 +48,7 @@ pub type HiddenWhitelistReadCallback = Box<dyn Fn(HiddenWhitelistRead) + Send>;
 
 /// Owns service shutdown. Cloned clients cannot stop the service.
 pub struct ForkReadTask {
-  stop: watch::Sender<bool>,
+  shutdown_tx: watch::Sender<bool>,
   task: Option<JoinHandle<Result<(), JoinError>>>,
 }
 
@@ -53,42 +59,69 @@ impl ForkReadTask {
     config: ForkCacheConfig,
     on_hidden_whitelist_read: Option<HiddenWhitelistReadCallback>,
   ) -> (ForkClient, Self) {
-    let base = Arc::clone(&rpc.base);
     Self::spawn_with_cache(
-      base,
-      Some(rpc),
+      rpc,
       io,
       config,
-      ForkReadCacheSnapshot::default(),
+      ForkCacheData::default(),
       on_hidden_whitelist_read,
     )
   }
 
   pub fn spawn_with_cache(
+    rpc: ForkRpc,
+    io: &Handle,
+    config: ForkCacheConfig,
+    cache: ForkCacheData,
+    on_hidden_whitelist_read: Option<HiddenWhitelistReadCallback>,
+  ) -> (ForkClient, Self) {
+    let base = rpc.base_arc();
+    Self::spawn_inner(base, Some(rpc), io, config, cache, on_hidden_whitelist_read)
+  }
+
+  pub fn spawn_offline(
+    base: Arc<ForkBase>,
+    io: &Handle,
+    config: ForkCacheConfig,
+    cache: ForkCacheData,
+  ) -> (ForkClient, Self) {
+    Self::spawn_inner(base, None, io, config, cache, None)
+  }
+
+  fn spawn_inner(
     base: Arc<ForkBase>,
     rpc: Option<ForkRpc>,
     io: &Handle,
     config: ForkCacheConfig,
-    cache: ForkReadCacheSnapshot,
+    cache: ForkCacheData,
     on_hidden_whitelist_read: Option<HiddenWhitelistReadCallback>,
   ) -> (ForkClient, Self) {
     let (requests, receiver) = mpsc::channel(READ_QUEUE_CAPACITY);
-    let (stop, stopping) = watch::channel(false);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let cache = Arc::new(Mutex::new(ForkCache::with_seeded(config, cache)));
+    let remote = rpc.map(|source| {
+      Arc::new(RemoteReader::new(
+        source,
+        Arc::clone(&cache),
+        Arc::new(Semaphore::new(MAX_SUBTASK_CONCURRENCY)),
+      ))
+    });
     let service = ForkService {
       base: Arc::clone(&base),
-      rpc: rpc.map(Arc::new),
+      remote,
       requests: receiver,
-      stopping: stopping.clone(),
-      cache: ForkCache::with_seed(config, cache),
+      shutdown_rx: shutdown_rx.clone(),
+      cache: Arc::clone(&cache),
       pending: PendingReads::default(),
+      queued: VecDeque::new(),
       reads: JoinSet::new(),
       on_hidden_whitelist_read,
     };
     let task = io.spawn(service.run());
     (
-      ForkClient::new(base, requests, stopping),
+      ForkClient::new(base, cache, requests, shutdown_rx),
       Self {
-        stop,
+        shutdown_tx,
         task: Some(task),
       },
     )
@@ -98,13 +131,13 @@ impl ForkReadTask {
     self.task.as_ref().is_none_or(JoinHandle::is_finished)
   }
 
-  pub fn request_stop(&self) {
-    self.stop.send_replace(true);
+  pub fn request_shutdown(&self) {
+    self.shutdown_tx.send_replace(true);
   }
 
   /// Retains the join handle if this wait is cancelled.
-  pub async fn close(&mut self) -> Result<(), JoinError> {
-    self.request_stop();
+  pub async fn shutdown(&mut self) -> Result<(), JoinError> {
+    self.request_shutdown();
     let Some(task) = self.task.as_mut() else {
       return Ok(());
     };
@@ -119,17 +152,34 @@ impl ForkReadTask {
 
 impl Drop for ForkReadTask {
   fn drop(&mut self) {
-    self.request_stop();
+    self.request_shutdown();
   }
+}
+
+enum PendingRpc {
+  History(HistoryQuery),
+  Balance(AddressWithSpace),
+  StateValue(StateKey),
+  StoragePointsInitialization {
+    address: Address,
+    account: Option<Arc<Account>>,
+  },
+  BlockHashes(BlockHeight),
+  Receipts {
+    epoch: BlockHeight,
+    include_espace: bool,
+  },
+  Commitment(BlockHeight),
 }
 
 struct ForkService {
   base: Arc<ForkBase>,
-  rpc: Option<Arc<ForkRpc>>,
+  remote: Option<Arc<RemoteReader>>,
   requests: mpsc::Receiver<ReadRequest>,
-  stopping: watch::Receiver<bool>,
-  cache: ForkCache,
+  shutdown_rx: watch::Receiver<bool>,
+  cache: SharedForkCache,
   pending: PendingReads,
+  queued: VecDeque<PendingRpc>,
   reads: JoinSet<CompletedRead>,
   on_hidden_whitelist_read: Option<HiddenWhitelistReadCallback>,
 }
@@ -137,12 +187,12 @@ struct ForkService {
 impl ForkService {
   async fn run(mut self) -> Result<(), JoinError> {
     let outcome = loop {
-      let accepting = self.pending.waiter_count < MAX_PENDING_READERS;
+      let accepting = self.pending.waiter_count < MAX_PENDING_WAITERS;
       tokio::select! {
         biased;
         // Keep the select output from borrowing the watch receiver.
         _ = async {
-          drop(self.stopping.wait_for(|stopped| *stopped).await);
+          drop(self.shutdown_rx.wait_for(|stopped| *stopped).await);
         } => break Ok(()),
         completed = self.reads.join_next(), if !self.reads.is_empty() => {
           let completed = match completed.expect("a nonempty read set must yield a task") {
@@ -162,6 +212,7 @@ impl ForkService {
 
     // Release blocked senders and reply receivers before waiting for RPC cleanup.
     drop(self.requests);
+    drop(self.queued);
     drop(self.pending);
     self.reads.shutdown().await;
     outcome
@@ -169,132 +220,89 @@ impl ForkService {
 
   fn start_read(&mut self, request: ReadRequest) {
     match request {
-      ReadRequest::CacheSnapshot { reply } => {
-        let _ = reply.send(Ok(self.cache.snapshot()));
-      }
       ReadRequest::History { query, reply } => {
-        let Some(rpc) = &self.rpc else {
+        if self.remote.is_none() {
           let _ = reply.send(Err(ForkReadError::OfflineUnavailable));
           return;
-        };
-        let should_start_rpc = register_waiter(
+        }
+        if register_waiter(
           &mut self.pending.history,
           &mut self.pending.waiter_count,
           query.clone(),
           reply,
-        );
-        if should_start_rpc {
-          let rpc = Arc::clone(rpc);
-          self.reads.spawn(async move {
-            let result = rpc.history(query.clone()).await;
-            CompletedRead::History { query, result }
-          });
+        ) {
+          self.enqueue_rpc(PendingRpc::History(query));
         }
       }
       ReadRequest::Balance { address, reply } => {
-        if let Some(value) = self.cache.balance(&address) {
+        if let Some(value) = lock_cache(&self.cache).balance(&address) {
           let _ = reply.send(Ok(value));
           return;
         }
-        let Some(rpc) = &self.rpc else {
+        if self.remote.is_none() {
           let _ = reply.send(Err(ForkReadError::OfflineUnavailable));
           return;
-        };
-        let should_start_rpc = register_waiter(
+        }
+        if register_waiter(
           &mut self.pending.balances,
           &mut self.pending.waiter_count,
           address,
           reply,
-        );
-        if should_start_rpc {
-          let rpc = Arc::clone(rpc);
-          self.reads.spawn(async move {
-            let result = rpc.balance(address).await;
-            CompletedRead::Balance { address, result }
-          });
+        ) {
+          self.enqueue_rpc(PendingRpc::Balance(address));
         }
       }
       ReadRequest::StateValue { key, reply } => {
-        if let Some(value) = self.cache.state_value(&key) {
+        if let Some(value) = lock_cache(&self.cache).state_value(&key) {
           let _ = reply.send(Ok(value));
           return;
         }
-        let Some(rpc) = &self.rpc else {
+        if self.remote.is_none() {
           let _ = reply.send(Err(ForkReadError::OfflineUnavailable));
           return;
-        };
-        let should_start_rpc = register_waiter(
+        }
+        if register_waiter(
           &mut self.pending.state_values,
           &mut self.pending.waiter_count,
           key,
           reply,
-        );
-        if should_start_rpc {
-          let rpc = Arc::clone(rpc);
-          self.reads.spawn(async move {
-            let result = rpc.state_value(key).await;
-            CompletedRead::StateValue { key, result }
-          });
+        ) {
+          self.enqueue_rpc(PendingRpc::StateValue(key));
         }
       }
       ReadRequest::StoragePointsInitialization { address, reply } => {
-        if let Some(value) = self.cache.storage_points_initialized(&address) {
-          let _ = reply.send(Ok(value));
-          return;
-        }
-        let account = match self
-          .cache
-          .state_value(&StateKey::Account(address.with_native_space()))
-        {
-          Some(Some(StateValue::Account(account))) => {
-            if let Some(value) = account.sponsor_info.storage_points.initialization() {
-              let _ = reply.send(Ok(value));
-              return;
-            }
-            Some(account)
-          }
-          Some(None) => {
-            let _ = reply.send(Ok(false));
+        let account = match lock_cache(&self.cache).resolve_storage_points_initialized(&address) {
+          Ok(value) => {
+            let _ = reply.send(Ok(value));
             return;
           }
-          None => None,
-          Some(Some(_)) => unreachable!("an account cache key must contain account data"),
+          Err(account) => account,
         };
-        let Some(rpc) = &self.rpc else {
+        if self.remote.is_none() {
           let _ = reply.send(Err(ForkReadError::OfflineUnavailable));
           return;
-        };
-        let should_start_rpc = register_waiter(
+        }
+        if register_waiter(
           &mut self.pending.storage_points_initializations,
           &mut self.pending.waiter_count,
           address,
           reply,
-        );
-        if should_start_rpc {
-          let rpc = Arc::clone(rpc);
-          self.reads.spawn(async move {
-            let result = rpc.storage_points_initialized(address, account).await;
-            CompletedRead::StoragePointsInitialization { address, result }
-          });
+        ) {
+          self.enqueue_rpc(PendingRpc::StoragePointsInitialization { address, account });
         }
       }
       ReadRequest::BlockHashes { epoch, reply } => {
-        let Some(rpc) = &self.rpc else {
+        if self.remote.is_none() {
           let _ = reply.send(Err(ForkReadError::OfflineUnavailable));
           return;
-        };
-        let should_start_rpc = register_waiter(
+        }
+        if register_waiter(
           &mut self.pending.block_hashes,
           &mut self.pending.waiter_count,
           epoch,
           reply,
-        );
-        if should_start_rpc {
-          let rpc = Arc::clone(rpc);
-          self.reads.spawn(async move {
-            let result = rpc.block_hashes(epoch).await;
-            CompletedRead::BlockHashes { epoch, result }
-          });
+        ) {
+          self.enqueue_rpc(PendingRpc::BlockHashes(epoch));
         }
       }
       ReadRequest::Receipts {
@@ -302,20 +310,99 @@ impl ForkService {
         include_espace,
         reply,
       } => {
-        let Some(rpc) = &self.rpc else {
+        if self.remote.is_none() {
           let _ = reply.send(Err(ForkReadError::OfflineUnavailable));
           return;
-        };
-        let should_start_rpc = register_waiter(
+        }
+        if register_waiter(
           &mut self.pending.receipts,
           &mut self.pending.waiter_count,
           (epoch, include_espace),
           reply,
-        );
-        if should_start_rpc {
-          let rpc = Arc::clone(rpc);
+        ) {
+          self.enqueue_rpc(PendingRpc::Receipts {
+            epoch,
+            include_espace,
+          });
+        }
+      }
+      ReadRequest::Commitment { epoch, reply } => {
+        if let Some(value) = lock_cache(&self.cache).commitment(epoch) {
+          let _ = reply.send(Ok(value));
+          return;
+        }
+        if self.remote.is_none() {
+          let _ = reply.send(Err(ForkReadError::OfflineUnavailable));
+          return;
+        }
+        if register_waiter(
+          &mut self.pending.commitments,
+          &mut self.pending.waiter_count,
+          epoch,
+          reply,
+        ) {
+          self.enqueue_rpc(PendingRpc::Commitment(epoch));
+        }
+      }
+    }
+  }
+
+  fn enqueue_rpc(&mut self, task: PendingRpc) {
+    self.queued.push_back(task);
+    self.dispatch_queued();
+  }
+
+  /// Dispatches queued RPCs up to `MAX_CONCURRENT_RPC_TASKS`, discarding any queued
+  /// key whose waiters have all been cancelled so no remote RPC is wasted.
+  fn dispatch_queued(&mut self) {
+    let Some(remote) = self.remote.clone() else {
+      return;
+    };
+    while self.reads.len() < MAX_CONCURRENT_RPC_TASKS {
+      let Some(task) = self.queued.pop_front() else {
+        break;
+      };
+      if self.prune_if_cancelled(&task) {
+        continue;
+      }
+      let remote = Arc::clone(&remote);
+      match task {
+        PendingRpc::History(query) => {
           self.reads.spawn(async move {
-            let result = rpc.receipts(epoch, include_espace).await;
+            let result = remote.history(query.clone()).await;
+            CompletedRead::History { query, result }
+          });
+        }
+        PendingRpc::Balance(address) => {
+          self.reads.spawn(async move {
+            let result = remote.balance(address).await;
+            CompletedRead::Balance { address, result }
+          });
+        }
+        PendingRpc::StateValue(key) => {
+          self.reads.spawn(async move {
+            let result = remote.state_value(key).await;
+            CompletedRead::StateValue { key, result }
+          });
+        }
+        PendingRpc::StoragePointsInitialization { address, account } => {
+          self.reads.spawn(async move {
+            let result = remote.storage_points_initialized(address, account).await;
+            CompletedRead::StoragePointsInitialization { address, result }
+          });
+        }
+        PendingRpc::BlockHashes(epoch) => {
+          self.reads.spawn(async move {
+            let result = remote.block_hashes(epoch).await;
+            CompletedRead::BlockHashes { epoch, result }
+          });
+        }
+        PendingRpc::Receipts {
+          epoch,
+          include_espace,
+        } => {
+          self.reads.spawn(async move {
+            let result = remote.receipts(epoch, include_espace).await;
             CompletedRead::Receipts {
               epoch,
               include_espace,
@@ -323,30 +410,56 @@ impl ForkService {
             }
           });
         }
-      }
-      ReadRequest::Commitment { epoch, reply } => {
-        if let Some(value) = self.cache.commitment(epoch) {
-          let _ = reply.send(Ok(value));
-          return;
-        }
-        let Some(rpc) = &self.rpc else {
-          let _ = reply.send(Err(ForkReadError::OfflineUnavailable));
-          return;
-        };
-        let should_start_rpc = register_waiter(
-          &mut self.pending.commitments,
-          &mut self.pending.waiter_count,
-          epoch,
-          reply,
-        );
-        if should_start_rpc {
-          let rpc = Arc::clone(rpc);
+        PendingRpc::Commitment(epoch) => {
           self.reads.spawn(async move {
-            let result = rpc.commitment(epoch).await;
+            let result = remote.commitment(epoch).await;
             CompletedRead::Commitment { epoch, result }
           });
         }
       }
+    }
+  }
+
+  fn prune_if_cancelled(&mut self, task: &PendingRpc) -> bool {
+    match task {
+      PendingRpc::History(query) => prune_cancelled(
+        &mut self.pending.history,
+        &mut self.pending.waiter_count,
+        query,
+      ),
+      PendingRpc::Balance(address) => prune_cancelled(
+        &mut self.pending.balances,
+        &mut self.pending.waiter_count,
+        address,
+      ),
+      PendingRpc::StateValue(key) => prune_cancelled(
+        &mut self.pending.state_values,
+        &mut self.pending.waiter_count,
+        key,
+      ),
+      PendingRpc::StoragePointsInitialization { address, .. } => prune_cancelled(
+        &mut self.pending.storage_points_initializations,
+        &mut self.pending.waiter_count,
+        address,
+      ),
+      PendingRpc::BlockHashes(epoch) => prune_cancelled(
+        &mut self.pending.block_hashes,
+        &mut self.pending.waiter_count,
+        epoch,
+      ),
+      PendingRpc::Receipts {
+        epoch,
+        include_espace,
+      } => prune_cancelled(
+        &mut self.pending.receipts,
+        &mut self.pending.waiter_count,
+        &(*epoch, *include_espace),
+      ),
+      PendingRpc::Commitment(epoch) => prune_cancelled(
+        &mut self.pending.commitments,
+        &mut self.pending.waiter_count,
+        epoch,
+      ),
     }
   }
 
@@ -362,7 +475,7 @@ impl ForkService {
       }
       CompletedRead::Balance { address, result } => {
         if let Ok(value) = &result {
-          self.cache.insert_balance(address, *value);
+          lock_cache(&self.cache).insert_balance(address, *value);
         }
         reply_to_waiters(
           &mut self.pending.balances,
@@ -372,39 +485,58 @@ impl ForkService {
         );
       }
       CompletedRead::StateValue { key, result } => {
-        if let Ok(value) = &result {
-          self.cache.insert_state_value(key, value.clone());
-          if let (
-            Some(on_hidden_whitelist_read),
-            StateKey::SponsorWhitelist { contract, user },
-            Some(StateValue::HiddenWhitelistEntry),
-          ) = (&self.on_hidden_whitelist_read, key, value)
-          {
-            on_hidden_whitelist_read(HiddenWhitelistRead {
-              epoch: self.base.epoch_height,
-              contract,
-              user,
-            });
+        let reply_result = match result {
+          Ok(fetched) => {
+            {
+              let mut cache = lock_cache(&self.cache);
+              cache.insert_state_value(key, fetched.value.clone());
+              if let Some((code_key, code_value)) = fetched.backfill_code {
+                cache.insert_state_value(code_key, Some(code_value));
+              }
+            }
+            if let (
+              Some(on_hidden_whitelist_read),
+              StateKey::SponsorWhitelist { contract, user },
+              Some(StateValue::HiddenWhitelistEntry),
+            ) = (&self.on_hidden_whitelist_read, key, &fetched.value)
+            {
+              on_hidden_whitelist_read(HiddenWhitelistRead {
+                epoch: self.base.anchor.epoch_height,
+                contract,
+                user,
+              });
+            }
+            Ok(fetched.value)
           }
-        }
+          Err(error) => Err(error),
+        };
         reply_to_waiters(
           &mut self.pending.state_values,
           &mut self.pending.waiter_count,
           &key,
-          result,
+          reply_result,
         );
       }
       CompletedRead::StoragePointsInitialization { address, result } => {
-        if let Ok(value) = &result {
-          self
-            .cache
-            .insert_storage_points_initialized(address, *value);
-        }
+        let reply_result = match result {
+          Ok(fetched) => {
+            let mut cache = lock_cache(&self.cache);
+            cache.insert_storage_points_initialized(address, fetched.initialized);
+            if let Some(account_value) = fetched.fetched_account {
+              cache.insert_state_value(
+                StateKey::Account(address.with_native_space()),
+                account_value,
+              );
+            }
+            Ok(fetched.initialized)
+          }
+          Err(error) => Err(error),
+        };
         reply_to_waiters(
           &mut self.pending.storage_points_initializations,
           &mut self.pending.waiter_count,
           &address,
-          result,
+          reply_result,
         );
       }
       CompletedRead::BlockHashes { epoch, result } => {
@@ -429,7 +561,7 @@ impl ForkService {
       }
       CompletedRead::Commitment { epoch, result } => {
         if let Ok(value) = &result {
-          self.cache.insert_commitment(epoch, value.clone());
+          lock_cache(&self.cache).insert_commitment(epoch, value.clone());
         }
         reply_to_waiters(
           &mut self.pending.commitments,
@@ -439,6 +571,7 @@ impl ForkService {
         );
       }
     }
+    self.dispatch_queued();
   }
 }
 
@@ -453,11 +586,11 @@ enum CompletedRead {
   },
   StateValue {
     key: StateKey,
-    result: Result<Option<StateValue>, ForkReadError>,
+    result: Result<FetchedStateValue, ForkReadError>,
   },
   StoragePointsInitialization {
     address: Address,
-    result: Result<bool, ForkReadError>,
+    result: Result<FetchedStoragePointsInitialization, ForkReadError>,
   },
   BlockHashes {
     epoch: BlockHeight,
@@ -509,6 +642,25 @@ fn register_waiter<K: Eq + Hash, T>(
   }
 }
 
+fn prune_cancelled<K: Eq + Hash, T>(
+  pending: &mut HashMap<K, Vec<Reply<T>>>,
+  waiter_count: &mut usize,
+  key: &K,
+) -> bool {
+  let Some(waiters) = pending.get(key) else {
+    return true;
+  };
+  if waiters.iter().all(Reply::is_closed) {
+    let removed = pending
+      .remove(key)
+      .expect("present pending entry must be removable");
+    *waiter_count -= removed.len();
+    true
+  } else {
+    false
+  }
+}
+
 fn reply_to_waiters<K: Eq + Hash, T: Clone>(
   pending: &mut HashMap<K, Vec<Reply<T>>>,
   waiter_count: &mut usize,
@@ -527,23 +679,32 @@ fn reply_to_waiters<K: Eq + Hash, T: Clone>(
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::service::tests::{pivot, rpc};
+  use crate::service::tests::rpc;
   use alloy_transport::mock::Asserter;
   use cfx_rpc_cfx_types::RpcAddress;
+  use cfx_types::AddressSpaceUtil;
   use tokio::sync::oneshot;
   use xcfx_state::account::{Account, StoragePointsState};
 
   fn service(responses: &Asserter) -> ForkService {
     let (_, requests) = mpsc::channel(READ_QUEUE_CAPACITY);
-    let (_, stopping) = watch::channel(false);
-    let rpc = rpc(responses);
+    let (_, shutdown_rx) = watch::channel(false);
+    let cache = Arc::new(Mutex::new(ForkCache::new(ForkCacheConfig::default())));
+    let source = rpc(responses);
+    let base = source.base_arc();
+    let remote = RemoteReader::new(
+      source,
+      Arc::clone(&cache),
+      Arc::new(Semaphore::new(MAX_SUBTASK_CONCURRENCY)),
+    );
     ForkService {
-      base: Arc::clone(&rpc.base),
-      rpc: Some(Arc::new(rpc)),
+      base,
+      remote: Some(Arc::new(remote)),
       requests,
-      stopping,
-      cache: ForkCache::new(ForkCacheConfig::default()),
+      shutdown_rx,
+      cache,
       pending: PendingReads::default(),
+      queued: VecDeque::new(),
       reads: JoinSet::new(),
       on_hidden_whitelist_read: None,
     }
@@ -558,11 +719,9 @@ mod tests {
     response
   }
 
-  fn absent_account(responses: &Asserter, service: &ForkService) {
-    let header = pivot(&service.base);
-    responses.push_success(&Some(header.clone()));
+  fn absent_account(responses: &Asserter) {
+    // Finalized test base skips surrounding pivot revalidation; only cfx_getAdmin runs.
     responses.push_success(&Option::<RpcAddress>::None);
-    responses.push_success(&Some(header));
   }
 
   async fn complete(service: &mut ForkService) {
@@ -571,11 +730,11 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn initialization_requests_coalesce_and_cache_false() {
+  async fn initialization_requests_coalesce_cache_false_and_backfill_account() {
     let responses = Asserter::new();
     let mut service = service(&responses);
     let address = Address::from([0x80; 20]);
-    absent_account(&responses, &service);
+    absent_account(&responses);
     // Register before yielding so the two calls overlap deterministically.
     let first = read_flag(&mut service, address);
     let second = read_flag(&mut service, address);
@@ -583,6 +742,11 @@ mod tests {
     complete(&mut service).await;
     assert!(!first.await.unwrap().unwrap());
     assert!(!second.await.unwrap().unwrap());
+    // The fetched absent account must also be backfilled into the state cache.
+    assert_eq!(
+      lock_cache(&service.cache).state_value(&StateKey::Account(address.with_native_space())),
+      Some(None)
+    );
     assert!(!read_flag(&mut service, address).await.unwrap().unwrap());
     assert!(service.reads.is_empty());
     assert_eq!(service.pending.waiter_count, 0);
@@ -601,7 +765,7 @@ mod tests {
     assert!(matches!(first.await.unwrap(), Err(ForkReadError::Rpc(_))));
     assert!(matches!(second.await.unwrap(), Err(ForkReadError::Rpc(_))));
 
-    absent_account(&responses, &service);
+    absent_account(&responses);
     let retry = read_flag(&mut service, address);
     complete(&mut service).await;
     assert!(!retry.await.unwrap().unwrap());
@@ -622,7 +786,7 @@ mod tests {
       } else {
         StoragePointsState::Uninitialized
       };
-      service.cache.insert_state_value(
+      lock_cache(&service.cache).insert_state_value(
         StateKey::Account(address.with_native_space()),
         Some(StateValue::Account(Arc::new(account))),
       );
@@ -636,6 +800,57 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn bounded_dispatch_caps_in_flight_rpcs_and_prunes_cancelled_queued_keys() {
+    let responses = Asserter::new();
+    let mut service = service(&responses);
+
+    // Enqueue MAX_CONCURRENT_RPC_TASKS active reads + 2 queued reads (one cancelled, one live).
+    let mut active_receivers = Vec::new();
+    for i in 0..MAX_CONCURRENT_RPC_TASKS {
+      let mut bytes = [0u8; 20];
+      bytes[19] = (i + 1) as u8;
+      responses.push_success(&U256::from(i as u64 + 1));
+      let (reply, rx) = oneshot::channel();
+      service.start_read(ReadRequest::Balance {
+        address: Address::from(bytes).with_native_space(),
+        reply,
+      });
+      active_receivers.push(rx);
+    }
+    assert_eq!(service.reads.len(), MAX_CONCURRENT_RPC_TASKS);
+
+    // Queue one request and drop its receiver before dispatch; no mock response is pushed for it.
+    let (cancelled_reply, cancelled_rx) = oneshot::channel();
+    service.start_read(ReadRequest::Balance {
+      address: Address::from([0xee; 20]).with_native_space(),
+      reply: cancelled_reply,
+    });
+    drop(cancelled_rx);
+
+    // Queue one live request; push a response only for this live request.
+    responses.push_success(&U256::from(999u64));
+    let (live_reply, live_rx) = oneshot::channel();
+    service.start_read(ReadRequest::Balance {
+      address: Address::from([0xff; 20]).with_native_space(),
+      reply: live_reply,
+    });
+    assert_eq!(service.reads.len(), MAX_CONCURRENT_RPC_TASKS);
+    assert_eq!(service.queued.len(), 2);
+
+    while !service.reads.is_empty() {
+      complete(&mut service).await;
+    }
+
+    assert!(service.queued.is_empty());
+    assert_eq!(service.pending.waiter_count, 0);
+    for (i, rx) in active_receivers.into_iter().enumerate() {
+      assert_eq!(rx.await.unwrap().unwrap(), U256::from(i as u64 + 1));
+    }
+    assert_eq!(live_rx.await.unwrap().unwrap(), U256::from(999u64));
+    assert!(responses.read_q().is_empty());
+  }
+
+  #[tokio::test]
   async fn stopped_service_rejects_initialization_reads() {
     let responses = Asserter::new();
     let (client, mut task) = ForkReadTask::spawn(
@@ -644,7 +859,7 @@ mod tests {
       ForkCacheConfig::default(),
       None,
     );
-    task.close().await.unwrap();
+    task.shutdown().await.unwrap();
     let result = tokio::task::spawn_blocking(move || {
       client.storage_points_initialized(&Address::from([0x80; 20]))
     })

@@ -53,7 +53,7 @@ pub(super) fn load(
     let Some(EpochFile::ForkBase { height }) = encoded_epochs.next() else {
       return Err(Integrity("Fork history is missing its origin"));
     };
-    if height != client.base().epoch_height {
+    if height != client.base().anchor.epoch_height {
       return Err(Integrity("Fork history does not begin at its origin"));
     }
     epochs.push(Arc::new(EpochRecord::from_fork_base(client.clone())));
@@ -129,10 +129,10 @@ pub(super) fn load(
     (StatesFile::Fork { entries }, Some(client)) => {
       let base = client.base();
       let pos = PosContext::Fixed {
-        reference: base.pos_reference,
+        reference: base.anchor.pos_reference,
         environment: crate::pos::PosEnvInput {
-          pos_view: base.pos_view,
-          finalized_epoch: base.pivot_decision.height,
+          pos_view: base.anchor.pos_view,
+          finalized_epoch: base.anchor.pivot_decision.height,
         },
       };
       fork_codec::restore(client, entries)?

@@ -24,9 +24,10 @@ use crate::{
   base::REWARD_EPOCH_DELAY,
   fee_history::{FeeHistoryRange, RewardPercentiles},
   native_state,
+  service::ForkReadError,
 };
 
-use super::{ForkReadError, rpc::ForkRpc};
+use super::RemoteReader;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum HistoryBlockId {
@@ -156,56 +157,58 @@ pub(crate) enum HistoryResult {
   CoreQuantity(U256),
   CoreCode(Arc<Vec<u8>>),
   CoreStorage(Option<H256>),
-  EthereumFeeHistory(Arc<FeeHistoryRange>),
+  EspaceFeeHistory(Arc<FeeHistoryRange>),
   EpochHeight(Option<BlockHeight>),
   EspaceQuantity(U256),
   EspaceCode(Arc<Vec<u8>>),
   EspaceStorage(H256),
-  EthereumBlockReceipts(Option<Arc<[EthereumReceipt]>>),
+  EspaceBlockReceipts(Option<Arc<[EthereumReceipt]>>),
   CoreBlock(Option<Arc<Block>>),
-  EthereumBlock(Option<Arc<EthereumBlock>>),
+  EspaceBlock(Option<Arc<EthereumBlock>>),
   CoreTransaction(Option<Arc<Transaction>>),
-  EthereumTransaction(Option<Arc<EthereumTransaction>>),
+  EspaceTransaction(Option<Arc<EthereumTransaction>>),
   CoreReceipt(Option<Arc<Receipt>>),
-  EthereumReceipt(Option<Arc<EthereumReceipt>>),
+  EspaceReceipt(Option<Arc<EthereumReceipt>>),
   CoreLogs(Arc<[Log]>),
-  EthereumLogs(Arc<[EthereumLog]>),
+  EspaceLogs(Arc<[EthereumLog]>),
 }
 
-impl ForkRpc {
-  pub(super) async fn history(&self, query: HistoryQuery) -> Result<HistoryResult, ForkReadError> {
+impl RemoteReader {
+  pub(in crate::service) async fn history(
+    &self,
+    query: HistoryQuery,
+  ) -> Result<HistoryResult, ForkReadError> {
+    let base_epoch = self.base.anchor.epoch_height;
+    let base_block_number = self.base.anchor.pivot_block_number;
+
     // Numeric requests outside the prefix do not depend on remote availability.
     // Hash requests need a remote lookup before their position can be checked.
     match query {
       HistoryQuery::CoreBlockRewards { epoch_height }
         if epoch_height
           .checked_add(REWARD_EPOCH_DELAY)
-          .is_none_or(|paying| paying > self.base.epoch_height) =>
+          .is_none_or(|paying| paying > base_epoch) =>
       {
         return Err(ForkReadError::Unsupported(
           "historical reward settlement outside the fixed prefix",
         ));
       }
-      HistoryQuery::CoreBlockWithPivot { epoch_height, .. }
-        if epoch_height > self.base.epoch_height =>
-      {
+      HistoryQuery::CoreBlockWithPivot { epoch_height, .. } if epoch_height > base_epoch => {
         return Err(ForkReadError::Unsupported("block outside the fixed prefix"));
       }
-      HistoryQuery::CoreDebugEpoch { epoch_height } if epoch_height > self.base.epoch_height => {
+      HistoryQuery::CoreDebugEpoch { epoch_height } if epoch_height > base_epoch => {
         return Err(ForkReadError::Unsupported(
           "debug epoch outside the fixed prefix",
         ));
       }
-      HistoryQuery::CoreSkippedBlockHashes { epoch_height }
-        if epoch_height > self.base.epoch_height =>
-      {
+      HistoryQuery::CoreSkippedBlockHashes { epoch_height } if epoch_height > base_epoch => {
         return Err(ForkReadError::Unsupported(
           "skipped blocks outside the fixed prefix",
         ));
       }
       HistoryQuery::CoreFeeHistory { newest_height, .. }
       | HistoryQuery::EspaceFeeHistory { newest_height, .. }
-        if newest_height > self.base.epoch_height =>
+        if newest_height > base_epoch =>
       {
         return Err(ForkReadError::Unsupported(
           "fee history outside the fixed prefix",
@@ -213,7 +216,7 @@ impl ForkRpc {
       }
       HistoryQuery::CoreState { epoch_height, .. }
       | HistoryQuery::EspaceState { epoch_height, .. }
-        if epoch_height > self.base.epoch_height =>
+        if epoch_height > base_epoch =>
       {
         return Err(ForkReadError::Unsupported(
           "historical state outside the fixed prefix",
@@ -221,52 +224,52 @@ impl ForkRpc {
       }
       HistoryQuery::EspaceBlockReceipts {
         selector: HistoryBlockId::Epoch(height) | HistoryBlockId::Number(height),
-      } if height > self.base.epoch_height => {
-        return Ok(HistoryResult::EthereumBlockReceipts(None));
+      } if height > base_epoch => {
+        return Ok(HistoryResult::EspaceBlockReceipts(None));
       }
       HistoryQuery::EspaceTransactionByBlockAndIndex {
         selector: HistoryBlockId::Epoch(height) | HistoryBlockId::Number(height),
         ..
-      } if height > self.base.epoch_height => {
-        return Ok(HistoryResult::EthereumTransaction(None));
+      } if height > base_epoch => {
+        return Ok(HistoryResult::EspaceTransaction(None));
       }
       HistoryQuery::Block {
         space, selector, ..
       } => {
         let outside = match (space, selector) {
-          (Space::Native, HistoryBlockId::Number(number)) => number > self.base.pivot_block_number,
+          (Space::Native, HistoryBlockId::Number(number)) => number > base_block_number,
           (_, HistoryBlockId::Epoch(height) | HistoryBlockId::Number(height)) => {
-            height > self.base.epoch_height
+            height > base_epoch
           }
           (_, HistoryBlockId::Hash(_)) => false,
         };
         if outside {
           return Ok(match space {
             Space::Native => HistoryResult::CoreBlock(None),
-            Space::Ethereum => HistoryResult::EthereumBlock(None),
+            Space::Ethereum => HistoryResult::EspaceBlock(None),
           });
         }
       }
       HistoryQuery::Logs {
         space,
         epoch_height,
-      } if epoch_height > self.base.epoch_height => {
+      } if epoch_height > base_epoch => {
         return Ok(match space {
           Space::Native => HistoryResult::CoreLogs(Arc::from([])),
-          Space::Ethereum => HistoryResult::EthereumLogs(Arc::from([])),
+          Space::Ethereum => HistoryResult::EspaceLogs(Arc::from([])),
         });
       }
       _ => {}
     }
 
-    self.validate_base().await?;
-    let result = self.read_history(query).await?;
-    // Recheck every successful remote read, including misses and excluded positions.
-    self.validate_base().await?;
+    self.validate_base_if_unfinalized().await?;
+    let result = self.fetch_history(query).await?;
+    // Recheck every successful remote read on unfinalized anchors, including misses and exclusions.
+    self.validate_base_if_unfinalized().await?;
     Ok(result)
   }
 
-  async fn read_history_epoch(
+  async fn fetch_history_epoch(
     &self,
     hash: H256,
     require_pivot: bool,
@@ -280,24 +283,24 @@ impl ForkRpc {
     let Some(epoch) = metadata.epoch_number else {
       return Ok(None);
     };
-    if epoch > self.base.epoch_height.into() {
+    if epoch > self.base.anchor.epoch_height.into() {
       return Ok(None);
     }
     let height = epoch.as_u64();
-    let pivot = self.load_historical_pivot(height).await?;
+    let pivot = self.fetch_historical_pivot(height).await?;
     if require_pivot && pivot.hash != hash {
       return Ok(None);
     }
     if pivot.hash != hash {
-      self.load_block_at_pivot(height, pivot.hash, hash).await?;
+      self.fetch_block_at_pivot(height, pivot.hash, hash).await?;
     }
     Ok(Some(height))
   }
 
-  async fn read_history(&self, query: HistoryQuery) -> Result<HistoryResult, ForkReadError> {
+  async fn fetch_history(&self, query: HistoryQuery) -> Result<HistoryResult, ForkReadError> {
     Ok(match query {
       HistoryQuery::CoreBlockRewards { epoch_height } => {
-        HistoryResult::CoreBlockRewards(self.read_core_block_rewards(epoch_height).await?.into())
+        HistoryResult::CoreBlockRewards(self.fetch_core_block_rewards(epoch_height).await?.into())
       }
       HistoryQuery::CoreBlockWithPivot {
         hash,
@@ -305,58 +308,58 @@ impl ForkRpc {
         epoch_height,
       } => HistoryResult::CoreBlockWithPivot(Arc::new(
         self
-          .read_core_block_with_pivot(hash, pivot, epoch_height)
+          .fetch_core_block_with_pivot(hash, pivot, epoch_height)
           .await?,
       )),
       HistoryQuery::CoreDebugEpoch { epoch_height } => HistoryResult::CoreDebugTransactions(Some(
-        self.read_core_debug_epoch(epoch_height).await?.into(),
+        self.fetch_core_debug_epoch(epoch_height).await?.into(),
       )),
-      HistoryQuery::CoreDebugBlock { hash } => {
-        HistoryResult::CoreDebugTransactions(self.read_core_debug_block(hash).await?.map(Arc::from))
-      }
+      HistoryQuery::CoreDebugBlock { hash } => HistoryResult::CoreDebugTransactions(
+        self.fetch_core_debug_block(hash).await?.map(Arc::from),
+      ),
       HistoryQuery::CoreFeeHistory {
         block_count,
         newest_height,
         reward_percentiles,
       } => HistoryResult::CoreFeeHistory(Arc::new(
         self
-          .read_core_fee_history(block_count, newest_height, &reward_percentiles)
+          .fetch_core_fee_history(block_count, newest_height, &reward_percentiles)
           .await?,
       )),
       HistoryQuery::CoreSkippedBlockHashes { epoch_height } => {
-        HistoryResult::CoreSkippedBlockHashes(self.read_core_skipped_blocks(epoch_height).await?)
+        HistoryResult::CoreSkippedBlockHashes(self.fetch_core_skipped_blocks(epoch_height).await?)
       }
       HistoryQuery::CoreState {
         epoch_height,
         query,
-      } => self.read_core_state(epoch_height, query).await?,
+      } => self.fetch_core_state(epoch_height, query).await?,
       HistoryQuery::EspaceFeeHistory {
         block_count,
         newest_height,
         reward_percentiles,
-      } => HistoryResult::EthereumFeeHistory(Arc::new(
+      } => HistoryResult::EspaceFeeHistory(Arc::new(
         self
-          .read_espace_fee_history(block_count, newest_height, &reward_percentiles)
+          .fetch_espace_fee_history(block_count, newest_height, &reward_percentiles)
           .await?,
       )),
       HistoryQuery::EpochByHash {
         hash,
         require_pivot,
-      } => HistoryResult::EpochHeight(self.read_history_epoch(hash, require_pivot).await?),
+      } => HistoryResult::EpochHeight(self.fetch_history_epoch(hash, require_pivot).await?),
       HistoryQuery::EspaceState {
         epoch_height,
         query,
-      } => self.read_espace_state(epoch_height, query).await?,
-      HistoryQuery::EspaceBlockReceipts { selector } => HistoryResult::EthereumBlockReceipts(
+      } => self.fetch_espace_state(epoch_height, query).await?,
+      HistoryQuery::EspaceBlockReceipts { selector } => HistoryResult::EspaceBlockReceipts(
         self
-          .read_espace_block_receipts(selector)
+          .fetch_espace_block_receipts(selector)
           .await?
           .map(Arc::from),
       ),
       HistoryQuery::EspaceTransactionByBlockAndIndex { selector, index } => {
-        HistoryResult::EthereumTransaction(
+        HistoryResult::EspaceTransaction(
           self
-            .read_espace_transaction_by_block_and_index(selector, index)
+            .fetch_espace_transaction_by_block_and_index(selector, index)
             .await?
             .map(Arc::new),
         )
@@ -366,7 +369,7 @@ impl ForkRpc {
         selector,
         full_transactions,
       } => {
-        let block = self.read_core_block(selector, full_transactions).await?;
+        let block = self.fetch_core_block(selector, full_transactions).await?;
         HistoryResult::CoreBlock(block.map(Arc::new))
       }
       HistoryQuery::Block {
@@ -374,50 +377,50 @@ impl ForkRpc {
         selector,
         full_transactions,
       } => {
-        let block = self.read_espace_block(selector, full_transactions).await?;
-        HistoryResult::EthereumBlock(block.map(Arc::new))
+        let block = self.fetch_espace_block(selector, full_transactions).await?;
+        HistoryResult::EspaceBlock(block.map(Arc::new))
       }
       HistoryQuery::Transaction {
         space: Space::Native,
         hash,
       } => {
-        let transaction = self.read_core_transaction(hash).await?;
+        let transaction = self.fetch_core_transaction(hash).await?;
         HistoryResult::CoreTransaction(transaction.map(Arc::new))
       }
       HistoryQuery::Transaction {
         space: Space::Ethereum,
         hash,
       } => {
-        let transaction = self.read_espace_transaction(hash).await?;
-        HistoryResult::EthereumTransaction(transaction.map(Arc::new))
+        let transaction = self.fetch_espace_transaction(hash).await?;
+        HistoryResult::EspaceTransaction(transaction.map(Arc::new))
       }
       HistoryQuery::Receipt {
         space: Space::Native,
         hash,
       } => {
-        let receipt = self.read_core_receipt(hash).await?;
+        let receipt = self.fetch_core_receipt(hash).await?;
         HistoryResult::CoreReceipt(receipt.map(Arc::new))
       }
       HistoryQuery::Receipt {
         space: Space::Ethereum,
         hash,
       } => {
-        let receipt = self.read_espace_receipt(hash).await?;
-        HistoryResult::EthereumReceipt(receipt.map(Arc::new))
+        let receipt = self.fetch_espace_receipt(hash).await?;
+        HistoryResult::EspaceReceipt(receipt.map(Arc::new))
       }
       HistoryQuery::Logs {
         space: Space::Native,
         epoch_height,
       } => {
-        let logs = self.read_core_logs(epoch_height).await?;
+        let logs = self.fetch_core_logs(epoch_height).await?;
         HistoryResult::CoreLogs(logs.into())
       }
       HistoryQuery::Logs {
         space: Space::Ethereum,
         epoch_height,
       } => {
-        let logs = self.read_espace_logs(epoch_height).await?;
-        HistoryResult::EthereumLogs(logs.into())
+        let logs = self.fetch_espace_logs(epoch_height).await?;
+        HistoryResult::EspaceLogs(logs.into())
       }
     })
   }

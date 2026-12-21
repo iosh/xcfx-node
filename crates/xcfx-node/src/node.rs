@@ -314,7 +314,7 @@ impl ForkResetConfig {
       .block_on(ForkRpc::connect(client, epoch, self.era_epoch_count))
       .map_err(ForkPrepareError::ForkLoad)?;
 
-    let source = source_chain_ids(rpc.base().network);
+    let source = source_chain_ids(rpc.base().anchor.network);
     let chain_ids = ChainIds {
       chain_id: self.chain_id.unwrap_or(source.chain_id),
       espace_chain_id: self.espace_chain_id.unwrap_or(source.espace_chain_id),
@@ -472,7 +472,7 @@ impl Node {
         ) {
           Ok(runtime) => runtime,
           Err(source) => {
-            let cleanup_error = io.block_on(prepared.read_task.close()).err();
+            let cleanup_error = io.block_on(prepared.read_task.shutdown()).err();
             return Err(
               NodeStartErrorKind::ForkFunding {
                 source,
@@ -513,18 +513,21 @@ impl Node {
         fork_reset,
       });
     };
-    let config = make_runtime_config(ChainSpec::for_fork(ids, source_chain_ids(base.network)));
+    let config = make_runtime_config(ChainSpec::for_fork(
+      ids,
+      source_chain_ids(base.anchor.network),
+    ));
     validate_execution_config(&config, &base)?;
-    let (rpc, cache) = match fork {
+    let (client, mut read_task) = match fork {
       Some(fork) => {
-        if matches!(fork.epoch, ForkEpoch::Number(height) if height != base.epoch_height) {
+        if matches!(fork.epoch, ForkEpoch::Number(height) if height != base.anchor.epoch_height) {
           return Err(
             StateLoadError::IncompatibleConfig("Fork epoch differs from the file").into(),
           );
         }
         if fork
           .era_epoch_count
-          .is_some_and(|era| era != base.era_epoch_count)
+          .is_some_and(|era| era != base.anchor.era_epoch_count)
         {
           return Err(
             StateLoadError::IncompatibleConfig("Fork era length differs from the file").into(),
@@ -534,31 +537,24 @@ impl Node {
           .map_err(NodeStartErrorKind::HttpClient)?;
         let source = io.block_on(ForkRpc::connect(
           client,
-          ForkEpoch::Number(base.epoch_height),
-          Some(base.era_epoch_count),
+          ForkEpoch::Number(base.anchor.epoch_height),
+          Some(base.anchor.era_epoch_count),
         ))?;
         if !base.matches_anchor(source.base()) {
           return Err(
             StateLoadError::IncompatibleConfig("remote Fork origin differs from the file").into(),
           );
         }
-        (Some(source), fork.cache)
+        // Uses `source`'s verified live `ForkBase` so client and reader share one baseline.
+        ForkReadTask::spawn_with_cache(source, &io, fork.cache, seed, on_hidden_whitelist_read)
       }
-      None => (None, ForkCacheConfig::default()),
+      None => ForkReadTask::spawn_offline(Arc::new(base), &io, ForkCacheConfig::default(), seed),
     };
-    let (client, mut read_task) = ForkReadTask::spawn_with_cache(
-      Arc::new(base),
-      rpc,
-      &io,
-      cache,
-      seed,
-      on_hidden_whitelist_read,
-    );
     let runtime = match file.restore(config, Some(client)) {
       Ok(runtime) => runtime,
       Err(error) => {
         let error = NodeStartError::from(error);
-        return Err(match io.block_on(read_task.close()) {
+        return Err(match io.block_on(read_task.shutdown()) {
           Ok(()) => error,
           Err(source) => {
             error.with_service_failure(NodeError::ForkServiceStopped(Some(Arc::new(source))))
@@ -666,7 +662,7 @@ impl Node {
     ) {
       Ok(change) => change,
       Err(source) => {
-        let _ = self.io.block_on(prepared.read_task.close());
+        let _ = self.io.block_on(prepared.read_task.shutdown());
         return Err(ResetError::ForkFunding(source));
       }
     };
@@ -674,7 +670,7 @@ impl Node {
     self.instance_id = instance_id;
     self.fork_reset.endpoints = Some((core_url, espace_url));
     if let Some(mut old_read_task) = self.read_task.replace(prepared.read_task) {
-      let _ = self.io.block_on(old_read_task.close());
+      let _ = self.io.block_on(old_read_task.shutdown());
     }
 
     Ok(change)
@@ -703,7 +699,7 @@ impl Node {
     } = self;
     let read_result = catch_unwind(AssertUnwindSafe(|| match read_task {
       Some(mut task) => io
-        .block_on(task.close())
+        .block_on(task.shutdown())
         .map_err(|source| NodeError::ForkServiceStopped(Some(Arc::new(source)))),
       None => Ok(()),
     }))
@@ -722,29 +718,35 @@ fn validate_fork_execution_config(
   base: &ForkBase,
 ) -> Result<(), ForkPrepareError> {
   let params = chain_spec.machine().params();
-  let next_height = base.epoch_height + 1;
+  let anchor = &base.anchor;
+  let next_height = anchor.epoch_height + 1;
   // Fork execution only supports post-CIP-1559 baselines, where both spaces carry parent fees.
-  if base.base_price.is_none() || base.epoch_height < params.transition_heights.cip1559 {
+  if anchor.base_price.is_none() || anchor.epoch_height < params.transition_heights.cip1559 {
     return Err(ForkPrepareError::UnsupportedConfiguration(
       "fork execution requires a post-CIP-1559 baseline with parent base prices in both spaces",
     ));
   }
 
-  if base.header_gas_limit < params.min_gas_limit {
+  if anchor.header_gas_limit < params.min_gas_limit {
     return Err(ForkPrepareError::UnsupportedConfiguration(
       "remote parent gas limit is below the local minimum",
     ));
   }
 
-  block_gas_limit_bounds(base.header_gas_limit, next_height, params).ok_or(
+  block_gas_limit_bounds(anchor.header_gas_limit, next_height, params).ok_or(
     ForkPrepareError::UnsupportedConfiguration(
       "remote parent gas limit exceeds the local adjustment range",
     ),
   )?;
 
   production_defaults
-    .build_environment(base.timestamp)
-    .prepare_next_block(base.timestamp, base.header_gas_limit, next_height, params)
+    .build_environment(anchor.timestamp)
+    .prepare_next_block(
+      anchor.timestamp,
+      anchor.header_gas_limit,
+      next_height,
+      params,
+    )
     .map_err(ForkPrepareError::ForkTimestamp)?;
 
   Ok(())
