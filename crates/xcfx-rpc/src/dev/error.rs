@@ -71,7 +71,9 @@ pub(super) fn reorg(error: ReorgError, space: Space, network: Network) -> RpcErr
 
 pub(super) fn reset(error: ResetError) -> RpcError {
   match error {
-    ResetError::MissingForkEndpoints => RpcError::invalid_params_message(error.to_string()),
+    ResetError::MissingForkEndpoints | ResetError::InvalidForkEndpoint { .. } => {
+      RpcError::invalid_params_message(error.to_string())
+    }
     ResetError::HttpClient(_) | ResetError::ForkLoad(_) => processing_error(&error.to_string()),
     ResetError::ForkInitialState(error) => fork_error(error),
     ResetError::ForkFunding(_)

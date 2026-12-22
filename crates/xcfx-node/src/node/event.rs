@@ -50,6 +50,7 @@ pub enum NodeEvent {
   },
   HistoryChanged {
     call: CallId,
+    network: Network,
     change: Arc<ChainChange>,
   },
   TransactionInserted {

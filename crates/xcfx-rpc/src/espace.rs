@@ -633,7 +633,7 @@ impl EspaceRequest {
       }
       Self::TransactionReceipt(hash) => {
         return Operation::on_node(
-          move |node| node.espace_transaction_receipt_by_hash(&hash),
+          move |node| node.espace_transaction_receipt_by_hash(hash),
           convert::receipt,
         );
       }

@@ -604,6 +604,16 @@ impl Connections {
     true
   }
 
+  pub(super) fn set_network(&mut self, network: cfx_addr::Network) {
+    for output in self.outputs.values_mut() {
+      if let Some(notifications) = output.notifications.as_mut() {
+        for subscription in notifications.subscriptions.values_mut() {
+          subscription.events.set_network(network);
+        }
+      }
+    }
+  }
+
   pub(super) fn chain_changed(&mut self, change: &ChainChange, cause: Option<MessageId>) {
     self.project(cause, |events, emit| events.chain_changed(change, emit));
     for block in change.accepted_blocks() {

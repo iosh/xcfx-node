@@ -29,7 +29,7 @@ impl NodeCall<'_, '_> {
     &self,
     selector: EpochSelector,
   ) -> Result<CoreBlockRewards, CoreBlockRewardsError> {
-    self.worker.node.runtime().core_block_rewards(selector)
+    self.runtime().core_block_rewards(selector)
   }
 
   pub fn core_balance_at(
@@ -37,11 +37,7 @@ impl NodeCall<'_, '_> {
     address: Address,
     selector: StateSelector,
   ) -> Result<U256, StateQueryError> {
-    self
-      .worker
-      .node
-      .runtime()
-      .core_balance_at(address, selector)
+    self.runtime().core_balance_at(address, selector)
   }
 
   pub fn core_nonce_at(
@@ -49,15 +45,11 @@ impl NodeCall<'_, '_> {
     address: Address,
     selector: StateSelector,
   ) -> Result<U256, StateQueryError> {
-    self.worker.node.runtime().core_nonce_at(address, selector)
+    self.runtime().core_nonce_at(address, selector)
   }
 
   pub fn core_pending_nonce(&self, address: Address) -> StateResult<U256> {
-    self
-      .worker
-      .node
-      .runtime()
-      .pending_nonce(address.with_native_space())
+    self.runtime().pending_nonce(address.with_native_space())
   }
 
   pub fn core_code_at(
@@ -65,7 +57,7 @@ impl NodeCall<'_, '_> {
     address: Address,
     selector: StateSelector,
   ) -> Result<Arc<Vec<u8>>, StateQueryError> {
-    self.worker.node.runtime().core_code_at(address, selector)
+    self.runtime().core_code_at(address, selector)
   }
 
   pub fn core_storage_at(
@@ -74,11 +66,7 @@ impl NodeCall<'_, '_> {
     position: H256,
     selector: StateSelector,
   ) -> Result<Option<H256>, StateQueryError> {
-    self
-      .worker
-      .node
-      .runtime()
-      .core_storage_at(address, position, selector)
+    self.runtime().core_storage_at(address, position, selector)
   }
 
   pub fn core_admin_at(
@@ -86,7 +74,7 @@ impl NodeCall<'_, '_> {
     address: Address,
     selector: EpochSelector,
   ) -> Result<Option<Address>, StateQueryError> {
-    self.worker.node.runtime().core_admin_at(address, selector)
+    self.runtime().core_admin_at(address, selector)
   }
 
   pub fn core_sponsor_info_at(
@@ -94,11 +82,7 @@ impl NodeCall<'_, '_> {
     address: Address,
     selector: EpochSelector,
   ) -> Result<native_state::SponsorInfo, StateQueryError> {
-    self
-      .worker
-      .node
-      .runtime()
-      .core_sponsor_info_at(address, selector)
+    self.runtime().core_sponsor_info_at(address, selector)
   }
 
   pub fn core_staking_balance_at(
@@ -106,11 +90,7 @@ impl NodeCall<'_, '_> {
     address: Address,
     selector: EpochSelector,
   ) -> Result<U256, StateQueryError> {
-    self
-      .worker
-      .node
-      .runtime()
-      .core_staking_balance_at(address, selector)
+    self.runtime().core_staking_balance_at(address, selector)
   }
 
   pub fn core_deposit_list_at(
@@ -118,11 +98,7 @@ impl NodeCall<'_, '_> {
     address: Address,
     selector: EpochSelector,
   ) -> Result<Vec<primitives::DepositInfo>, StateQueryError> {
-    self
-      .worker
-      .node
-      .runtime()
-      .core_deposit_list_at(address, selector)
+    self.runtime().core_deposit_list_at(address, selector)
   }
 
   pub fn core_vote_list_at(
@@ -130,11 +106,7 @@ impl NodeCall<'_, '_> {
     address: Address,
     selector: EpochSelector,
   ) -> Result<Vec<primitives::VoteStakeInfo>, StateQueryError> {
-    self
-      .worker
-      .node
-      .runtime()
-      .core_vote_list_at(address, selector)
+    self.runtime().core_vote_list_at(address, selector)
   }
 
   pub fn core_collateral_for_storage_at(
@@ -143,8 +115,6 @@ impl NodeCall<'_, '_> {
     selector: EpochSelector,
   ) -> Result<U256, StateQueryError> {
     self
-      .worker
-      .node
       .runtime()
       .core_collateral_for_storage_at(address, selector)
   }
@@ -154,58 +124,50 @@ impl NodeCall<'_, '_> {
     address: Address,
     selector: EpochSelector,
   ) -> Result<native_state::AccountInfo, StateQueryError> {
-    self
-      .worker
-      .node
-      .runtime()
-      .core_account_at(address, selector)
+    self.runtime().core_account_at(address, selector)
   }
 
   pub fn core_interest_rate_at(&self, selector: EpochSelector) -> Result<U256, StateQueryError> {
-    self.worker.node.runtime().core_interest_rate_at(selector)
+    self.runtime().core_interest_rate_at(selector)
   }
 
   pub fn core_accumulated_interest_rate_at(
     &self,
     selector: EpochSelector,
   ) -> Result<U256, StateQueryError> {
-    self
-      .worker
-      .node
-      .runtime()
-      .core_accumulated_interest_rate_at(selector)
+    self.runtime().core_accumulated_interest_rate_at(selector)
   }
 
   pub fn core_pos_economics_at(
     &self,
     selector: EpochSelector,
   ) -> Result<native_state::PosEconomics, StateQueryError> {
-    self.worker.node.runtime().core_pos_economics_at(selector)
+    self.runtime().core_pos_economics_at(selector)
   }
 
   pub fn core_supply_info_at(
     &self,
     selector: EpochSelector,
   ) -> Result<native_state::TokenSupplyInfo, StateQueryError> {
-    self.worker.node.runtime().core_supply_info_at(selector)
+    self.runtime().core_supply_info_at(selector)
   }
 
   pub fn core_collateral_info_at(
     &self,
     selector: EpochSelector,
   ) -> Result<native_state::StorageCollateralInfo, StateQueryError> {
-    self.worker.node.runtime().core_collateral_info_at(selector)
+    self.runtime().core_collateral_info_at(selector)
   }
 
   pub fn core_fee_burnt_at(&self, selector: EpochSelector) -> Result<U256, StateQueryError> {
-    self.worker.node.runtime().core_fee_burnt_at(selector)
+    self.runtime().core_fee_burnt_at(selector)
   }
 
   pub fn core_vote_params_at(
     &self,
     selector: EpochSelector,
   ) -> Result<native_state::VoteParams, StateQueryError> {
-    self.worker.node.runtime().core_vote_params_at(selector)
+    self.runtime().core_vote_params_at(selector)
   }
 
   pub fn core_check_balance_at(
@@ -213,11 +175,7 @@ impl NodeCall<'_, '_> {
     request: native_state::BalanceCheckRequest,
     selector: EpochSelector,
   ) -> Result<native_state::BalanceCheckResult, StateQueryError> {
-    self
-      .worker
-      .node
-      .runtime()
-      .core_check_balance_at(request, selector)
+    self.runtime().core_check_balance_at(request, selector)
   }
 
   pub fn core_storage_root(
@@ -225,19 +183,15 @@ impl NodeCall<'_, '_> {
     address: Address,
     selector: EpochSelector,
   ) -> Result<primitives::StorageRoot, CoreStorageRootError> {
-    self
-      .worker
-      .node
-      .runtime()
-      .core_storage_root(address, selector)
+    self.runtime().core_storage_root(address, selector)
   }
 
   pub fn core_status(&self) -> ChainInfo {
-    self.worker.node.runtime().chain_info()
+    self.runtime().chain_info()
   }
 
   pub fn core_confirmation_risk(&self, hash: H256) -> Result<Option<U256>, ForkReadError> {
-    self.worker.node.runtime().core_confirmation_risk(hash)
+    self.runtime().core_confirmation_risk(hash)
   }
 
   pub fn core_block(
@@ -245,7 +199,7 @@ impl NodeCall<'_, '_> {
     selector: CoreBlockSelector,
     full: bool,
   ) -> Result<Option<CoreBlock>, CoreEpochQueryError> {
-    self.worker.node.runtime().core_block(selector, full)
+    self.runtime().core_block(selector, full)
   }
 
   pub fn core_block_with_pivot(
@@ -255,8 +209,6 @@ impl NodeCall<'_, '_> {
     epoch_height: u64,
   ) -> Result<CoreBlock, CoreBlockQueryError> {
     self
-      .worker
-      .node
       .runtime()
       .core_block_with_pivot(hash, pivot, epoch_height)
   }
@@ -265,11 +217,11 @@ impl NodeCall<'_, '_> {
     &self,
     hash: H256,
   ) -> Result<Option<CoreTransaction>, ForkReadError> {
-    self.worker.node.runtime().core_transaction_by_hash(hash)
+    self.runtime().core_transaction_by_hash(hash)
   }
 
   pub fn core_transaction_receipt(&self, hash: H256) -> Result<Option<CoreReceipt>, ForkReadError> {
-    self.worker.node.runtime().core_transaction_receipt(hash)
+    self.runtime().core_transaction_receipt(hash)
   }
 
   pub fn core_epoch_receipts(
@@ -277,25 +229,21 @@ impl NodeCall<'_, '_> {
     selector: StateSelector,
     include_espace: bool,
   ) -> Result<Option<CoreEpochReceipts>, StateSelectionError> {
-    self
-      .worker
-      .node
-      .runtime()
-      .core_epoch_receipts(selector, include_espace)
+    self.runtime().core_epoch_receipts(selector, include_espace)
   }
 
   pub fn core_debug_epoch(
     &self,
     epoch_height: u64,
   ) -> Result<CoreDebugTransactions, CoreEpochQueryError> {
-    self.worker.node.runtime().core_debug_epoch(epoch_height)
+    self.runtime().core_debug_epoch(epoch_height)
   }
 
   pub fn core_debug_block(
     &self,
     hash: H256,
   ) -> Result<Option<CoreDebugTransactions>, ForkReadError> {
-    self.worker.node.runtime().core_debug_block(hash)
+    self.runtime().core_debug_block(hash)
   }
 
   pub fn core_fee_history(
@@ -304,29 +252,21 @@ impl NodeCall<'_, '_> {
     newest: EpochSelector,
     percentiles: RewardPercentiles,
   ) -> Result<FeeHistory, FeeQueryError> {
-    self
-      .worker
-      .node
-      .runtime()
-      .core_fee_history(count, newest, &percentiles)
+    self.runtime().core_fee_history(count, newest, &percentiles)
   }
 
   pub fn core_max_priority_fee_per_gas(&self) -> Result<U256, ForkReadError> {
-    self.worker.node.runtime().core_max_priority_fee_per_gas()
+    self.runtime().core_max_priority_fee_per_gas()
   }
 
   pub fn core_gas_price(&self) -> Result<U256, ForkReadError> {
-    self.worker.node.runtime().core_gas_price()
+    self.runtime().core_gas_price()
   }
 
   /// Submits a raw signed transaction using Core RPC rules, which accept both
   /// Native and Ethereum-space transactions into the shared pool.
   pub fn core_send_raw_transaction(&mut self, raw: &[u8]) -> Result<H256, RuntimeTransactionError> {
-    let hash = self
-      .worker
-      .node
-      .runtime_mut()
-      .submit_core_raw_transaction(raw)?;
+    let hash = self.runtime_mut().submit_core_raw_transaction(raw)?;
     Ok(self.transaction_admitted(hash))
   }
 
@@ -335,7 +275,7 @@ impl NodeCall<'_, '_> {
     request: TransactionRequest,
     selector: StateSelector,
   ) -> Result<Vec<u8>, RuntimeSimulationError> {
-    self.worker.node.runtime().core_call(request, selector)
+    self.runtime().core_call(request, selector)
   }
 
   pub fn core_estimate(
@@ -343,6 +283,6 @@ impl NodeCall<'_, '_> {
     request: TransactionRequest,
     selector: StateSelector,
   ) -> Result<TransactionEstimate, RuntimeSimulationError> {
-    self.worker.node.runtime().core_estimate(request, selector)
+    self.runtime().core_estimate(request, selector)
   }
 }

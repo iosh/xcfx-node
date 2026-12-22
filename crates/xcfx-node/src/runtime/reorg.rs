@@ -185,6 +185,19 @@ impl ChainChange {
     }
   }
 
+  #[cfg(test)]
+  pub(super) fn reset_between(old: &[Arc<EpochRecord>], new: &[Arc<EpochRecord>]) -> Self {
+    let history = EpochHistoryChange::between(ChainChangeReason::Reset, old, new);
+    Self {
+      reason: ChainChangeReason::Reset,
+      visible_history: EpochHistoryChange::between(ChainChangeReason::Reset, old, new),
+      history,
+      reinserted: Vec::new(),
+      dropped: Vec::new(),
+      accepted_blocks: Vec::new(),
+    }
+  }
+
   pub fn reason(&self) -> ChainChangeReason {
     self.reason
   }

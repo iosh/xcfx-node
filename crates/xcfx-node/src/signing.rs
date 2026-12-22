@@ -9,7 +9,7 @@ pub use accounts::{
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, Space};
+use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, Space, U256};
 use cfxkey::KeyPair;
 use primitives::{SignedTransaction, Transaction};
 use thiserror::Error;
@@ -71,6 +71,18 @@ impl SigningKeys {
       Space::Native => key.address(),
       Space::Ethereum => key.evm_address(),
     })
+  }
+
+  /// Builds equal initial balance allocations for every registered key in both Spaces.
+  pub(crate) fn allocations(&self, balance: U256) -> BTreeMap<AddressWithSpace, U256> {
+    [Space::Native, Space::Ethereum]
+      .into_iter()
+      .flat_map(|space| {
+        self
+          .addresses(space)
+          .map(move |address| (address.with_space(space), balance))
+      })
+      .collect()
   }
 
   pub(crate) fn contains(&self, address: AddressWithSpace) -> bool {

@@ -342,6 +342,12 @@ impl Dispatcher {
   }
 
   fn consume(&mut self, event: NodeEvent) {
+    if let NodeEvent::HistoryChanged { network, .. } = &event {
+      if let Some(logger) = &mut self.logger {
+        logger.set_network(*network);
+      }
+      self.connections.set_network(*network);
+    }
     if let Some(logger) = &self.logger {
       logger.event(&event);
     }
@@ -362,7 +368,7 @@ impl Dispatcher {
         };
         self.connections.chain_changed(outcome.change(), message);
       }
-      NodeEvent::HistoryChanged { call, change } => {
+      NodeEvent::HistoryChanged { call, change, .. } => {
         self.changes.send_replace(());
         self.connections.chain_changed(&change, Some(call.message));
       }

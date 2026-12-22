@@ -18,7 +18,7 @@ use super::NodeCall;
 pub enum StateControlError {
   #[error(transparent)]
   Validation(#[from] StateControlValidationError),
-  #[error("state control preparation failed")]
+  #[error(transparent)]
   Preparation(#[from] StateControlPreparationError),
 }
 
@@ -30,23 +30,19 @@ impl fmt::Debug for StateControlError {
 
 impl NodeCall<'_, '_> {
   pub fn drop_transaction(&mut self, hash: H256) -> StateResult<Option<H256>> {
-    self.worker.node.runtime_mut().drop_transaction(hash)
+    self.runtime_mut().drop_transaction(hash)
   }
 
   pub fn drop_account_transactions(&mut self, address: AddressWithSpace) {
-    self
-      .worker
-      .node
-      .runtime_mut()
-      .drop_account_transactions(address);
+    self.runtime_mut().drop_account_transactions(address);
   }
 
   pub fn drop_all_transactions(&mut self) {
-    self.worker.node.runtime_mut().drop_all_transactions();
+    self.runtime_mut().drop_all_transactions();
   }
 
   pub fn set_author(&mut self, author: Address) {
-    self.worker.node.runtime_mut().set_author(author);
+    self.runtime_mut().set_author(author);
   }
 
   pub fn set_balance(
@@ -102,32 +98,20 @@ impl NodeCall<'_, '_> {
     &mut self,
     batch: &StateControlBatch,
   ) -> Result<(), StateControlPreparationError> {
-    self
-      .worker
-      .node
-      .runtime_mut()
-      .apply_state_control_batch(batch)?;
+    self.runtime_mut().apply_state_control_batch(batch)?;
     *self.auto_mine |= !batch.is_empty();
     Ok(())
   }
 
   pub fn impersonate_account(&mut self, address: AddressWithSpace) {
-    self.worker.node.runtime_mut().impersonate_account(address);
+    self.runtime_mut().impersonate_account(address);
   }
 
   pub fn stop_impersonating_account(&mut self, address: AddressWithSpace) {
-    self
-      .worker
-      .node
-      .runtime_mut()
-      .stop_impersonating_account(address);
+    self.runtime_mut().stop_impersonating_account(address);
   }
 
   pub fn set_auto_impersonation(&mut self, enabled: bool) {
-    self
-      .worker
-      .node
-      .runtime_mut()
-      .set_auto_impersonation(enabled);
+    self.runtime_mut().set_auto_impersonation(enabled);
   }
 }

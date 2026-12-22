@@ -49,7 +49,7 @@ async fn wait_for_receipt(mut context: CompletionContext, hash: H256) -> RpcResu
   loop {
     let receipt = context
       .node()
-      .call(move |node| node.espace_transaction_receipt_by_hash(&hash))
+      .call(move |node| node.espace_transaction_receipt_by_hash(hash))
       .await
       .map_err(|error| RpcError::from(&error))?;
 

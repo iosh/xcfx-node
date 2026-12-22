@@ -122,6 +122,10 @@ impl Logger {
     })
   }
 
+  pub(super) fn set_network(&mut self, network: Network) {
+    self.network = network;
+  }
+
   fn write(&self, text: String) {
     if text.is_empty() {
       return;

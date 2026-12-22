@@ -54,7 +54,10 @@ impl NodeRuntime {
         params,
       } if params.space == Space::Ethereum => {
         let [hash] = block_hashes.as_slice() else {
-          unreachable!("an eSpace blockHash filter selects exactly one pivot")
+          return Err(
+            FilterError::Custom("eSpace blockHash filter requires exactly one block hash".into())
+              .into(),
+          );
         };
         let epoch = self.log_epoch_by_hash(*hash, Space::Ethereum)?;
         Ok(LogFilter::EpochLogFilter {

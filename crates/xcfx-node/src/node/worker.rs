@@ -31,9 +31,9 @@ use crate::{
   runtime::{
     AccountPoolTransactions, ChainChange, CheckpointId, CoreEpochQueryError, EpochSelector,
     EspaceBlock, EspaceBlockReceipts, EspaceBlockSelector, EspaceReceipt, EspaceTransaction,
-    FeeQueryError, PoolContent, PoolQueryScope, PoolTransactionCounts, RuntimeCommitOutcome,
-    RuntimeSimulationError, RuntimeTraceError, RuntimeTransactionError, StateQueryError,
-    StateSelector,
+    FeeQueryError, NodeRuntime, PoolContent, PoolQueryScope, PoolTransactionCounts,
+    RuntimeCommitOutcome, RuntimeSimulationError, RuntimeTraceError, RuntimeTransactionError,
+    StateQueryError, StateSelector,
   },
   signing::MessageSigningError,
   state::StateResult,
@@ -65,16 +65,26 @@ use super::{
   request::{CallId, Cancellation, Message, MessageId, RequestError, Work},
 };
 
+pub(super) struct WorkerChannels {
+  pub(super) requests: mpsc::Receiver<Work>,
+  pub(super) events: mpsc::UnboundedSender<NodeEvent>,
+  pub(super) schedule: watch::Sender<Option<TimerSchedule>>,
+  pub(super) started: oneshot::Sender<Result<(), NodeStartError>>,
+}
+
 pub(super) fn run(
   io: Handle,
   config: NodeConfig,
-  mut requests: mpsc::Receiver<Work>,
-  events: mpsc::UnboundedSender<NodeEvent>,
-  schedule: watch::Sender<Option<TimerSchedule>>,
-  started: oneshot::Sender<Result<(), NodeStartError>>,
+  channels: WorkerChannels,
   lifecycle: Arc<Lifecycle>,
   state_writer: Arc<super::service::StateWriter>,
 ) -> Result<(), NodeError> {
+  let WorkerChannels {
+    mut requests,
+    events,
+    schedule,
+    started,
+  } = channels;
   let mode = config.mining;
   let filter_idle_timeout = config.filter_idle_timeout;
   let startup = catch_unwind(AssertUnwindSafe(|| {
@@ -446,6 +456,7 @@ impl Worker<'_> {
     let change = Arc::new(change);
     let _ = self.events.send(NodeEvent::HistoryChanged {
       call,
+      network: cip37_network(self.node.runtime().network_id()),
       change: Arc::clone(&change),
     });
     for transaction in inserted {
@@ -474,6 +485,14 @@ pub struct NodeCall<'call, 'worker> {
 }
 
 impl NodeCall<'_, '_> {
+  fn runtime(&self) -> &NodeRuntime {
+    self.worker.node.runtime()
+  }
+
+  fn runtime_mut(&mut self) -> &mut NodeRuntime {
+    self.worker.node.runtime_mut()
+  }
+
   pub(super) fn spawn_state_save(
     &mut self,
     path: PathBuf,
@@ -485,7 +504,7 @@ impl NodeCall<'_, '_> {
 
   /// Active Conflux network ID of this node at the current operation boundary.
   pub fn network_id(&self) -> u64 {
-    self.worker.node.runtime().network_id()
+    self.runtime().network_id()
   }
 
   /// Active CIP-37 address network of this node at the current operation boundary.
@@ -502,7 +521,7 @@ impl NodeCall<'_, '_> {
   }
 
   pub fn accounts(&self, space: Space) -> Vec<Address> {
-    self.worker.node.runtime().accounts(space).collect()
+    self.runtime().accounts(space).collect()
   }
 
   pub fn sign_message(
@@ -510,7 +529,7 @@ impl NodeCall<'_, '_> {
     address: AddressWithSpace,
     message: &[u8],
   ) -> Result<cfxkey::Signature, MessageSigningError> {
-    self.worker.node.runtime().sign_message(address, message)
+    self.runtime().sign_message(address, message)
   }
 
   pub fn sign_typed_data(
@@ -518,13 +537,13 @@ impl NodeCall<'_, '_> {
     address: Address,
     data: &TypedData,
   ) -> Result<cfxkey::Signature, MessageSigningError> {
-    self.worker.node.runtime().sign_typed_data(address, data)
+    self.runtime().sign_typed_data(address, data)
   }
 
   /// Orders one connection observation change against this thread's facts.
   /// The IO consumer applies it before processing any subsequent fact.
   pub fn observation_boundary(&self, request: ObservationRequest) {
-    let runtime = self.worker.node.runtime();
+    let runtime = self.runtime();
     let result = match request {
       ObservationRequest::Chain => Ok(Observation::Chain {
         network: cip37_network(runtime.network_id()),
@@ -548,7 +567,7 @@ impl NodeCall<'_, '_> {
   }
 
   pub fn logs(&self, input: LogFilterInput) -> Result<Vec<LocalizedLogEntry>, LogQueryError> {
-    self.worker.node.runtime().query_logs(input)
+    self.runtime().query_logs(input)
   }
 
   pub fn new_log_filter(&mut self, input: LogFilterInput) -> Result<H128, LogQueryError> {
@@ -592,28 +611,28 @@ impl NodeCall<'_, '_> {
   }
 
   pub fn create_checkpoint(&mut self) -> CheckpointId {
-    self.worker.node.runtime_mut().create_checkpoint()
+    self.runtime_mut().create_checkpoint()
   }
 
   pub fn revert_to_checkpoint_sequence(&mut self, sequence: u64) -> bool {
-    let id = self.worker.node.runtime().checkpoint_id(sequence);
+    let id = self.runtime().checkpoint_id(sequence);
     self.revert_to_checkpoint(id)
   }
 
   pub fn revert_to_checkpoint(&mut self, id: CheckpointId) -> bool {
+    if !self.runtime().has_checkpoint(id) {
+      return false;
+    }
     let old = self
-      .worker
-      .node
       .runtime()
       .pool_transactions()
       .map(|tx| tx.hash())
       .collect::<std::collections::HashSet<_>>();
-    let Some(change) = self.worker.node.runtime_mut().revert_to_checkpoint(id) else {
-      return false;
-    };
+    let change = self
+      .runtime_mut()
+      .revert_to_checkpoint(id)
+      .expect("verified checkpoint remains available on the execution thread");
     let inserted = self
-      .worker
-      .node
       .runtime()
       .pool_transactions()
       .filter(|tx| !old.contains(&tx.hash()))
@@ -635,39 +654,27 @@ impl NodeCall<'_, '_> {
   }
 
   pub fn increase_time(&mut self, increment: u64) -> Result<i64, ProductionTimeError> {
-    self.worker.node.runtime_mut().increase_time(increment)
+    self.runtime_mut().increase_time(increment)
   }
 
   pub fn set_next_block_timestamp(&mut self, timestamp: u64) -> Result<(), ProductionTimeError> {
-    self
-      .worker
-      .node
-      .runtime_mut()
-      .set_next_block_timestamp(timestamp)
+    self.runtime_mut().set_next_block_timestamp(timestamp)
   }
 
   pub fn set_block_timestamp_interval(&mut self, interval: u64) {
-    self
-      .worker
-      .node
-      .runtime_mut()
-      .set_block_timestamp_interval(interval);
+    self.runtime_mut().set_block_timestamp_interval(interval);
   }
 
   pub fn remove_block_timestamp_interval(&mut self) -> bool {
-    self
-      .worker
-      .node
-      .runtime_mut()
-      .remove_block_timestamp_interval()
+    self.runtime_mut().remove_block_timestamp_interval()
   }
 
   pub fn espace_chain_id(&self) -> u32 {
-    self.worker.node.runtime().espace_chain_id()
+    self.runtime().espace_chain_id()
   }
 
   pub fn espace_gas_price(&self) -> U256 {
-    self.worker.node.runtime().espace_gas_price()
+    self.runtime().espace_gas_price()
   }
 
   pub fn espace_fee_history(
@@ -677,44 +684,38 @@ impl NodeCall<'_, '_> {
     reward_percentiles: RewardPercentiles,
   ) -> Result<FeeHistory, FeeQueryError> {
     self
-      .worker
-      .node
       .runtime()
       .espace_fee_history(block_count, newest_block, &reward_percentiles)
   }
 
   pub fn espace_max_priority_fee_per_gas(&self) -> Result<U256, FeeQueryError> {
-    self.worker.node.runtime().espace_max_priority_fee_per_gas()
+    self.runtime().espace_max_priority_fee_per_gas()
   }
 
   pub fn best_block_hash(&self) -> H256 {
-    self.worker.node.runtime().best_block_hash()
+    self.runtime().best_block_hash()
   }
 
   pub fn epoch_height(&self, epoch: EpochSelector) -> u64 {
-    self.worker.node.runtime().epoch_height(epoch)
+    self.runtime().epoch_height(epoch)
   }
 
   pub fn core_epoch_number(&self, epoch: EpochSelector) -> Option<u64> {
-    self.worker.node.runtime().core_epoch_number(epoch)
+    self.runtime().core_epoch_number(epoch)
   }
 
   pub fn core_blocks_by_epoch(
     &self,
     epoch: EpochSelector,
   ) -> Result<Arc<[H256]>, CoreEpochQueryError> {
-    self.worker.node.runtime().core_blocks_by_epoch(epoch)
+    self.runtime().core_blocks_by_epoch(epoch)
   }
 
   pub fn core_skipped_blocks_by_epoch(
     &self,
     epoch: EpochSelector,
   ) -> Result<Arc<[H256]>, CoreEpochQueryError> {
-    self
-      .worker
-      .node
-      .runtime()
-      .core_skipped_blocks_by_epoch(epoch)
+    self.runtime().core_skipped_blocks_by_epoch(epoch)
   }
 
   pub fn espace_balance_at(
@@ -722,11 +723,7 @@ impl NodeCall<'_, '_> {
     address: Address,
     selector: StateSelector,
   ) -> Result<U256, StateQueryError> {
-    self
-      .worker
-      .node
-      .runtime()
-      .espace_balance_at(address, selector)
+    self.runtime().espace_balance_at(address, selector)
   }
 
   pub fn espace_nonce_at(
@@ -734,15 +731,11 @@ impl NodeCall<'_, '_> {
     address: Address,
     selector: StateSelector,
   ) -> Result<U256, StateQueryError> {
-    self
-      .worker
-      .node
-      .runtime()
-      .espace_nonce_at(address, selector)
+    self.runtime().espace_nonce_at(address, selector)
   }
 
   pub fn espace_pending_nonce(&self, address: Address) -> StateResult<U256> {
-    self.worker.node.runtime().espace_pending_nonce(address)
+    self.runtime().espace_pending_nonce(address)
   }
 
   pub fn espace_code_at(
@@ -750,7 +743,7 @@ impl NodeCall<'_, '_> {
     address: Address,
     selector: StateSelector,
   ) -> Result<Arc<Vec<u8>>, StateQueryError> {
-    self.worker.node.runtime().espace_code_at(address, selector)
+    self.runtime().espace_code_at(address, selector)
   }
 
   pub fn espace_storage_at(
@@ -760,8 +753,6 @@ impl NodeCall<'_, '_> {
     selector: StateSelector,
   ) -> Result<H256, StateQueryError> {
     self
-      .worker
-      .node
       .runtime()
       .espace_storage_at(address, position, selector)
   }
@@ -771,18 +762,14 @@ impl NodeCall<'_, '_> {
     selector: EspaceBlockSelector,
     full_transactions: bool,
   ) -> Result<Option<EspaceBlock>, ForkReadError> {
-    self
-      .worker
-      .node
-      .runtime()
-      .espace_block(selector, full_transactions)
+    self.runtime().espace_block(selector, full_transactions)
   }
 
   pub fn espace_transaction_by_hash(
     &self,
     hash: H256,
   ) -> Result<Option<EspaceTransaction>, ForkReadError> {
-    self.worker.node.runtime().espace_transaction_by_hash(hash)
+    self.runtime().espace_transaction_by_hash(hash)
   }
 
   pub fn espace_transaction_by_sender_and_nonce(
@@ -791,8 +778,6 @@ impl NodeCall<'_, '_> {
     nonce: U256,
   ) -> Option<EspaceTransaction> {
     self
-      .worker
-      .node
       .runtime()
       .espace_transaction_by_sender_and_nonce(address, nonce)
   }
@@ -803,8 +788,6 @@ impl NodeCall<'_, '_> {
     index: usize,
   ) -> Result<Option<EspaceTransaction>, ForkReadError> {
     self
-      .worker
-      .node
       .runtime()
       .espace_transaction_by_block_and_index(selector, index)
   }
@@ -813,15 +796,15 @@ impl NodeCall<'_, '_> {
     &self,
     selector: EspaceBlockSelector,
   ) -> Result<Option<EspaceBlockReceipts>, ForkReadError> {
-    self.worker.node.runtime().espace_block_receipts(selector)
+    self.runtime().espace_block_receipts(selector)
   }
 
   pub fn pool_transaction_counts(&self, space: Space) -> StateResult<PoolTransactionCounts> {
-    self.worker.node.runtime().pool_transaction_counts(space)
+    self.runtime().pool_transaction_counts(space)
   }
 
   pub fn pool_content(&self, scope: PoolQueryScope) -> StateResult<PoolContent> {
-    self.worker.node.runtime().pool_content(scope)
+    self.runtime().pool_content(scope)
   }
 
   /// Captures owned pool results before automatic mining or another message can run.
@@ -832,8 +815,6 @@ impl NodeCall<'_, '_> {
     limit: usize,
   ) -> StateResult<AccountPoolTransactions> {
     self
-      .worker
-      .node
       .runtime()
       .pool_account_transactions(address, start_nonce, limit)
   }
@@ -845,13 +826,9 @@ impl NodeCall<'_, '_> {
   /// Propagates remote read failures; an unavailable local receipt never triggers IO.
   pub fn espace_transaction_receipt_by_hash(
     &self,
-    hash: &H256,
+    hash: H256,
   ) -> Result<Option<EspaceReceipt>, ForkReadError> {
-    self
-      .worker
-      .node
-      .runtime()
-      .espace_transaction_receipt_by_hash(hash)
+    self.runtime().espace_transaction_receipt_by_hash(hash)
   }
 
   pub fn submit_raw_transaction(
@@ -859,11 +836,7 @@ impl NodeCall<'_, '_> {
     raw: &[u8],
     space: Space,
   ) -> Result<H256, RuntimeTransactionError> {
-    let hash = self
-      .worker
-      .node
-      .runtime_mut()
-      .submit_raw_transaction(raw, space)?;
+    let hash = self.runtime_mut().submit_raw_transaction(raw, space)?;
     Ok(self.transaction_admitted(hash))
   }
 
@@ -871,18 +844,12 @@ impl NodeCall<'_, '_> {
     &mut self,
     request: TransactionRequest,
   ) -> Result<H256, RuntimeTransactionError> {
-    let hash = self
-      .worker
-      .node
-      .runtime_mut()
-      .submit_transaction_request(request)?;
+    let hash = self.runtime_mut().submit_transaction_request(request)?;
     Ok(self.transaction_admitted(hash))
   }
 
   fn transaction_admitted(&mut self, hash: H256) -> H256 {
     let transaction = self
-      .worker
-      .node
       .runtime()
       .pool_transaction_by_hash(hash)
       .expect("successful admission retains the accepted transaction")
@@ -896,7 +863,7 @@ impl NodeCall<'_, '_> {
     &self,
     request: TransactionRequest,
   ) -> Result<Vec<u8>, RuntimeTransactionError> {
-    self.worker.node.runtime().sign_transaction_request(request)
+    self.runtime().sign_transaction_request(request)
   }
 
   pub fn espace_call(
@@ -905,11 +872,7 @@ impl NodeCall<'_, '_> {
     selector: StateSelector,
     overrides: SimulationOverrides,
   ) -> Result<Vec<u8>, RuntimeSimulationError> {
-    self
-      .worker
-      .node
-      .runtime()
-      .espace_call(request, selector, overrides)
+    self.runtime().espace_call(request, selector, overrides)
   }
 
   pub fn espace_estimate_gas(
@@ -919,8 +882,6 @@ impl NodeCall<'_, '_> {
     overrides: SimulationOverrides,
   ) -> Result<TransactionEstimate, RuntimeSimulationError> {
     self
-      .worker
-      .node
       .runtime()
       .espace_estimate_gas(request, selector, overrides)
   }
@@ -932,8 +893,6 @@ impl NodeCall<'_, '_> {
     overrides: SimulationOverrides,
   ) -> Result<AccessListResult, RuntimeSimulationError> {
     self
-      .worker
-      .node
       .runtime()
       .espace_create_access_list(request, selector, overrides)
   }
@@ -946,8 +905,6 @@ impl NodeCall<'_, '_> {
     tracer: GethTracer,
   ) -> Result<GethTraceOutput, RuntimeSimulationError> {
     self
-      .worker
-      .node
       .runtime()
       .espace_debug_trace_call(request, selector, overrides, tracer)
   }
@@ -958,8 +915,6 @@ impl NodeCall<'_, '_> {
     tracer: GethTracer,
   ) -> Result<GethTraceOutput, RuntimeTraceError> {
     self
-      .worker
-      .node
       .runtime()
       .espace_debug_trace_transaction(tx_hash, tracer)
   }
@@ -969,25 +924,21 @@ impl NodeCall<'_, '_> {
     selector: EspaceBlockSelector,
     tracer: GethTracer,
   ) -> Result<Vec<BlockTraceResult>, RuntimeTraceError> {
-    self
-      .worker
-      .node
-      .runtime()
-      .espace_debug_trace_block(selector, tracer)
+    self.runtime().espace_debug_trace_block(selector, tracer)
   }
 
   pub fn espace_trace_transaction(
     &self,
     tx_hash: H256,
   ) -> Result<Option<Vec<EspaceLocalizedTrace>>, RuntimeTraceError> {
-    self.worker.node.runtime().espace_trace_transaction(tx_hash)
+    self.runtime().espace_trace_transaction(tx_hash)
   }
 
   pub fn espace_trace_block(
     &self,
     selector: EspaceBlockSelector,
   ) -> Result<Option<Vec<EspaceLocalizedTrace>>, RuntimeTraceError> {
-    self.worker.node.runtime().espace_trace_block(selector)
+    self.runtime().espace_trace_block(selector)
   }
 
   pub fn espace_trace_call(
@@ -997,8 +948,6 @@ impl NodeCall<'_, '_> {
     overrides: SimulationOverrides,
   ) -> Result<EspaceTraceCallResults, RuntimeSimulationError> {
     self
-      .worker
-      .node
       .runtime()
       .espace_trace_call(request, selector, overrides)
   }
@@ -1007,21 +956,21 @@ impl NodeCall<'_, '_> {
     &self,
     tx_hash: H256,
   ) -> Result<Option<Vec<CoreLocalizedTrace>>, RuntimeTraceError> {
-    self.worker.node.runtime().core_trace_transaction(tx_hash)
+    self.runtime().core_trace_transaction(tx_hash)
   }
 
   pub fn core_trace_block(
     &self,
     block_hash: H256,
   ) -> Result<Option<Vec<CoreLocalizedTrace>>, RuntimeTraceError> {
-    self.worker.node.runtime().core_trace_block(block_hash)
+    self.runtime().core_trace_block(block_hash)
   }
 
   pub fn core_trace_epoch(
     &self,
     selector: EpochSelector,
   ) -> Result<Option<Vec<CoreLocalizedTrace>>, RuntimeTraceError> {
-    self.worker.node.runtime().core_trace_epoch(selector)
+    self.runtime().core_trace_epoch(selector)
   }
 
   pub fn mine(&mut self, request: MineRequest) -> MiningOutcome {

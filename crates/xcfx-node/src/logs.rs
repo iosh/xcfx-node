@@ -10,7 +10,10 @@ use primitives::{
 };
 use thiserror::Error;
 
-use crate::{chain::EpochRecord, runtime::ChainChange};
+use crate::{
+  chain::EpochRecord,
+  runtime::{ChainChange, ChainChangeReason},
+};
 use xcfx_execution::runtime_transaction::RuntimeTransaction;
 use xcfx_fork::service::ForkReadError;
 
@@ -184,7 +187,10 @@ impl EpochCursor {
       })
       .cloned()
       .collect::<Vec<_>>();
-    if change
+    if change.reason() == ChainChangeReason::Reset {
+      self.last_epoch = change.history().common_ancestor().epoch_height();
+      self.first_reported = None;
+    } else if change
       .history()
       .removed()
       .first()

@@ -33,7 +33,7 @@ use crate::{
   },
 };
 use cfx_statedb::global_params::TOTAL_GLOBAL_PARAMS;
-use cfx_types::{Address, AddressSpaceUtil, AddressWithSpace, H256, Space, U256};
+use cfx_types::{Address, AddressWithSpace, H256, U256};
 use epoch_positions::{ConfirmationDepths, derive_epoch_positions};
 pub(crate) use epoch_positions::{EpochPosition, EpochPositionSource, EpochPositions};
 pub use fees::FeeQueryError;
@@ -581,15 +581,7 @@ impl NodeRuntime {
     globals: [U256; TOTAL_GLOBAL_PARAMS],
     initial_balance: U256,
   ) -> Result<ChainChange, BalanceChangeError> {
-    let allocations = [Space::Native, Space::Ethereum]
-      .into_iter()
-      .flat_map(|space| {
-        self
-          .signing_keys
-          .addresses(space)
-          .map(move |address| (address.with_space(space), initial_balance))
-      })
-      .collect();
+    let allocations = self.signing_keys.allocations(initial_balance);
 
     let initial_view = Arc::new(EpochExecutionView::from_fork(client, globals, allocations)?);
     let next_reset_state = ResetState::Initial(initial_view);
@@ -725,6 +717,10 @@ impl NodeRuntime {
       .head_record()
       .execution_parent()
       .timestamp
+  }
+
+  pub(crate) fn has_checkpoint(&self, checkpoint_id: CheckpointId) -> bool {
+    self.checkpoint(checkpoint_id).is_some()
   }
 
   fn checkpoint(&self, checkpoint_id: CheckpointId) -> Option<&Checkpoint> {
@@ -1044,5 +1040,54 @@ mod tests {
         available: 0
       })
     ));
+  }
+
+  #[test]
+  fn epoch_cursor_retracts_on_rollback_and_resets_across_baselines() {
+    use crate::logs::EpochCursor;
+
+    let (mut runtime, ..) = test_runtime();
+    for step in 1..=5u64 {
+      runtime
+        .produce_and_commit_block(BlockTimestamp::Exact(1_700_000_000 + step))
+        .expect("mine block");
+    }
+    let epochs = runtime.runtime_state.history.epochs().to_vec();
+
+    // 1. Ordinary rollback retracts only reported epochs and preserves earlier history.
+    let mut reported = EpochCursor::new(0);
+    assert!(reported.report(1));
+    assert!(reported.report(2));
+    assert!(reported.report(3));
+    assert!(!reported.report(3));
+
+    let rollback = runtime.rollback(3).expect("rollback to epoch 2");
+    let retracted: Vec<_> = reported
+      .retract(&rollback)
+      .into_iter()
+      .map(|view| view.epoch_height())
+      .collect();
+    assert_eq!(retracted, vec![3]);
+    assert_eq!(reported.next_epoch(), Some(3));
+
+    // 2. Resetting onto a higher baseline retracts previously reported epochs,
+    // jumps last_epoch to the new baseline (even when last_epoch < removed[0]),
+    // and clears first_reported so a subsequent reset does not misreport history.
+    let higher_reset = ChainChange::reset_between(&epochs[0..=2], &epochs[5..=5]);
+    let retracted: Vec<_> = reported
+      .retract(&higher_reset)
+      .into_iter()
+      .map(|view| view.epoch_height())
+      .collect();
+    assert_eq!(retracted, vec![2, 1]);
+    assert_eq!(reported.next_epoch(), Some(6));
+    assert!(reported.retract(&higher_reset).is_empty());
+
+    // 3. A newly installed log cursor starts at latest_state - 1 (< removed[0]);
+    // resetting onto a lower baseline must still align it to the new baseline.
+    let lower_reset = ChainChange::reset_between(&epochs[3..=5], &epochs[0..=0]);
+    let mut installed_before_head = EpochCursor::new(2);
+    assert!(installed_before_head.retract(&lower_reset).is_empty());
+    assert_eq!(installed_before_head.next_epoch(), Some(1));
   }
 }

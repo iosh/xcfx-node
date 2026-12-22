@@ -89,16 +89,21 @@ impl ForkOptions {
   }
 
   fn validate(&self) -> Result<(), ConfigError> {
-    for (field, url) in [
-      ("core_url", &self.core_url),
-      ("espace_url", &self.espace_url),
-    ] {
-      if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-        return Err(ConfigError::InvalidForkEndpoint { field });
-      }
-    }
-    Ok(())
+    validate_fork_endpoints(&self.core_url, &self.espace_url)
+      .map_err(|field| ConfigError::InvalidForkEndpoint { field })
   }
+}
+
+pub(crate) fn validate_fork_endpoints(
+  core_url: &Url,
+  espace_url: &Url,
+) -> Result<(), &'static str> {
+  for (field, url) in [("core_url", core_url), ("espace_url", espace_url)] {
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+      return Err(field);
+    }
+  }
+  Ok(())
 }
 
 /// Parsed instance configuration. Transport listeners have their own configuration.

@@ -217,14 +217,20 @@ impl Filters {
             }
           }
         }
-        // The rewind can cross the installation position or happen repeatedly
-        // before a poll. Core needs the first epoch of that rewound suffix,
-        // including epochs preceding the first result this filter reported.
-        let reverted_from = (!removed.is_empty()).then(|| {
-          cursor
-            .next_epoch()
-            .expect("a cursor with retracted epochs has a successor")
-        });
+        // The rewind can cross the installation position, happen repeatedly
+        // before a poll, or reset onto a higher baseline. Core needs the first
+        // retracted epoch so clients discard every previously observed result
+        // that is no longer on the active chain.
+        let reverted_from =
+          removed
+            .iter()
+            .map(|view| view.epoch_height())
+            .min()
+            .map(|min_removed| {
+              cursor
+                .next_epoch()
+                .map_or(min_removed, |next| next.min(min_removed))
+            });
         let mut removed_logs = Vec::new();
         if filter.space == Space::Ethereum {
           for view in removed.iter() {
@@ -247,6 +253,9 @@ impl Filters {
   }
 
   pub(super) fn chain_changed(&mut self, change: &ChainChange) {
+    if self.entries.is_empty() {
+      return;
+    }
     self.evict();
     for filter in self.entries.values_mut() {
       match &mut filter.kind {
@@ -262,6 +271,9 @@ impl Filters {
   }
 
   pub(super) fn transaction_inserted(&mut self, transaction: &RuntimeTransaction) {
+    if self.entries.is_empty() {
+      return;
+    }
     self.evict();
     for filter in self.entries.values_mut() {
       match &mut filter.kind {

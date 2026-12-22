@@ -30,7 +30,7 @@ use std::{
 
 use cfx_parameters::genesis::GENESIS_ACCOUNT_ADDRESS;
 use cfx_statedb::global_params::TOTAL_GLOBAL_PARAMS;
-use cfx_types::{AddressSpaceUtil, AddressWithSpace, H256, Space, U256};
+use cfx_types::{AddressWithSpace, H256, U256};
 use reqwest::Url;
 use thiserror::Error;
 use tokio::{
@@ -40,7 +40,7 @@ use tokio::{
 };
 
 use crate::{
-  config::{ConfigError, ForkOptions, NodeConfig},
+  config::{ConfigError, ForkOptions, NodeConfig, validate_fork_endpoints},
   genesis::{GenesisError, GenesisHeaderInput},
   pos::GenesisPosDefinition,
   production_environment::{
@@ -221,6 +221,8 @@ pub struct ResetForkRequest {
 pub enum ResetError {
   #[error("fork endpoints are required when resetting a non-forked node")]
   MissingForkEndpoints,
+  #[error("fork {field} must be an HTTP or HTTPS endpoint with a host")]
+  InvalidForkEndpoint { field: &'static str },
   #[error("fork HTTP client construction failed")]
   HttpClient(#[source] reqwest::Error),
   #[error("fork loading: {0}")]
@@ -381,14 +383,7 @@ impl Node {
     let balance = config.accounts.balance;
     let signing_keys = config.accounts.source.build_signing_keys()?;
     let allocations = if loaded.is_none() {
-      [Space::Native, Space::Ethereum]
-        .into_iter()
-        .flat_map(|space| {
-          signing_keys
-            .addresses(space)
-            .map(move |address| (address.with_space(space), balance))
-        })
-        .collect()
+      signing_keys.allocations(balance)
     } else {
       BTreeMap::new()
     };
@@ -641,7 +636,11 @@ impl Node {
 
   fn reset_to_fork(&mut self, request: ResetForkRequest) -> Result<ChainChange, ResetError> {
     let (core_url, espace_url) = match request.endpoints {
-      Some(endpoints) => endpoints,
+      Some((core_url, espace_url)) => {
+        validate_fork_endpoints(&core_url, &espace_url)
+          .map_err(|field| ResetError::InvalidForkEndpoint { field })?;
+        (core_url, espace_url)
+      }
       None => self
         .fork_reset
         .endpoints

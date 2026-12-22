@@ -582,10 +582,12 @@ fn run_io<F, Fut>(
             worker::run(
               worker_io,
               config,
-              receiver,
-              events,
-              schedule,
-              started,
+              worker::WorkerChannels {
+                requests: receiver,
+                events,
+                schedule,
+                started,
+              },
               Arc::clone(&worker_lifecycle),
               writer,
             )
@@ -748,5 +750,85 @@ mod tests {
       handle.info().await,
       Err(RequestError::Node(NodeError::Closed))
     ));
+  }
+
+  #[tokio::test(flavor = "current_thread")]
+  async fn host_boundaries_guard_invalid_inputs_and_preserve_errors() {
+    use cfx_types::{H256, Space};
+    use primitives::filter::{LogFilter, LogFilterParams};
+    use reqwest::Url;
+
+    use crate::{
+      ForkEpoch, NodeStatus, ResetError, ResetForkRequest, StateControlError,
+      logs::{LogFilterInput, LogQueryError},
+    };
+
+    let config = NodeConfig {
+      max_state_controls: 0,
+      ..NodeConfig::default()
+    };
+    let node = NodeService::start(config)
+      .await
+      .expect("embedded node starts");
+    let handle = node.handle();
+
+    let empty_hash_filter = LogFilter::BlockHashLogFilter {
+      block_hashes: Vec::new(),
+      params: LogFilterParams {
+        space: Space::Ethereum,
+        ..Default::default()
+      },
+    };
+    let multi_hash_filter = LogFilter::BlockHashLogFilter {
+      block_hashes: vec![H256::from_low_u64_be(1), H256::from_low_u64_be(2)],
+      params: LogFilterParams {
+        space: Space::Ethereum,
+        ..Default::default()
+      },
+    };
+
+    let (empty_err, multi_err, fork_err, control_err, stale_revert) = handle
+      .call(move |node| {
+        let empty_err = node
+          .logs(LogFilterInput::from(empty_hash_filter))
+          .expect_err("empty eSpace blockHash filter must fail cleanly");
+        let multi_err = node
+          .logs(LogFilterInput::from(multi_hash_filter))
+          .expect_err("multi-hash eSpace blockHash filter must fail cleanly");
+        let fork_err = node
+          .reset_to_fork(ResetForkRequest {
+            endpoints: Some((
+              Url::parse("ws://127.0.0.1:12537").expect("valid URL syntax"),
+              Url::parse("http://127.0.0.1:8545").expect("valid URL syntax"),
+            )),
+            epoch: ForkEpoch::LatestState,
+          })
+          .expect_err("non-HTTP fork endpoint must be rejected before connecting");
+        let control_err = node
+          .set_balance(Address::from([0x11; 20]).with_native_space(), U256::from(1))
+          .expect_err("zero capacity rejects state control");
+        let checkpoint = node.create_checkpoint();
+        assert!(node.revert_to_checkpoint(checkpoint));
+        let stale_revert = node.revert_to_checkpoint(checkpoint);
+        (empty_err, multi_err, fork_err, control_err, stale_revert)
+      })
+      .await
+      .expect("worker stays healthy after invalid inputs");
+
+    assert_eq!(handle.status(), NodeStatus::Ready);
+    assert!(matches!(empty_err, LogQueryError::Filter(_)));
+    assert!(matches!(multi_err, LogQueryError::Filter(_)));
+    assert!(matches!(
+      fork_err,
+      ResetError::InvalidForkEndpoint { field: "core_url" }
+    ));
+    assert!(matches!(control_err, StateControlError::Preparation(_)));
+    assert!(
+      control_err.to_string().contains("limit"),
+      "preparation error should surface its underlying cause: {control_err}"
+    );
+    assert!(!stale_revert);
+
+    node.close().await.expect("embedded node closes");
   }
 }

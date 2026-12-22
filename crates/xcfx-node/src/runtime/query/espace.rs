@@ -190,25 +190,25 @@ impl NodeRuntime {
   /// Pool entries and unavailable local receipts never fall back to remote IO.
   pub(crate) fn espace_transaction_receipt_by_hash(
     &self,
-    hash: &H256,
+    hash: H256,
   ) -> Result<Option<EspaceReceipt>, ForkReadError> {
-    if self.pool_transaction_by_hash(*hash).is_some() {
+    if self.pool_transaction_by_hash(hash).is_some() {
       return Ok(None);
     }
     let history = &self.runtime_state.history;
-    if let Some(transaction) = history.mined_espace_transaction_by_hash(hash) {
+    if let Some(transaction) = history.mined_espace_transaction_by_hash(&hash) {
       return Ok(
         (transaction.block().epoch_height() <= history.latest_state_height())
           .then_some(EspaceReceipt::Local(transaction)),
       );
     }
-    if history.contains_mined_transaction(hash) {
+    if history.contains_mined_transaction(&hash) {
       return Ok(None);
     }
     match self.reset_state.origin_record().fork_client() {
       Some(client) => Ok(
         client
-          .espace_receipt_by_hash(*hash)?
+          .espace_receipt_by_hash(hash)?
           .map(EspaceReceipt::Fork),
       ),
       None => Ok(None),

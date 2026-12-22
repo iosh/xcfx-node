@@ -31,8 +31,6 @@ impl NodeCall<'_, '_> {
       .iter()
       .map(|hash| {
         self
-          .worker
-          .node
           .runtime()
           .pool_transaction_by_hash(*hash)
           .expect("a reinserted transaction remains in the published pool")
@@ -50,7 +48,7 @@ impl NodeCall<'_, '_> {
     timestamp: Option<u64>,
     space: Space,
   ) -> Result<H256, ReorgError> {
-    let registration = self.worker.node.runtime_mut().create_branch_block(
+    let registration = self.runtime_mut().create_branch_block(
       BranchBlockRequest {
         parent,
         referees,
@@ -73,12 +71,12 @@ impl NodeCall<'_, '_> {
   }
 
   pub fn switch_pivot(&mut self, pivot: H256) -> Result<Arc<ChainChange>, ReorgError> {
-    let change = self.worker.node.runtime_mut().switch_pivot(pivot)?;
+    let change = self.runtime_mut().switch_pivot(pivot)?;
     Ok(self.publish_chain_change(change))
   }
 
   pub fn rollback(&mut self, depth: u64) -> Result<(), ReorgError> {
-    let change = self.worker.node.runtime_mut().rollback(depth)?;
+    let change = self.runtime_mut().rollback(depth)?;
     self.publish_chain_change(change);
     Ok(())
   }
@@ -121,11 +119,7 @@ impl NodeCall<'_, '_> {
   }
 
   pub fn mine_with_referees(&mut self, referees: Vec<H256>) -> Result<H256, ReorgError> {
-    let outcome = self
-      .worker
-      .node
-      .runtime_mut()
-      .mine_with_referees(referees)?;
+    let outcome = self.runtime_mut().mine_with_referees(referees)?;
     let hash = outcome.change.history().new_head().epoch_id();
     self.worker.committed(MiningCause::Manual(self.id), outcome);
     Ok(hash)

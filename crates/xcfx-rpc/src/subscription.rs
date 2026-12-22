@@ -231,6 +231,18 @@ pub(super) enum SubscriptionEvents {
 }
 
 impl SubscriptionEvents {
+  pub(super) fn set_network(&mut self, network: Network) {
+    match self {
+      Self::CoreHeads { network: current }
+      | Self::Logs {
+        network: current, ..
+      } => {
+        *current = network;
+      }
+      Self::EspaceHeads { .. } | Self::Epochs { .. } | Self::Pending(_) => {}
+    }
+  }
+
   /// Returning false terminates only this subscription and releases its queue.
   pub(super) fn chain_changed(
     &mut self,
@@ -281,8 +293,14 @@ impl SubscriptionEvents {
         let removed = cursor.retract(change);
         match filter.space {
           Space::Native => {
-            if !removed.is_empty() {
-              let revert_to = change.history().common_ancestor().epoch_height();
+            if let Some(min_removed) = removed.iter().map(|view| view.epoch_height()).min() {
+              // On a reset onto a higher baseline, common_ancestor is the new
+              // baseline height rather than a predecessor of the old suffix.
+              let revert_to = change
+                .history()
+                .common_ancestor()
+                .epoch_height()
+                .min(min_removed.saturating_sub(1));
               if !emit(json!({ "revertTo": U256::from(revert_to) })) {
                 return false;
               }
