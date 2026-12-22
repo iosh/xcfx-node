@@ -42,7 +42,7 @@ pub enum NodeEvent {
   /// A newly registered detached block; it has no selected execution position yet.
   BlockAccepted {
     call: CallId,
-    block: Arc<RuntimeBlock>,
+    block: RuntimeBlock,
   },
   Committed {
     cause: MiningCause,

@@ -1,9 +1,6 @@
 //! Known local block topology and deterministic epoch execution plans.
 
-use std::{
-  collections::{BinaryHeap, HashMap, HashSet},
-  sync::Arc,
-};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use cfx_parameters::consensus_internal::EPOCH_EXECUTED_BLOCK_BOUND;
 use cfx_types::{H256, U512};
@@ -24,13 +21,15 @@ pub enum GraphError {
   UnsupportedPosReference,
   #[error("local block production supports only blame-zero headers")]
   UnsupportedBlame,
+  #[error("local block production supports only nonadaptive headers")]
+  UnsupportedAdaptive,
 }
 
 /// A fixed origin and immutable blocks; choosing a pivot is a separate operation.
 #[derive(Clone)]
 pub(crate) struct BlockGraph {
   origin: BlockParent,
-  blocks: OrdMap<H256, Arc<RuntimeBlock>>,
+  blocks: OrdMap<H256, RuntimeBlock>,
 }
 
 pub(crate) struct OrderedEpoch {
@@ -47,10 +46,10 @@ impl BlockGraph {
   }
 
   pub(crate) fn blocks(&self) -> impl Iterator<Item = &RuntimeBlock> {
-    self.blocks.values().map(Arc::as_ref)
+    self.blocks.values()
   }
 
-  pub(crate) fn block(&self, hash: &H256) -> Option<&Arc<RuntimeBlock>> {
+  pub(crate) fn block(&self, hash: &H256) -> Option<&RuntimeBlock> {
     self.blocks.get(hash)
   }
 
@@ -83,6 +82,9 @@ impl BlockGraph {
     if header.blame() != 0 {
       return Err(GraphError::UnsupportedBlame);
     }
+    if header.adaptive() {
+      return Err(GraphError::UnsupportedAdaptive);
+    }
     let mut predecessors = HashSet::from([parent.hash]);
     for referee in header.referee_hashes() {
       self.parent_input(*referee)?;
@@ -90,7 +92,7 @@ impl BlockGraph {
         return Err(GraphError::DuplicateReference);
       }
     }
-    self.blocks.insert(hash, Arc::new(block));
+    self.blocks.insert(hash, block);
     Ok(true)
   }
 
@@ -125,6 +127,12 @@ impl BlockGraph {
       past.contains(parent),
       "execution history for pivot {pivot:?} must include parent {parent:?}",
     );
+    if pivot_block.header().referee_hashes().is_empty() {
+      return OrderedEpoch {
+        blocks: vec![pivot_block.clone()],
+        skipped: Vec::new(),
+      };
+    }
     let mut pending = pivot_block.header().referee_hashes().clone();
     let mut members = HashSet::new();
     while let Some(hash) = pending.pop() {
@@ -173,11 +181,11 @@ impl BlockGraph {
     OrderedEpoch {
       blocks: blocks
         .into_iter()
-        .map(|hash| self.blocks[&hash].as_ref().clone())
+        .map(|hash| self.blocks[&hash].clone())
         .collect(),
       skipped: order
         .into_iter()
-        .map(|hash| self.blocks[&hash].as_ref().clone())
+        .map(|hash| self.blocks[&hash].clone())
         .collect(),
     }
   }
@@ -331,5 +339,108 @@ impl BlockGraph {
       .collect::<Vec<_>>();
     tips.push(pivot);
     self.retain_ancestors(tips);
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use cfx_types::{Address, SpaceMap, U256};
+  use primitives::{BlockHeaderBuilder, Cip112TransitionHeight};
+
+  fn test_block(
+    parent_hash: H256,
+    height: u64,
+    referees: Vec<H256>,
+    adaptive: bool,
+    difficulty: u64,
+    nonce: u64,
+  ) -> RuntimeBlock {
+    let header = BlockHeaderBuilder::new()
+      .with_parent_hash(parent_hash)
+      .with_height(height)
+      .with_timestamp(height)
+      .with_author(Address::zero())
+      .with_difficulty(U256::from(difficulty))
+      .with_adaptive(adaptive)
+      .with_gas_limit(U256::from(30_000_000u64))
+      .with_referee_hashes(referees)
+      .with_nonce(U256::from(nonce))
+      .with_pos_reference(Some(H256::zero()))
+      .with_base_price(Some(SpaceMap::default()))
+      .build_with_cip112(Cip112TransitionHeight::new(0));
+    RuntimeBlock::from_restored(header, Vec::new(), true).expect("empty standard block")
+  }
+
+  #[test]
+  fn graph_validates_headers_and_orders_referees_deterministically() {
+    let origin = BlockParent {
+      hash: H256::from_low_u64_be(1),
+      height: 0,
+      timestamp: 0,
+      author: Address::zero(),
+      gas_limit: U256::from(30_000_000u64),
+      base_price: Some(SpaceMap::default()),
+      pos_reference: H256::zero(),
+    };
+    let mut graph = BlockGraph::new(origin);
+
+    // Reject adaptive headers at insertion before reward anticone calculation can see them.
+    let adaptive_block = test_block(origin.hash, 1, Vec::new(), true, 1, 0);
+    assert!(matches!(
+      graph.insert(adaptive_block),
+      Err(GraphError::UnsupportedAdaptive)
+    ));
+
+    // Linear fast path without referees returns only the pivot and no skipped blocks.
+    let pivot1 = test_block(origin.hash, 1, Vec::new(), false, 2, 1);
+    let side_a = test_block(origin.hash, 1, Vec::new(), false, 3, 2);
+    let side_b = test_block(origin.hash, 1, Vec::new(), false, 5, 3);
+    assert!(graph.insert(pivot1.clone()).expect("insert pivot1"));
+    assert!(graph.insert(side_a.clone()).expect("insert side_a"));
+    assert!(graph.insert(side_b.clone()).expect("insert side_b"));
+
+    let mut past = HashSet::from([origin.hash]);
+    let epoch1 = graph.ordered_epoch(pivot1.hash(), &past);
+    assert_eq!(
+      epoch1
+        .blocks
+        .iter()
+        .map(RuntimeBlock::hash)
+        .collect::<Vec<_>>(),
+      vec![pivot1.hash()]
+    );
+    assert!(epoch1.skipped.is_empty());
+    past.insert(pivot1.hash());
+
+    // Multi-block epoch orders unrelated side blocks by ascending hash before the pivot.
+    let pivot2 = test_block(
+      pivot1.hash(),
+      2,
+      vec![side_a.hash(), side_b.hash()],
+      false,
+      2,
+      4,
+    );
+    assert!(graph.insert(pivot2.clone()).expect("insert pivot2"));
+
+    let epoch2 = graph.ordered_epoch(pivot2.hash(), &past);
+    let mut expected_sides = vec![side_a.hash(), side_b.hash()];
+    expected_sides.sort();
+    expected_sides.push(pivot2.hash());
+    assert_eq!(
+      epoch2
+        .blocks
+        .iter()
+        .map(RuntimeBlock::hash)
+        .collect::<Vec<_>>(),
+      expected_sides
+    );
+
+    // Anticone of pivot1 within past(pivot2) contains exactly side_a (3) and side_b (5).
+    let anticone = graph.reward_anticone_difficulty(pivot1.hash(), pivot2.hash(), |hash| {
+      *hash == origin.hash || *hash == pivot1.hash()
+    });
+    assert_eq!(anticone, U512::from(8u64));
   }
 }

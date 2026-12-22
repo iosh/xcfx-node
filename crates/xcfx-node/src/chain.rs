@@ -725,7 +725,12 @@ impl MinedBlockView {
   }
 
   pub fn epoch_base_price(&self) -> Option<cfx_types::SpaceMap<U256>> {
-    self.epoch.execution_parent().base_price
+    self
+      .epoch
+      .local_artifacts()
+      .pivot_runtime_block()
+      .header()
+      .base_price()
   }
 
   fn core_transaction_indices(&self) -> &[usize] {

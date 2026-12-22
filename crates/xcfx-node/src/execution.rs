@@ -15,8 +15,9 @@ use cfx_executor::{
 use xcfx_state::State;
 
 use cfx_parameters::consensus::TRANSACTION_DEFAULT_EPOCH_BOUND;
-use cfx_types::{H256, U256};
+use cfx_types::{H256, SpaceMap, U256};
 use cfx_vm_types::{Env, Spec};
+use primitives::block::BlockHeight;
 use rlp::Encodable;
 use thiserror::Error;
 
@@ -24,7 +25,7 @@ use crate::{
   block_producer::{BlockParent, RuntimeBlock},
   chain::EpochBlock,
   mpt::indexed_mpt_root,
-  pos::PosContext,
+  pos::{PosContext, PosEnvInput},
   rewards::{PendingRewardSettlement, RewardSettlementError, SettledEpochReward},
   state::{CommittedStateVersion, StateCandidate, StateError, StateResult, StateVersion},
 };
@@ -243,6 +244,92 @@ fn execute_runtime_transaction(
   execute_runtime_transaction_with_observer(state, env, machine, spec, transaction, ())
 }
 
+/// Shared parent and state inputs for executing or replaying one local epoch.
+pub(crate) struct EpochExecutionContext<'a> {
+  pub(crate) machine: &'a Machine,
+  pub(crate) parent_block: &'a BlockParent,
+  pub(crate) parent_state: &'a CommittedStateVersion,
+  pub(crate) execution_state: &'a Arc<StateVersion>,
+  pub(crate) parent_pos_context: &'a PosContext,
+  pub(crate) start_block_number: BlockNumber,
+}
+
+struct EpochExecutionParams {
+  epoch_height: BlockHeight,
+  epoch_timestamp: u64,
+  pos_env: PosEnvInput,
+  base_gas_price: SpaceMap<U256>,
+  burnt_gas_price: SpaceMap<U256>,
+}
+
+impl EpochExecutionParams {
+  fn prepare(
+    ctx: &EpochExecutionContext<'_>,
+    pivot: &RuntimeBlock,
+    state: &mut State<'_>,
+  ) -> StateResult<Self> {
+    let pos_env = ctx
+      .parent_pos_context
+      .env_input(&ctx.parent_block.pos_reference)
+      .expect("the parent PoS context must resolve its reference");
+
+    for (slot, hash) in
+      genesis_hash_storage_entries(ctx.machine, ctx.parent_block, &ctx.parent_state.version)
+    {
+      state.set_system_storage(slot.into(), hash)?;
+    }
+
+    before_epoch_execution(state, ctx.machine, protocol_block(pivot).as_ref())?;
+
+    let base_gas_price = pivot.header().base_price().unwrap_or_default();
+    let burnt_gas_price = base_gas_price.map_all(|price| state.burnt_gas_price(price));
+
+    Ok(Self {
+      epoch_height: pivot.header().height(),
+      epoch_timestamp: pivot.header().timestamp(),
+      pos_env,
+      base_gas_price,
+      burnt_gas_price,
+    })
+  }
+
+  fn block_env(
+    &self,
+    machine: &Machine,
+    block_number: BlockNumber,
+    header: &primitives::BlockHeader,
+    last_hash: H256,
+  ) -> Env {
+    Env {
+      chain_id: machine.params().chain_id_map(self.epoch_height),
+      number: block_number,
+      author: *header.author(),
+      timestamp: self.epoch_timestamp,
+      difficulty: *header.difficulty(),
+      gas_limit: *header.gas_limit(),
+      last_hash,
+      accumulated_gas_used: U256::zero(),
+      epoch_height: self.epoch_height,
+      pos_view: Some(self.pos_env.pos_view),
+      finalized_epoch: Some(self.pos_env.finalized_epoch),
+      transaction_epoch_bound: TRANSACTION_DEFAULT_EPOCH_BOUND,
+      base_gas_price: self.base_gas_price,
+      burnt_gas_price: self.burnt_gas_price,
+      transaction_hash: H256::zero(),
+    }
+  }
+}
+
+fn apply_post_tx_updates(state: &mut State<'_>, spec: &Spec, outcome: &ExecutionOutcome) {
+  state.update_state_post_tx_execution(!spec.cip645.fix_eip1153);
+  if let Some(burnt_fee) = outcome
+    .try_as_executed()
+    .and_then(|executed| executed.burnt_fee)
+  {
+    state.burn_by_cip1559(burnt_fee);
+  }
+}
+
 /// Executes the graph's ordered blocks in one private state candidate.
 ///
 /// The pivot is last. Its parent supplies the execution identity, while
@@ -253,12 +340,7 @@ fn execute_runtime_transaction(
 ///
 /// Any database or protocol-transition error discards the whole epoch.
 pub(crate) fn execute_ordered_epoch(
-  machine: &Machine,
-  parent_block: &BlockParent,
-  parent_state: &CommittedStateVersion,
-  execution_state: &Arc<StateVersion>,
-  parent_pos_context: &PosContext,
-  start_block_number: BlockNumber,
+  ctx: EpochExecutionContext<'_>,
   ordered_blocks: Vec<RuntimeBlock>,
   deferred_state_validity: DeferredStateValidity,
   pending_reward: Option<PendingRewardSettlement>,
@@ -267,92 +349,58 @@ pub(crate) fn execute_ordered_epoch(
     .last()
     .expect("an ordered epoch contains its pivot");
   assert_eq!(
-    parent_state.epoch_id, parent_block.hash,
+    ctx.parent_state.epoch_id, ctx.parent_block.hash,
     "the parent state must belong to the execution parent"
   );
   assert_eq!(
     *pivot.header().parent_hash(),
-    parent_block.hash,
+    ctx.parent_block.hash,
     "the pivot must extend the execution parent"
   );
   assert_eq!(
     pivot.header().height(),
-    parent_block.height + 1,
+    ctx.parent_block.height + 1,
     "the pivot must advance the epoch height"
   );
 
-  let pos_env = parent_pos_context
-    .env_input(&parent_block.pos_reference)
-    .expect("the parent PoS context must resolve its reference");
-  let epoch_height = pivot.header().height();
-  let epoch_timestamp = pivot.header().timestamp();
   let epoch_id = pivot.hash();
   let mut candidate = StateCandidate::for_next_epoch(
-    Arc::clone(execution_state),
-    parent_state.epoch_id,
-    parent_block.height,
+    Arc::clone(ctx.execution_state),
+    ctx.parent_state.epoch_id,
+    ctx.parent_block.height,
   );
   let mut state = candidate.open_state()?;
-
-  for (slot, hash) in genesis_hash_storage_entries(machine, parent_block, &parent_state.version) {
-    state.set_system_storage(slot.into(), hash)?;
-  }
-
-  before_epoch_execution(&mut state, machine, protocol_block(pivot).as_ref())?;
-
-  let base_gas_price = pivot.header().base_price().unwrap_or_default();
-  let burnt_gas_price = base_gas_price.map_all(|price| state.burnt_gas_price(price));
+  let epoch_params = EpochExecutionParams::prepare(&ctx, pivot, &mut state)?;
   let mut executed_blocks = Vec::with_capacity(ordered_blocks.len());
-  let mut last_hash = parent_block.hash;
+  let mut last_hash = ctx.parent_block.hash;
 
   for (index, runtime_block) in ordered_blocks.into_iter().enumerate() {
     assert_eq!(
       *runtime_block.header().pos_reference(),
-      Some(parent_block.pos_reference),
+      Some(ctx.parent_block.pos_reference),
       "ordered execution requires a stable PoS reference",
     );
-    let block_number = start_block_number
+    let block_number = ctx
+      .start_block_number
       .checked_add(index as u64)
       .expect("a prepared epoch must fit the Core block number range");
     let secondary_reward = before_block_execution(
       &mut state,
-      machine,
+      ctx.machine,
       block_number,
       protocol_block(&runtime_block).as_ref(),
     )?;
-    let header = runtime_block.header();
-    let mut env = Env {
-      chain_id: machine.params().chain_id_map(epoch_height),
-      number: block_number,
-      author: *header.author(),
-      timestamp: epoch_timestamp,
-      difficulty: *header.difficulty(),
-      gas_limit: *header.gas_limit(),
-      last_hash,
-      accumulated_gas_used: U256::zero(),
-      epoch_height,
-      pos_view: Some(pos_env.pos_view),
-      finalized_epoch: Some(pos_env.finalized_epoch),
-      transaction_epoch_bound: TRANSACTION_DEFAULT_EPOCH_BOUND,
-      base_gas_price,
-      burnt_gas_price,
-      transaction_hash: H256::zero(),
-    };
-    let spec = machine.spec(block_number, epoch_height);
+    let mut env =
+      epoch_params.block_env(ctx.machine, block_number, runtime_block.header(), last_hash);
+    let spec = ctx.machine.spec(block_number, epoch_params.epoch_height);
     let mut receipts = Vec::with_capacity(runtime_block.transactions().len());
     let mut execution_errors = Vec::with_capacity(runtime_block.transactions().len());
     let mut dispositions = Vec::with_capacity(runtime_block.transactions().len());
 
     for transaction in runtime_block.transactions() {
       env.transaction_hash = transaction.hash();
-      let outcome = execute_runtime_transaction(&mut state, &env, machine, &spec, transaction)?;
-      state.update_state_post_tx_execution(!spec.cip645.fix_eip1153);
-      if let Some(burnt_fee) = outcome
-        .try_as_executed()
-        .and_then(|executed| executed.burnt_fee)
-      {
-        state.burn_by_cip1559(burnt_fee);
-      }
+      let outcome = execute_runtime_transaction(&mut state, &env, ctx.machine, &spec, transaction)?;
+      apply_post_tx_updates(&mut state, &spec, &outcome);
       dispositions.push(TransactionExecutionDisposition::from_outcome(&outcome));
       execution_errors.push(outcome.error_message());
       receipts.push(outcome.make_receipt(&mut env.accumulated_gas_used, &spec));
@@ -377,10 +425,13 @@ pub(crate) fn execute_ordered_epoch(
 
   let settled_reward = pending_reward
     .map(|pending| {
-      let end_block_number = start_block_number
+      let end_block_number = ctx
+        .start_block_number
         .checked_add(executed_blocks.len() as u64 - 1)
         .expect("a prepared epoch has a representable final block number");
-      let reward_spec = machine.spec(end_block_number, epoch_height);
+      let reward_spec = ctx
+        .machine
+        .spec(end_block_number, epoch_params.epoch_height);
       pending.settle(&mut state, &reward_spec)
     })
     .transpose()?;
@@ -400,11 +451,11 @@ pub(crate) fn execute_ordered_epoch(
   };
   Ok((
     ExecutedEpoch {
-      start_block_number,
+      start_block_number: ctx.start_block_number,
       blocks: executed_blocks,
       state: CommittedStateVersion { epoch_id, version },
       commitment,
-      pos_context: parent_pos_context.clone(),
+      pos_context: ctx.parent_pos_context.clone(),
       deferred_state_validity,
       settled_reward,
     },
@@ -434,17 +485,6 @@ pub(crate) enum ReplayTarget {
   CoreBlock { block_index: usize },
 }
 
-/// Inputs required to replay a committed local epoch without mutating chain state.
-pub(crate) struct EpochReplayContext<'a> {
-  pub(crate) machine: &'a Machine,
-  pub(crate) parent_block: &'a BlockParent,
-  pub(crate) parent_state: &'a CommittedStateVersion,
-  pub(crate) execution_state: &'a Arc<StateVersion>,
-  pub(crate) parent_pos_context: &'a PosContext,
-  pub(crate) start_block_number: BlockNumber,
-  pub(crate) ordered_blocks: &'a [EpochBlock],
-}
-
 /// Neutral trace produced for one replayed transaction.
 pub(crate) struct ReplayedTrace {
   pub(crate) block_hash: H256,
@@ -459,21 +499,14 @@ pub(crate) struct ReplayedTrace {
 /// Replays a committed local epoch against an isolated state candidate to collect
 /// neutral `ExecutionTrace`s without mutating chain state or writing MPT commits.
 pub(crate) fn replay_epoch_traces(
-  ctx: EpochReplayContext<'_>,
+  ctx: EpochExecutionContext<'_>,
+  ordered_blocks: &[EpochBlock],
   target: ReplayTarget,
 ) -> StateResult<Vec<ReplayedTrace>> {
-  let pivot = ctx
-    .ordered_blocks
+  let pivot = ordered_blocks
     .last()
     .expect("an executed epoch contains its pivot")
     .runtime_block();
-
-  let pos_env = ctx
-    .parent_pos_context
-    .env_input(&ctx.parent_block.pos_reference)
-    .expect("the parent PoS context must resolve its reference");
-  let epoch_height = pivot.header().height();
-  let epoch_timestamp = pivot.header().timestamp();
 
   let mut candidate = StateCandidate::for_next_epoch(
     Arc::clone(ctx.execution_state),
@@ -481,21 +514,11 @@ pub(crate) fn replay_epoch_traces(
     ctx.parent_block.height,
   );
   let mut state = candidate.open_state()?;
-
-  for (slot, hash) in
-    genesis_hash_storage_entries(ctx.machine, ctx.parent_block, &ctx.parent_state.version)
-  {
-    state.set_system_storage(slot.into(), hash)?;
-  }
-
-  before_epoch_execution(&mut state, ctx.machine, protocol_block(pivot).as_ref())?;
-
-  let base_gas_price = pivot.header().base_price().unwrap_or_default();
-  let burnt_gas_price = base_gas_price.map_all(|price| state.burnt_gas_price(price));
+  let epoch_params = EpochExecutionParams::prepare(&ctx, pivot, &mut state)?;
   let mut last_hash = ctx.parent_block.hash;
   let mut results = Vec::new();
 
-  for (block_index, epoch_block) in ctx.ordered_blocks.iter().enumerate() {
+  for (block_index, epoch_block) in ordered_blocks.iter().enumerate() {
     let runtime_block = epoch_block.runtime_block();
     let block_number = ctx
       .start_block_number
@@ -509,25 +532,9 @@ pub(crate) fn replay_epoch_traces(
       protocol_block(runtime_block).as_ref(),
     )?;
 
-    let header = runtime_block.header();
-    let mut env = Env {
-      chain_id: ctx.machine.params().chain_id_map(epoch_height),
-      number: block_number,
-      author: *header.author(),
-      timestamp: epoch_timestamp,
-      difficulty: *header.difficulty(),
-      gas_limit: *header.gas_limit(),
-      last_hash,
-      accumulated_gas_used: U256::zero(),
-      epoch_height,
-      pos_view: Some(pos_env.pos_view),
-      finalized_epoch: Some(pos_env.finalized_epoch),
-      transaction_epoch_bound: TRANSACTION_DEFAULT_EPOCH_BOUND,
-      base_gas_price,
-      burnt_gas_price,
-      transaction_hash: H256::zero(),
-    };
-    let spec = ctx.machine.spec(block_number, epoch_height);
+    let mut env =
+      epoch_params.block_env(ctx.machine, block_number, runtime_block.header(), last_hash);
+    let spec = ctx.machine.spec(block_number, epoch_params.epoch_height);
     let mut next_core_tx_index = 0usize;
 
     for (tx_index, transaction) in runtime_block.transactions().iter().enumerate() {
@@ -563,14 +570,7 @@ pub(crate) fn replay_epoch_traces(
         execute_runtime_transaction(&mut state, &env, ctx.machine, &spec, transaction)?
       };
 
-      state.update_state_post_tx_execution(!spec.cip645.fix_eip1153);
-      if let Some(burnt_fee) = outcome
-        .try_as_executed()
-        .and_then(|executed| executed.burnt_fee)
-      {
-        state.burn_by_cip1559(burnt_fee);
-      }
-
+      apply_post_tx_updates(&mut state, &spec, &outcome);
       env.accumulated_gas_used += outcome.gas_used();
 
       if should_trace {

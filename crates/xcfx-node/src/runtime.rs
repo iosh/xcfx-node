@@ -17,7 +17,10 @@ use mining::PreparedBlock;
 use crate::{
   block_producer::RuntimeBlock,
   chain::{BlockGraph, ChainHistory, ChainHistoryCheckpoint, EpochExecutionView, EpochRecord},
-  execution::{DeferredStateValidity, TransactionExecutionDisposition, execute_ordered_epoch},
+  execution::{
+    DeferredStateValidity, EpochExecutionContext, TransactionExecutionDisposition,
+    execute_ordered_epoch,
+  },
   genesis::{GenesisError, GenesisHeaderInput, execute_genesis_with_pos},
   pos::GenesisPosDefinition,
   production_environment::{ProductionDefaults, ProductionEnvironment, ProductionTimeError},
@@ -777,12 +780,14 @@ impl NodeRuntime {
     )?;
 
     let (executed, account_nonces) = execute_ordered_epoch(
-      self.chain_spec.machine().as_ref(),
-      &parent_block,
-      parent.state(),
-      &execution_state,
-      parent.pos_context(),
-      start_block_number,
+      EpochExecutionContext {
+        machine: self.chain_spec.machine().as_ref(),
+        parent_block: &parent_block,
+        parent_state: parent.state(),
+        execution_state: &execution_state,
+        parent_pos_context: parent.pos_context(),
+        start_block_number,
+      },
       vec![runtime_block],
       deferred_state_validity,
       pending_reward,

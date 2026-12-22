@@ -88,7 +88,7 @@ pub(super) fn recover_phantom(
   let mut cross_space_nonce = 0u32;
 
   for log in logs {
-    if log.address == CROSS_SPACE_CONTRACT_ADDRESS {
+    if log.space == Space::Native && log.address == CROSS_SPACE_CONTRACT_ADDRESS {
       let signature = log
         .topics
         .first()
@@ -130,6 +130,9 @@ pub(super) fn recover_phantom(
           logs: Vec::new(),
         });
       } else if signature == &WithdrawEvent::EVENT_SIG {
+        if current_call.is_some() {
+          return Err("overlapping cross-space calls");
+        }
         let sender = event_address(log, 1)?;
         let (value, nonce): (U256, U256) =
           ABIDecodable::abi_decode(&log.data).map_err(|_| "invalid cross-space event data")?;
@@ -159,4 +162,90 @@ pub(super) fn recover_phantom(
     return Err("unfinished cross-space call");
   }
   Ok(transactions)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use cfx_types::Address;
+
+  fn indexed_address(address: Address) -> H256 {
+    H256::from_slice(&address.0.abi_encode())
+  }
+
+  fn call_event_log(space: Space, sender: Address, recipient: Address) -> LogEntry {
+    LogEntry {
+      address: CROSS_SPACE_CONTRACT_ADDRESS,
+      topics: vec![
+        CallEvent::EVENT_SIG,
+        indexed_address(sender),
+        indexed_address(recipient),
+      ],
+      data: (U256::from(100u64), U256::from(7u64), vec![0xaa_u8, 0xbb]).abi_encode(),
+      space,
+    }
+  }
+
+  fn return_event_log(success: bool) -> LogEntry {
+    LogEntry {
+      address: CROSS_SPACE_CONTRACT_ADDRESS,
+      topics: vec![ReturnEvent::EVENT_SIG],
+      data: success.abi_encode(),
+      space: Space::Native,
+    }
+  }
+
+  fn withdraw_event_log(sender: Address) -> LogEntry {
+    LogEntry {
+      address: CROSS_SPACE_CONTRACT_ADDRESS,
+      topics: vec![WithdrawEvent::EVENT_SIG, indexed_address(sender)],
+      data: (U256::from(50u64), U256::from(8u64)).abi_encode(),
+      space: Space::Native,
+    }
+  }
+
+  #[test]
+  fn recover_phantom_guards_space_and_overlapping_events() {
+    let sender = Address::from_low_u64_be(0x1111);
+    let recipient = Address::from_low_u64_be(0x2222);
+    let source = H256::from_low_u64_be(0x99);
+
+    // An eSpace log matching CROSS_SPACE_CONTRACT_ADDRESS must never be parsed as a cross-space event.
+    let forged_espace = vec![call_event_log(Space::Ethereum, sender, recipient)];
+    assert!(
+      recover_phantom(&forged_espace, source)
+        .expect("forged eSpace log ignored")
+        .is_empty()
+    );
+
+    // A well-formed Native call recovers funding + execution phantom entries and captures eSpace logs.
+    let inner_log = LogEntry {
+      address: recipient,
+      topics: vec![H256::from_low_u64_be(1)],
+      data: vec![0x01],
+      space: Space::Ethereum,
+    };
+    let valid = vec![
+      call_event_log(Space::Native, sender, recipient),
+      inner_log.clone(),
+      return_event_log(true),
+    ];
+    let recovered = recover_phantom(&valid, source).expect("valid cross-space call");
+    assert_eq!(recovered.len(), 2);
+    assert_eq!(recovered[0].sender, Address::zero());
+    assert_eq!(recovered[1].sender, sender);
+    assert_eq!(recovered[1].logs, vec![inner_log]);
+    assert_eq!(recovered[1].outcome_status, TransactionStatus::Success);
+
+    // A WithdrawEvent nested inside an unfinished CallEvent is rejected.
+    let overlapping = vec![
+      call_event_log(Space::Native, sender, recipient),
+      withdraw_event_log(sender),
+      return_event_log(true),
+    ];
+    assert_eq!(
+      recover_phantom(&overlapping, source).err(),
+      Some("overlapping cross-space calls")
+    );
+  }
 }

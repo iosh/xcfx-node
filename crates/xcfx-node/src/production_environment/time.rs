@@ -10,7 +10,8 @@ pub(crate) enum BlockTimestamp {
   #[default]
   Default,
   Exact(u64),
-  /// Adds to the candidate's time offset, while preserving a pending exact timestamp.
+  /// Adds to the candidate's time offset when neither an exact timestamp nor a
+  /// persistent timestamp interval overrides the wall-clock offset.
   Increment(u64),
 }
 
@@ -57,7 +58,9 @@ impl ProductionEnvironment {
       BlockTimestamp::Exact(timestamp) => {
         next.set_next_block_timestamp(timestamp, parent_timestamp)?;
       }
-      BlockTimestamp::Increment(increment) if self.next_block_timestamp.is_none() => {
+      BlockTimestamp::Increment(increment)
+        if self.next_block_timestamp.is_none() && self.block_timestamp_interval.is_none() =>
+      {
         next.time_offset = self
           .time_offset
           .checked_add(i128::from(increment))
@@ -109,6 +112,12 @@ impl ProductionEnvironment {
   ) -> Result<(u64, Self), ProductionTimeError> {
     let mut next = *self;
     let timestamp = if let Some(timestamp) = self.next_block_timestamp {
+      if timestamp < parent_timestamp {
+        return Err(ProductionTimeError::TimestampBeforeParent {
+          proposed: timestamp,
+          parent: parent_timestamp,
+        });
+      }
       next.time_offset = offset_at_timestamp(timestamp);
       timestamp
     } else if let Some(interval) = self.block_timestamp_interval {
@@ -153,5 +162,41 @@ impl ProductionEnvironment {
     next.time_offset = offset_at_timestamp(timestamp);
     next.next_block_timestamp = None;
     next
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::production_environment::ProductionDefaults;
+
+  #[test]
+  fn time_controls_reject_stale_exact_timestamp_and_preserve_offset_under_interval() {
+    let mut env = ProductionDefaults::default().build_environment(1_000);
+    env
+      .set_next_block_timestamp(1_050, 1_000)
+      .expect("valid exact timestamp");
+
+    // Preparing against a parent newer than the staged exact timestamp returns an error rather than panicking.
+    assert_eq!(
+      env.prepare_timestamp(1_100),
+      Err(ProductionTimeError::TimestampBeforeParent {
+        proposed: 1_050,
+        parent: 1_100,
+      })
+    );
+
+    // While a persistent interval is active, per-block Increment does not mutate the saved wall-clock offset.
+    let mut interval_env = ProductionDefaults::default().build_environment(1_000);
+    let initial_offset = interval_env.time_offset();
+    interval_env.set_block_timestamp_interval(5);
+    let candidate = interval_env
+      .for_block(BlockTimestamp::Increment(60), 1_000)
+      .expect("increment candidate");
+    let (timestamp, next_env) = candidate
+      .prepare_timestamp(1_000)
+      .expect("interval timestamp");
+    assert_eq!(timestamp, 1_005);
+    assert_eq!(next_env.time_offset(), initial_offset);
   }
 }

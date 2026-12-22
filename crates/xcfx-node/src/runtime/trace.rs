@@ -6,7 +6,7 @@ use thiserror::Error;
 
 use crate::{
   chain::{AppliedStateControls, EspaceTransactionRef},
-  execution::{EpochReplayContext, ReplayTarget, ReplayedTrace, replay_epoch_traces},
+  execution::{EpochExecutionContext, ReplayTarget, ReplayedTrace, replay_epoch_traces},
   state::StateError,
   state_overlay::StateControlPreparationError,
 };
@@ -538,15 +538,15 @@ impl NodeRuntime {
     let parent_block = parent_view.record().execution_parent();
 
     replay_epoch_traces(
-      EpochReplayContext {
+      EpochExecutionContext {
         machine: self.chain_spec.machine(),
         parent_block: &parent_block,
         parent_state: parent_view.state(),
         execution_state,
         parent_pos_context: parent_view.pos_context(),
         start_block_number: parent_view.record().next_epoch_start_block_number(),
-        ordered_blocks: artifacts.ordered_blocks(),
       },
+      artifacts.ordered_blocks(),
       target,
     )
     .map_err(RuntimeTraceError::State)

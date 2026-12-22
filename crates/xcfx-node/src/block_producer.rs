@@ -1,4 +1,4 @@
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use crate::{
   mpt::indexed_mpt_root, production_environment::PreparedProductionEnvironment,
@@ -59,12 +59,15 @@ impl BlockParent {
 /// A Runtime block keeps local transaction identity separate from the
 /// optional standard fork representation.
 #[derive(Clone, Debug)]
-pub struct RuntimeBlock {
+pub struct RuntimeBlock(Arc<RuntimeBlockInner>);
+
+#[derive(Debug)]
+struct RuntimeBlockInner {
   representation: BlockRepresentation,
   transactions: Vec<RuntimeTransaction>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 enum BlockRepresentation {
   /// A block whose body can be represented by the fork's standard `Block`.
   Standard(Block),
@@ -73,6 +76,13 @@ enum BlockRepresentation {
 }
 
 impl RuntimeBlock {
+  fn new(representation: BlockRepresentation, transactions: Vec<RuntimeTransaction>) -> Self {
+    Self(Arc::new(RuntimeBlockInner {
+      representation,
+      transactions,
+    }))
+  }
+
   /// Reconstructs a block after recovering its transaction identities.
   pub(crate) fn from_restored(
     header: BlockHeader,
@@ -97,10 +107,7 @@ impl RuntimeBlock {
     } else {
       BlockRepresentation::Local(header)
     };
-    Ok(Self {
-      representation,
-      transactions,
-    })
+    Ok(Self::new(representation, transactions))
   }
 
   /// Wraps a standard fork block and its Runtime transactions.
@@ -117,15 +124,12 @@ impl RuntimeBlock {
       "a standard Runtime block must commit its Runtime transaction hashes",
     );
 
-    Self {
-      representation: BlockRepresentation::Standard(block),
-      transactions,
-    }
+    Self::new(BlockRepresentation::Standard(block), transactions)
   }
 
   /// Returns the standard fork block, if this Runtime block has one.
   pub fn standard_block(&self) -> Option<&Block> {
-    match &self.representation {
+    match &self.0.representation {
       BlockRepresentation::Standard(block) => Some(block),
       BlockRepresentation::Local(_) => None,
     }
@@ -133,7 +137,7 @@ impl RuntimeBlock {
 
   /// Returns the block header for either block representation.
   pub fn header(&self) -> &BlockHeader {
-    match &self.representation {
+    match &self.0.representation {
       BlockRepresentation::Standard(block) => &block.block_header,
       BlockRepresentation::Local(header) => header,
     }
@@ -144,7 +148,7 @@ impl RuntimeBlock {
     self.header().hash()
   }
   pub fn transactions(&self) -> &[RuntimeTransaction] {
-    &self.transactions
+    &self.0.transactions
   }
 
   pub(crate) fn from_system_block(block: Block) -> Self {
@@ -167,7 +171,6 @@ pub(crate) fn produce_block(
   prepared_environment: PreparedProductionEnvironment,
   deferred_commitment: &ExecutionCommitment,
   referee_hashes: Vec<H256>,
-  nonce: U256,
 ) -> RuntimeBlock {
   let params = chain_spec.machine().params();
   let epoch_height = selection.epoch_height();
@@ -198,7 +201,7 @@ pub(crate) fn produce_block(
     .with_gas_limit(block_gas_limit)
     .with_referee_hashes(referee_hashes)
     .with_custom(custom)
-    .with_nonce(nonce)
+    .with_nonce(U256::zero())
     .with_pos_reference(Some(parent.pos_reference))
     .with_base_price(Some(base_price))
     .build_with_cip112(Cip112TransitionHeight::new(
@@ -206,21 +209,19 @@ pub(crate) fn produce_block(
     ));
   block_header.pow_hash = Some(local_header_digest(&block_header));
 
-  let standard_transactions = transactions
-    .iter()
-    .cloned()
-    .map(RuntimeTransaction::into_signed_transaction)
-    .collect::<Option<Vec<_>>>();
-
-  let representation = match standard_transactions {
-    Some(signed_transactions) => {
-      BlockRepresentation::Standard(Block::new(block_header, signed_transactions))
-    }
-    None => BlockRepresentation::Local(block_header),
+  let representation = if transactions.iter().all(|tx| !tx.is_impersonated()) {
+    let signed_transactions = transactions
+      .iter()
+      .cloned()
+      .map(|tx| {
+        tx.into_signed_transaction()
+          .expect("non-impersonated transaction has a signed representation")
+      })
+      .collect();
+    BlockRepresentation::Standard(Block::new(block_header, signed_transactions))
+  } else {
+    BlockRepresentation::Local(block_header)
   };
 
-  RuntimeBlock {
-    representation,
-    transactions,
-  }
+  RuntimeBlock::new(representation, transactions)
 }

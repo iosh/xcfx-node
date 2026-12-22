@@ -77,7 +77,7 @@ pub enum CoreBlockSelector {
 
 pub enum CoreBlock {
   Local(MinedBlockView),
-  Detached(Arc<RuntimeBlock>),
+  Detached(RuntimeBlock),
   Fork(Arc<Block>),
 }
 
@@ -500,7 +500,7 @@ impl NodeRuntime {
           return Ok(Some(CoreBlock::Local(block)));
         }
         if let Some(block) = self.runtime_state.graph.block(&hash) {
-          return Ok(Some(CoreBlock::Detached(Arc::clone(block))));
+          return Ok(Some(CoreBlock::Detached(block.clone())));
         }
         client.map(|client| (client, HistoryBlockId::Hash(hash)))
       }

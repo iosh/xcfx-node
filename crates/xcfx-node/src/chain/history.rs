@@ -1,10 +1,6 @@
 //! Retained chain history, local artifact indexes, and deferred visibility.
 
-use std::{
-  collections::HashMap,
-  ops::Bound::{Excluded, Unbounded},
-  sync::Arc,
-};
+use std::{collections::HashMap, sync::Arc};
 
 use cfx_parameters::consensus::DEFERRED_STATE_EPOCH_COUNT;
 use cfx_types::{Address, H256, U256};
@@ -131,6 +127,7 @@ impl ChainHistory {
     }
 
     let mut history = Self::from_initial_record(Arc::clone(origin), states);
+    history.epochs.reserve(epochs.len());
     for epoch in epochs {
       history.try_append_record(Arc::clone(epoch))?;
     }
@@ -166,14 +163,10 @@ impl ChainHistory {
   ///
   /// The ancestor must be the same retained view, not another view at the same height.
   pub(crate) fn rebuild_through(&self, ancestor: &Arc<EpochRecord>) -> Self {
-    let mut states = self.states.clone();
-    let newer = states
-      .range((Excluded(ancestor.epoch_height()), Unbounded))
-      .map(|(height, _)| *height)
-      .collect::<Vec<_>>();
-    for height in newer {
-      states.remove(&height);
-    }
+    let states = match ancestor.epoch_height().checked_add(1) {
+      Some(cutoff) => self.states.split(&cutoff).0,
+      None => self.states.clone(),
+    };
     self.rebuild_with_states(ancestor, states)
   }
 
@@ -214,6 +207,7 @@ impl ChainHistory {
       .expect("a history prefix must contain the initial view");
 
     let mut history = Self::from_initial_record(Arc::clone(initial), states);
+    history.epochs.reserve(remaining_views.len());
 
     for view in remaining_views {
       history.append_record(Arc::clone(view));
@@ -260,6 +254,10 @@ impl ChainHistory {
       .expect("an executed epoch must extend the committed history");
   }
 
+  /// Appends one local epoch and updates all history indexes in place.
+  ///
+  /// Only used on freshly constructed histories (`from_records`, which discards
+  /// `self` on error) and on validated internal commits (`append_record`).
   fn try_append_record(&mut self, view: Arc<EpochRecord>) -> Result<(), &'static str> {
     let artifacts = view
       .artifacts()
@@ -278,9 +276,6 @@ impl ChainHistory {
       return Err("non-contiguous cumulative Core block numbers");
     }
 
-    let mut block_locations = HashMap::with_capacity(artifacts.ordered_blocks.len());
-    let mut transaction_locations = HashMap::new();
-
     for (block_index, block) in artifacts.ordered_blocks.iter().enumerate() {
       let block_hash = block.runtime_block().hash();
       let block_location = BlockLocation {
@@ -288,8 +283,10 @@ impl ChainHistory {
         block_index: BlockIndex::Ordered(block_index),
       };
 
-      if self.block_locations.contains_key(&block_hash)
-        || block_locations.insert(block_hash, block_location).is_some()
+      if self
+        .block_locations
+        .insert(block_hash, block_location)
+        .is_some()
       {
         return Err("duplicate block hash in chain history");
       }
@@ -305,10 +302,10 @@ impl ChainHistory {
           transaction_index: result.block_transaction_index(),
         };
 
-        if self.transaction_locations.contains_key(&transaction_hash)
-          || transaction_locations
-            .insert(transaction_hash, transaction_location)
-            .is_some()
+        if self
+          .transaction_locations
+          .insert(transaction_hash, transaction_location)
+          .is_some()
         {
           return Err("duplicate executed transaction hash in chain history");
         }
@@ -317,64 +314,42 @@ impl ChainHistory {
 
     for (index, block) in artifacts.skipped_blocks.iter().enumerate() {
       let hash = block.runtime_block().hash();
-      if self.block_locations.contains_key(&hash)
-        || block_locations
-          .insert(
-            hash,
-            BlockLocation {
-              epoch_height,
-              block_index: BlockIndex::Skipped(index),
-            },
-          )
-          .is_some()
+      if self
+        .block_locations
+        .insert(
+          hash,
+          BlockLocation {
+            epoch_height,
+            block_index: BlockIndex::Skipped(index),
+          },
+        )
+        .is_some()
       {
         return Err("duplicate skipped block hash in chain history");
       }
     }
 
-    let mut espace_transaction_locations = HashMap::new();
-    let mut espace_sender_nonce_locations = HashMap::new();
     for (transaction_index, transaction) in artifacts.espace_transactions().enumerate() {
       let hash = transaction.hash();
       let location = EspaceTransactionLocation {
         epoch_height,
         transaction_index,
       };
-      if self.espace_transaction_locations.contains_key(&hash)
-        || espace_transaction_locations
-          .insert(hash, location)
-          .is_some()
+      if self
+        .espace_transaction_locations
+        .insert(hash, location)
+        .is_some()
       {
         return Err("duplicate projected eSpace transaction hash in chain history");
       }
       // Phantom entries may repeat sender/nonce. Projection order selects the last match.
-      espace_sender_nonce_locations.insert(
+      self.espace_sender_nonce_locations.insert(
         (transaction.sender(), *transaction.transaction().nonce()),
         location,
       );
     }
 
-    self.epochs.reserve(1);
-    self.block_locations.reserve(block_locations.len());
-    self
-      .transaction_locations
-      .reserve(transaction_locations.len());
-    self
-      .espace_transaction_locations
-      .reserve(espace_transaction_locations.len());
-    self
-      .espace_sender_nonce_locations
-      .reserve(espace_sender_nonce_locations.len());
-
     self.epochs.push(view);
-    self.block_locations.extend(block_locations);
-    self.transaction_locations.extend(transaction_locations);
-    self
-      .espace_transaction_locations
-      .extend(espace_transaction_locations);
-    self
-      .espace_sender_nonce_locations
-      .extend(espace_sender_nonce_locations);
     Ok(())
   }
 

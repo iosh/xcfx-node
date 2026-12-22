@@ -667,6 +667,23 @@ mod tests {
       Err(StateLoadError::Integrity(_))
     ));
 
+    // A receipt whose burnt fee exceeds its charged gas fee is rejected at load time.
+    let bad_receipts = primitives::BlockReceipts {
+      receipts: vec![primitives::Receipt {
+        accumulated_gas_used: U256::from(21_000u64),
+        gas_fee: U256::from(100u64),
+        burnt_gas_fee: Some(U256::from(101u64)),
+        ..Default::default()
+      }],
+      block_number: 1,
+      secondary_reward: U256::zero(),
+      tx_execution_error_messages: vec![String::new()],
+    };
+    assert!(matches!(
+      restore::validate_receipts(&bad_receipts, 1, 1, U256::from(30_000_000u64)),
+      Err(StateLoadError::Integrity(_))
+    ));
+
     // Local mode rejects checkpoint ahead of finalized and Local source at height 0.
     let empty_states = OrdMap::new();
     let bad_local = EpochPositions {

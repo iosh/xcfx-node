@@ -82,7 +82,6 @@ impl PreparedBlock {
     chain_spec: &ChainSpec,
     environment: PreparedProductionEnvironment,
     referees: Vec<H256>,
-    nonce: U256,
     transactions_to_drop: Vec<RuntimeTransaction>,
   ) -> Result<Self, ForkReadError> {
     let deferred_commitment =
@@ -95,7 +94,6 @@ impl PreparedBlock {
       environment,
       &deferred_commitment,
       referees,
-      nonce,
     );
     Ok(Self {
       block,
@@ -190,7 +188,6 @@ impl NodeRuntime {
       &self.runtime_state.transaction_pool,
       &environment,
       Vec::new(),
-      U256::zero(),
       1,
     )?;
     self.execute_and_commit_prepared_block(prepared)
@@ -222,7 +219,6 @@ impl NodeRuntime {
     pool: &TransactionPool,
     environment: &ProductionEnvironment,
     referee_hashes: Vec<H256>,
-    nonce: U256,
     execution_block_count: usize,
   ) -> Result<PreparedBlock, RuntimeBlockProductionError> {
     let inputs = self.prepare_block_inputs(
@@ -232,7 +228,7 @@ impl NodeRuntime {
       environment,
       execution_block_count,
     )?;
-    self.build_block(history, inputs, referee_hashes, nonce)
+    self.build_block(history, inputs, referee_hashes)
   }
 
   fn prepare_block_inputs(
@@ -279,7 +275,6 @@ impl NodeRuntime {
     history: &ChainHistory,
     inputs: BlockInputs,
     referee_hashes: Vec<H256>,
-    nonce: U256,
   ) -> Result<PreparedBlock, RuntimeBlockProductionError> {
     let BlockInputs {
       environment,
@@ -292,7 +287,6 @@ impl NodeRuntime {
       &self.chain_spec,
       environment,
       referee_hashes,
-      nonce,
       transactions_to_drop,
     )?)
   }
@@ -328,12 +322,7 @@ impl AutoMining<'_> {
     }
 
     let previous_pool_len = runtime.runtime_state.transaction_pool.len();
-    let prepared = runtime.build_block(
-      &runtime.runtime_state.history,
-      inputs,
-      Vec::new(),
-      U256::zero(),
-    )?;
+    let prepared = runtime.build_block(&runtime.runtime_state.history, inputs, Vec::new())?;
     let outcome = runtime.execute_and_commit_prepared_block(prepared)?;
 
     // With exclusive access, a commit can only remove pool entries. Unchanged

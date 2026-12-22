@@ -341,7 +341,7 @@ fn restore_epoch(
   })
 }
 
-fn validate_receipts(
+pub(super) fn validate_receipts(
   receipts: &BlockReceipts,
   count: usize,
   number: u64,
@@ -363,6 +363,12 @@ fn validate_receipts(
       && (gas != previous_gas || !receipt.gas_fee.is_zero() || !receipt.logs.is_empty())
     {
       return Err(Integrity("a skipped transaction has execution effects"));
+    }
+    if receipt
+      .burnt_gas_fee
+      .is_some_and(|burnt| burnt > receipt.gas_fee)
+    {
+      return Err(Integrity("receipt burnt fee exceeds charged gas fee"));
     }
     previous_gas = gas;
   }

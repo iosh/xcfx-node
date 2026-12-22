@@ -155,11 +155,6 @@ impl ProductionEnvironment {
   ) -> Result<PreparedProductionEnvironment, ProductionTimeError> {
     let (timestamp, next_environment) = self.prepare_timestamp(parent_timestamp)?;
 
-    assert!(
-      timestamp >= parent_timestamp,
-      "prepared timestamp {timestamp} must not be lower than parent timestamp {parent_timestamp}",
-    );
-
     let (gas_lower, gas_upper) = block_gas_limit_bounds(parent_gas_limit, epoch_height, params)
       .expect("the execution parent must have a representable gas limit range");
 

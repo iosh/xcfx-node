@@ -227,7 +227,14 @@ pub(crate) struct BranchBlockRequest {
 
 pub(crate) enum BlockRegistration {
   Existing(H256),
-  Added(Arc<RuntimeBlock>),
+  Added(RuntimeBlock),
+}
+
+struct ExplicitBlockSpec {
+  space: Space,
+  inputs: Vec<BlockTransactionInput>,
+  referees: Vec<H256>,
+  execution_block_count: usize,
 }
 
 /// Owns topology and the execution prefix derived from it. All mutation stays
@@ -332,13 +339,16 @@ impl PreparedBranch {
       runtime.chain_spec.machine().params().anticone_penalty_ratio,
     )
     .map_err(RuntimeBlockProductionError::from)?;
+    let parent_block = parent.record().execution_parent();
     let (executed, _account_nonces) = execute_ordered_epoch(
-      runtime.chain_spec.machine(),
-      &parent.record().execution_parent(),
-      parent.state(),
-      self.execution_state(runtime),
-      parent.pos_context(),
-      start,
+      EpochExecutionContext {
+        machine: runtime.chain_spec.machine(),
+        parent_block: &parent_block,
+        parent_state: parent.state(),
+        execution_state: self.execution_state(runtime),
+        parent_pos_context: parent.pos_context(),
+        start_block_number: start,
+      },
       blocks,
       deferred_state_validity,
       pending_reward,
@@ -395,7 +405,6 @@ impl PreparedBranch {
       pool,
       &self.environment,
       referees,
-      U256::zero(),
       count,
     )?)
   }
@@ -503,10 +512,12 @@ impl<'a> ReorgExecution<'a> {
       &self.branch.history,
       self.branch.execution_state(self.runtime),
       &self.branch.environment,
-      self.space,
-      inputs,
-      Vec::new(),
-      1,
+      ExplicitBlockSpec {
+        space: self.space,
+        inputs,
+        referees: Vec::new(),
+        execution_block_count: 1,
+      },
     )?;
     self.branch.append_prepared(self.runtime, prepared)?;
     for result in self
@@ -566,11 +577,14 @@ impl NodeRuntime {
     history: &ChainHistory,
     execution_state: &Arc<StateVersion>,
     environment: &ProductionEnvironment,
-    space: Space,
-    inputs: Vec<BlockTransactionInput>,
-    referees: Vec<H256>,
-    execution_block_count: usize,
+    spec: ExplicitBlockSpec,
   ) -> Result<PreparedBlock, ReorgError> {
+    let ExplicitBlockSpec {
+      space,
+      inputs,
+      referees,
+      execution_block_count,
+    } = spec;
     let (epoch_height, block_number) = next_block_position(history, execution_block_count)
       .map_err(RuntimeBlockProductionError::from)?;
     let parent = history.head_record().execution_parent();
@@ -641,7 +655,6 @@ impl NodeRuntime {
         &self.chain_spec,
         environment,
         referees,
-        U256::zero(),
         Vec::new(),
       )
       .map_err(RuntimeBlockProductionError::from)?,
@@ -679,21 +692,24 @@ impl NodeRuntime {
         history,
         execution_state,
         &environment,
-        space,
-        request.transactions,
-        request.referees,
-        count,
+        ExplicitBlockSpec {
+          space,
+          inputs: request.transactions,
+          referees: request.referees,
+          execution_block_count: count,
+        },
       )?
       .into_block();
     let hash = block.hash();
     if self.runtime_state.graph.insert(block)? {
-      Ok(BlockRegistration::Added(Arc::clone(
+      Ok(BlockRegistration::Added(
         self
           .runtime_state
           .graph
           .block(&hash)
-          .expect("a newly registered block remains in its graph"),
-      )))
+          .expect("a newly registered block remains in its graph")
+          .clone(),
+      ))
     } else {
       Ok(BlockRegistration::Existing(hash))
     }
