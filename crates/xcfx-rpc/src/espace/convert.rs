@@ -19,14 +19,16 @@ use xcfx_node::{
   MessageSigningError, RuntimeSimulationError, RuntimeTransactionError, StateQueryError,
   query::{
     EspaceBlock, EspaceBlockReceipts, EspaceBlockView, EspaceReceipt, EspaceTransaction,
-    EspaceTransactionRef, EspaceTransactionView,
+    EspaceTransactionRef, EspaceTransactionView, RuntimeTraceError,
   },
 };
 use xcfx_rpc_client::EthereumBlock;
 
 use crate::{operation::RpcResult, protocol::RpcError};
 
-use super::error::{execution_error, fork_error, simulation_error, state_error, transaction_error};
+use super::error::{
+  execution_error, fork_error, simulation_error, state_error, trace_error, transaction_error,
+};
 
 fn value<T: Serialize>(value: T) -> RpcResult {
   Ok(serde_json::to_value(value).expect("typed RPC results have a JSON wire representation"))
@@ -35,11 +37,7 @@ fn value<T: Serialize>(value: T) -> RpcResult {
 pub(super) fn message_signature(
   result: Result<cfxkey::Signature, MessageSigningError>,
 ) -> RpcResult {
-  let signature = result.map_err(|error| RpcError {
-    code: -32602,
-    message: error.to_string(),
-    data: None,
-  })?;
+  let signature = result.map_err(|error| RpcError::invalid_params_message(error.to_string()))?;
   value(Bytes::new(signature.into_electrum().to_vec()))
 }
 
@@ -68,13 +66,23 @@ pub(super) fn access_list(result: Result<AccessListResult, RuntimeSimulationErro
   })
 }
 
+pub(super) fn trace<T: Serialize>(result: Result<T, RuntimeTraceError>) -> RpcResult {
+  value(result.map_err(trace_error)?)
+}
+
+pub(super) fn simulated_trace<T: Serialize>(
+  result: Result<T, RuntimeSimulationError>,
+) -> RpcResult {
+  value(result.map_err(simulation_error)?)
+}
+
 pub(super) fn state<T: Serialize>(result: Result<T, impl Into<StateQueryError>>) -> RpcResult {
   value(result.map_err(|error| state_error(error.into()))?)
 }
 
 pub(super) fn code(result: Result<std::sync::Arc<Vec<u8>>, StateQueryError>) -> RpcResult {
   let code = result.map_err(state_error)?;
-  value(Bytes::new(code.as_ref().clone()))
+  value(Bytes::new(std::sync::Arc::unwrap_or_clone(code)))
 }
 
 pub(super) fn block(result: Result<Option<EspaceBlock>, ForkReadError>, full: bool) -> RpcResult {
@@ -104,11 +112,7 @@ pub(super) fn transaction(result: Result<Option<EspaceTransaction>, ForkReadErro
 pub(super) fn transaction_value(transaction: Option<EspaceTransaction>) -> RpcResult {
   match transaction {
     None => Ok(Value::Null),
-    Some(EspaceTransaction::Pool(transaction)) => value(runtime_transaction(
-      &transaction,
-      (None, None, None),
-      (None, None),
-    )),
+    Some(EspaceTransaction::Pool(transaction)) => value(pending_transaction(&transaction)),
     Some(EspaceTransaction::Local(transaction)) => value(local_transaction(&transaction)),
     Some(EspaceTransaction::Fork(transaction)) => value(transaction.as_ref()),
   }

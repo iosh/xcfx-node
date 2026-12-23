@@ -18,7 +18,9 @@ pub(super) fn history(count: U64, newest: EpochNumber, percentiles: Option<Vec<f
 
   let percentiles = match RewardPercentiles::new(percentiles.unwrap_or_default()) {
     Ok(percentiles) => percentiles,
-    Err(_) => return Operation::Immediate(Err(RpcError::invalid_params())),
+    Err(error) => {
+      return Operation::Immediate(Err(RpcError::invalid_params_message(error.to_string())));
+    }
   };
 
   let selector = super::params::epoch_selector(newest);

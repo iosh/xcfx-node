@@ -7538,7 +7538,6 @@ dependencies = [
  "xcfx-fork",
  "xcfx-node",
  "xcfx-rpc-client",
- "xcfx-state",
 ]
 
 [[package]]

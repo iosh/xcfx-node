@@ -59,10 +59,6 @@ pub(super) fn block(error: CoreBlockQueryError) -> RpcError {
   }
 }
 
-pub(super) fn pending_nonce(error: CheckedError<StateError>) -> RpcError {
-  checked(error, |error| state_error(error.into()))
-}
-
 pub(super) fn transaction(
   error: CheckedError<RuntimeTransactionError>,
   network: Network,
@@ -72,7 +68,6 @@ pub(super) fn transaction(
 
 pub(super) fn raw_transaction(error: RuntimeTransactionError) -> RpcError {
   match error {
-    RuntimeTransactionError::Fork(error) => fork_error(error),
     RuntimeTransactionError::State(error) => {
       state_access_error(error, "Transaction state access failed")
     }
@@ -82,7 +77,6 @@ pub(super) fn raw_transaction(error: RuntimeTransactionError) -> RpcError {
 
 pub(crate) fn transaction_error(error: RuntimeTransactionError, network: Network) -> RpcError {
   match error {
-    RuntimeTransactionError::Fork(error) => fork_error(error),
     RuntimeTransactionError::Simulation(error) => simulation_error(error, network, true),
     RuntimeTransactionError::State(error) => {
       state_access_error(error, "Transaction state access failed")

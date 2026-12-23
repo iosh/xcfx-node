@@ -31,7 +31,7 @@ async fn run(socket: WebSocket, context: ServerContext) {
     biased;
     _ = context.lifecycle.stopped() => return,
     _ = context.rpc.node.stopped() => return,
-    connection = context.rpc.connect(context.space, true) => connection,
+    connection = context.rpc.connect(context.space) => connection,
   };
 
   let Ok(mut connection) = connection else {

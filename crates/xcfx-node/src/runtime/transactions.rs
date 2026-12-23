@@ -26,8 +26,6 @@ use super::{NodeRuntime, open_state_version};
 #[derive(Debug, Error)]
 pub enum RuntimeTransactionError {
   #[error(transparent)]
-  Fork(#[from] ForkReadError),
-  #[error(transparent)]
   Simulation(#[from] SimulationError),
   #[error(transparent)]
   Transaction(#[from] TransactionError),
@@ -35,6 +33,12 @@ pub enum RuntimeTransactionError {
   State(#[from] StateError),
   #[error("{0}")]
   InvalidInput(String),
+}
+
+impl From<ForkReadError> for RuntimeTransactionError {
+  fn from(error: ForkReadError) -> Self {
+    Self::State(StateError::Fork(error))
+  }
 }
 
 /// A borrowed preparation view. Runtime owners select matching history and state;

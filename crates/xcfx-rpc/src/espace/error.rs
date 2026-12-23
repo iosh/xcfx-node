@@ -37,7 +37,6 @@ fn invalid_transaction(error: TransactionError) -> RpcError {
 
 pub(crate) fn transaction_error(error: RuntimeTransactionError) -> RpcError {
   match error {
-    RuntimeTransactionError::Fork(error) => fork_error(error),
     RuntimeTransactionError::Simulation(error) => map_simulation_error(error),
     RuntimeTransactionError::Transaction(error) => invalid_transaction(error),
     RuntimeTransactionError::State(error) => {

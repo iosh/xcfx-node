@@ -12,7 +12,7 @@ use cfx_rpc_cfx_types::{
 };
 use cfx_types::{Address, AddressSpaceUtil, BigEndianHash, H128, H256, H520, Space, U64, U256};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 pub(super) use error::transaction_error;
 pub(super) use params::CoreTransactionRequest;
@@ -717,29 +717,16 @@ impl CoreRequest {
       ),
       Self::TraceTransaction(hash) => Operation::on_node(
         move |node| node.core_trace_transaction(hash),
-        |result| {
-          result
-            .map(|traces| json!(traces))
-            .map_err(error::trace_error)
-        },
+        query::encode_trace,
       ),
-      Self::TraceBlock(hash) => Operation::on_node(
-        move |node| node.core_trace_block(hash),
-        |result| {
-          result
-            .map(|traces| json!(traces))
-            .map_err(error::trace_error)
-        },
-      ),
+      Self::TraceBlock(hash) => {
+        Operation::on_node(move |node| node.core_trace_block(hash), query::encode_trace)
+      }
       Self::TraceEpoch(epoch) => {
         let selector = params::epoch_selector(epoch);
         Operation::on_node(
           move |node| node.core_trace_epoch(selector),
-          |result| {
-            result
-              .map(|traces| json!(traces))
-              .map_err(error::trace_error)
-          },
+          query::encode_trace,
         )
       }
       Self::Subscribe(request) => request.into_operation(),
@@ -804,7 +791,9 @@ impl CoreRequest {
         pool::debug_account_transactions,
       ),
 
-      Self::ClearPool => Operation::on_node(|node| node.drop_all_transactions(), |_| Ok(json!(()))),
+      Self::ClearPool => {
+        Operation::on_node(|node| node.drop_all_transactions(), |_| Ok(Value::Null))
+      }
 
       Self::CurrentSyncPhase => Operation::Immediate(Ok(json!("NormalSyncPhase"))),
 

@@ -12,7 +12,7 @@ use xcfx_node::{
   CoreEpochQueryError, StateError, StateSelectionError,
   query::{
     CoreBlock, CoreBlockQueryError, CoreBlockRewards, CoreBlockRewardsError, CoreDebugTransactions,
-    CoreEpochReceipts, CoreReceipt, CoreTransaction,
+    CoreEpochReceipts, CoreReceipt, CoreTransaction, RuntimeTraceError,
   },
 };
 
@@ -127,7 +127,11 @@ pub(super) fn encode_epoch_blocks(result: Result<Arc<[H256]>, CoreEpochQueryErro
 }
 
 pub(super) fn encode_pending_nonce(result: Result<U256, CheckedError<StateError>>) -> RpcResult {
+  result.map(|nonce| json!(nonce)).map_err(error::state)
+}
+
+pub(super) fn encode_trace<T: serde::Serialize>(result: Result<T, RuntimeTraceError>) -> RpcResult {
   result
-    .map(|nonce| json!(nonce))
-    .map_err(error::pending_nonce)
+    .map(|traces| json!(traces))
+    .map_err(error::trace_error)
 }

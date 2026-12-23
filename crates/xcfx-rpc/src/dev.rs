@@ -246,7 +246,7 @@ impl<A: Into<AccountAddress>, T: Into<TransactionInput>> DevRequest<A, T> {
         |result| {
           result
             .map(|_| Value::Null)
-            .map_err(|_| RpcError::invalid_params())
+            .map_err(|error| RpcError::invalid_params_message(error.to_string()))
         },
       ),
       Self::GetIntervalMining => Operation::on_node(
@@ -284,7 +284,7 @@ impl<A: Into<AccountAddress>, T: Into<TransactionInput>> DevRequest<A, T> {
         |result| {
           result
             .map(|offset| json!(offset))
-            .map_err(|_| RpcError::invalid_params())
+            .map_err(|error| RpcError::invalid_params_message(error.to_string()))
         },
       ),
       Self::SetNextBlockTimestamp(timestamp) => Operation::on_node(
@@ -292,7 +292,7 @@ impl<A: Into<AccountAddress>, T: Into<TransactionInput>> DevRequest<A, T> {
         |result| {
           result
             .map(|()| Value::Null)
-            .map_err(|_| RpcError::invalid_params())
+            .map_err(|error| RpcError::invalid_params_message(error.to_string()))
         },
       ),
       Self::SetBlockTimestampInterval(interval) => Operation::on_node(

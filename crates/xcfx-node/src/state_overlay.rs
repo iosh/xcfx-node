@@ -144,8 +144,8 @@ pub enum StateControlPreparationError {
   #[error(transparent)]
   State(#[from] StateError),
 
-  #[error(transparent)]
-  Balance(BalanceChangeError),
+  #[error("{0}")]
+  Balance(String),
 
   #[error(
     "state control capacity exceeded: retained={retained}, requested={requested}, limit={limit}"
@@ -177,7 +177,7 @@ impl From<BalanceChangeError> for StateControlPreparationError {
   fn from(error: BalanceChangeError) -> Self {
     match error {
       BalanceChangeError::State(error) => Self::State(error.into()),
-      other => Self::Balance(other),
+      other => Self::Balance(other.to_string()),
     }
   }
 }

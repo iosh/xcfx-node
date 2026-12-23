@@ -150,7 +150,10 @@ pub(super) enum EspaceRequest {
     #[serde(default)] Option<DebugTraceCallOptions>,
   ),
   #[serde(rename = "debug_traceBlockByNumber")]
-  DebugTraceBlockByNumber(BlockId, #[serde(default)] Option<DebugTracingOptions>),
+  DebugTraceBlockByNumber(
+    BlockNumberOrTag,
+    #[serde(default)] Option<DebugTracingOptions>,
+  ),
   #[serde(rename = "debug_traceBlockByHash")]
   DebugTraceBlockByHash(H256, #[serde(default)] Option<DebugTracingOptions>),
   #[serde(
@@ -439,21 +442,17 @@ impl EspaceRequest {
       }
       Self::DebugTraceTransaction(hash, options) => {
         let Some(options) = options else {
-          return Operation::Immediate(Err(protocol::RpcError::invalid_params_message(
-            params::MISSING_TRACER_ERROR,
-          )));
+          return missing_tracer();
         };
         let tracer = options.into_tracer();
         return Operation::on_node(
           move |node| node.espace_debug_trace_transaction(hash, tracer),
-          |result| result.map(|trace| json!(trace)).map_err(error::trace_error),
+          convert::trace,
         );
       }
       Self::DebugTraceCall(request, block, options) => {
         let Some(options) = options else {
-          return Operation::Immediate(Err(protocol::RpcError::invalid_params_message(
-            params::MISSING_TRACER_ERROR,
-          )));
+          return missing_tracer();
         };
         let request = request.into();
         let selector = state_selector(block.unwrap_or_default(), true);
@@ -461,69 +460,42 @@ impl EspaceRequest {
         let tracer = options.tracer;
         return Operation::on_node(
           move |node| node.espace_debug_trace_call(request, selector, overrides, tracer),
-          |result| {
-            result
-              .map(|trace| json!(trace))
-              .map_err(error::simulation_error)
-          },
+          convert::simulated_trace,
         );
       }
       Self::DebugTraceBlockByNumber(block, options) => {
         let Some(options) = options else {
-          return Operation::Immediate(Err(protocol::RpcError::invalid_params_message(
-            params::MISSING_TRACER_ERROR,
-          )));
+          return missing_tracer();
         };
-        let selector = EspaceBlockSelector::Epoch(epoch_selector(block));
+        let selector = EspaceBlockSelector::Epoch(number_selector(block));
         let tracer = options.into_tracer();
         return Operation::on_node(
           move |node| node.espace_debug_trace_block(selector, tracer),
-          |result| {
-            result
-              .map(|traces| json!(traces))
-              .map_err(error::trace_error)
-          },
+          convert::trace,
         );
       }
       Self::DebugTraceBlockByHash(hash, options) => {
         let Some(options) = options else {
-          return Operation::Immediate(Err(protocol::RpcError::invalid_params_message(
-            params::MISSING_TRACER_ERROR,
-          )));
+          return missing_tracer();
         };
         let selector = EspaceBlockSelector::Hash(hash);
         let tracer = options.into_tracer();
         return Operation::on_node(
           move |node| node.espace_debug_trace_block(selector, tracer),
-          |result| {
-            result
-              .map(|traces| json!(traces))
-              .map_err(error::trace_error)
-          },
+          convert::trace,
         );
       }
       Self::TraceTransaction(hash) => {
         return Operation::on_node(
           move |node| node.espace_trace_transaction(hash),
-          |result| {
-            result
-              .map(|traces| json!(traces))
-              .map_err(error::trace_error)
-          },
+          convert::trace,
         );
       }
       Self::TraceBlock(block) => {
-        let selector = match block {
-          BlockId::Hash { hash, .. } => EspaceBlockSelector::Hash(hash),
-          other => EspaceBlockSelector::Epoch(epoch_selector(other)),
-        };
+        let selector = block_selector(block);
         return Operation::on_node(
           move |node| node.espace_trace_block(selector),
-          |result| {
-            result
-              .map(|traces| json!(traces))
-              .map_err(error::trace_error)
-          },
+          convert::trace,
         );
       }
       Self::TraceCall(request, trace_types, block, state, block_overrides) => {
@@ -540,11 +512,7 @@ impl EspaceRequest {
         };
         return Operation::on_node(
           move |node| node.espace_trace_call(request, selector, overrides),
-          |result| {
-            result
-              .map(|traces| json!(traces))
-              .map_err(error::simulation_error)
-          },
+          convert::simulated_trace,
         );
       }
       Self::Balance(address, block) => {
@@ -708,11 +676,17 @@ impl EspaceRequest {
       Self::ProtocolVersion => json!("0x41"),
       Self::Coinbase => json!("0x0000000000000000000000000000000000000000"),
       Self::Modules => {
-        json!({"eth":"1.0", "net":"1.0", "web3":"1.0", "parity":"1.0", "rpc":"1.0", "txpool":"1.0", "xcfx":"1.0", "anvil":"1.0", "evm":"1.0", "hardhat":"1.0"})
+        json!({"eth":"1.0", "net":"1.0", "web3":"1.0", "parity":"1.0", "rpc":"1.0", "txpool":"1.0", "debug":"1.0", "trace":"1.0", "xcfx":"1.0", "anvil":"1.0", "evm":"1.0", "hardhat":"1.0"})
       }
     };
     Operation::Immediate(Ok(value))
   }
+}
+
+fn missing_tracer() -> Operation {
+  Operation::Immediate(Err(protocol::RpcError::invalid_params_message(
+    params::MISSING_TRACER_ERROR,
+  )))
 }
 
 #[derive(Deserialize)]
@@ -732,33 +706,47 @@ fn number_selector(number: BlockNumberOrTag) -> EpochSelector {
   }
 }
 
-fn epoch_selector(block: BlockId) -> EpochSelector {
+enum BlockTarget {
+  Epoch(EpochSelector),
+  Hash {
+    hash: H256,
+    require_canonical: Option<bool>,
+  },
+}
+
+fn block_target(block: BlockId) -> BlockTarget {
   match block {
-    BlockId::Num(number) => EpochSelector::Number(number),
-    BlockId::Earliest => EpochSelector::Earliest,
-    BlockId::Latest | BlockId::Pending => EpochSelector::LatestState,
-    BlockId::Safe => EpochSelector::Confirmed,
-    BlockId::Finalized => EpochSelector::Finalized,
-    BlockId::Hash { .. } => unreachable!("a hash selector must be handled before epoch conversion"),
+    BlockId::Hash {
+      hash,
+      require_canonical,
+    } => BlockTarget::Hash {
+      hash,
+      require_canonical,
+    },
+    BlockId::Num(number) => BlockTarget::Epoch(EpochSelector::Number(number)),
+    BlockId::Earliest => BlockTarget::Epoch(EpochSelector::Earliest),
+    BlockId::Latest | BlockId::Pending => BlockTarget::Epoch(EpochSelector::LatestState),
+    BlockId::Safe => BlockTarget::Epoch(EpochSelector::Confirmed),
+    BlockId::Finalized => BlockTarget::Epoch(EpochSelector::Finalized),
   }
 }
 
 fn state_selector(block: BlockId, require_pivot: bool) -> StateSelector {
-  match block {
-    BlockId::Hash {
+  match block_target(block) {
+    BlockTarget::Epoch(epoch) => StateSelector::Epoch(epoch),
+    BlockTarget::Hash {
       hash,
       require_canonical,
     } => StateSelector::Hash {
       hash,
       require_pivot: require_pivot || require_canonical.unwrap_or(true),
     },
-    block => StateSelector::Epoch(epoch_selector(block)),
   }
 }
 
 fn block_selector(block: BlockId) -> EspaceBlockSelector {
-  match block {
-    BlockId::Hash { hash, .. } => EspaceBlockSelector::Hash(hash),
-    block => EspaceBlockSelector::Epoch(epoch_selector(block)),
+  match block_target(block) {
+    BlockTarget::Epoch(epoch) => EspaceBlockSelector::Epoch(epoch),
+    BlockTarget::Hash { hash, .. } => EspaceBlockSelector::Hash(hash),
   }
 }

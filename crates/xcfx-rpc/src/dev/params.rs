@@ -231,12 +231,14 @@ impl<'de> Deserialize<'de> for NumericU256 {
   fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
     // Preserve JSON integer digits instead of passing wide values through a float.
     let raw = Box::<RawValue>::deserialize(deserializer)?;
+    let owned;
     let value = if raw.get().starts_with('"') {
-      serde_json::from_str::<String>(raw.get()).map_err(de::Error::custom)?
+      owned = serde_json::from_str::<String>(raw.get()).map_err(de::Error::custom)?;
+      owned.as_str()
     } else {
-      raw.get().to_owned()
+      raw.get()
     };
-    let (digits, radix) = unsigned_digits(&value).map_err(de::Error::custom)?;
+    let (digits, radix) = unsigned_digits(value).map_err(de::Error::custom)?;
     U256::from_str_radix(digits, radix)
       .map(Self)
       .map_err(|_| de::Error::custom("quantity exceeds U256"))

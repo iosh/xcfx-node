@@ -236,10 +236,9 @@ impl MessageDispatch {
     observation: Result<NodeObservation, RpcError>,
     on_panic: impl FnOnce(),
   ) {
-    let Observation { apply, reply } = self
-      .observations
-      .remove(&index)
-      .expect("an observation marker identifies its registered operation");
+    let Some(Observation { apply, reply }) = self.observations.remove(&index) else {
+      return;
+    };
     let result = catch_unwind(AssertUnwindSafe(|| {
       observation.and_then(|observation| apply(connection, observation))
     }))

@@ -30,7 +30,10 @@ pub(crate) fn deserialize_request<T: DeserializeOwned>(
   match T::deserialize(EnumAccessDeserializer::new(access)) {
     Ok(request) => Ok(Some(request)),
     Err(DecodeError::UnknownMethod) => Ok(None),
-    Err(DecodeError::InvalidParams) => Err(RpcError::invalid_params()),
+    Err(DecodeError::InvalidParams(Some(detail))) => Err(RpcError::invalid_params_message(
+      format!("Invalid params: {detail}"),
+    )),
+    Err(DecodeError::InvalidParams(None)) => Err(RpcError::invalid_params()),
   }
 }
 
@@ -76,12 +79,12 @@ enum DecodeError {
   #[error("unknown RPC method")]
   UnknownMethod,
   #[error("invalid RPC parameters")]
-  InvalidParams,
+  InvalidParams(Option<String>),
 }
 
 impl de::Error for DecodeError {
-  fn custom<T: fmt::Display>(_message: T) -> Self {
-    Self::InvalidParams
+  fn custom<T: fmt::Display>(message: T) -> Self {
+    Self::InvalidParams(Some(message.to_string()))
   }
 }
 
@@ -104,7 +107,7 @@ impl<'de> EnumAccess<'de> for MethodAccess<'de> {
       .deserialize(BorrowedStrDeserializer::<DecodeError>::new(self.method))
       .map_err(|_| DecodeError::UnknownMethod)?;
     if !self.params.starts_with('[') {
-      return Err(DecodeError::InvalidParams);
+      return Err(DecodeError::InvalidParams(None));
     }
     Ok((variant, ParamsAccess(self.params)))
   }
@@ -118,19 +121,19 @@ impl<'de> VariantAccess<'de> for ParamsAccess<'de> {
   fn unit_variant(self) -> Result<(), Self::Error> {
     serde_json::from_str::<[(); 0]>(self.0)
       .map(|_| ())
-      .map_err(|_| DecodeError::InvalidParams)
+      .map_err(json_param_error)
   }
 
   fn newtype_variant_seed<T: DeserializeSeed<'de>>(self, seed: T) -> Result<T::Value, Self::Error> {
     seed
       .deserialize(&mut serde_json::Deserializer::from_str(self.0))
-      .map_err(|_| DecodeError::InvalidParams)
+      .map_err(json_param_error)
   }
 
   fn tuple_variant<V: Visitor<'de>>(self, len: usize, visitor: V) -> Result<V::Value, Self::Error> {
     serde_json::Deserializer::from_str(self.0)
       .deserialize_tuple(len, visitor)
-      .map_err(|_| DecodeError::InvalidParams)
+      .map_err(json_param_error)
   }
 
   fn struct_variant<V: Visitor<'de>>(
@@ -140,4 +143,17 @@ impl<'de> VariantAccess<'de> for ParamsAccess<'de> {
   ) -> Result<V::Value, Self::Error> {
     self.tuple_variant(fields.len(), visitor)
   }
+}
+
+/// Drops the `params`-slice line/column suffix, which does not match offsets in
+/// the caller's outer JSON-RPC payload.
+fn json_param_error(error: serde_json::Error) -> DecodeError {
+  let text = error.to_string();
+  let detail = if error.line() != 0 {
+    let suffix = format!(" at line {} column {}", error.line(), error.column());
+    text.strip_suffix(&suffix).unwrap_or(&text).to_owned()
+  } else {
+    text
+  };
+  DecodeError::InvalidParams(Some(detail))
 }

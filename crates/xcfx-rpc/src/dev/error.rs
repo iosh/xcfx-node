@@ -3,10 +3,9 @@ use cfx_types::Space;
 use serde_json::json;
 use xcfx_node::{
   BlockPreparationError, MiningError, MiningOutcome, ResetError, RuntimeBlockProductionError,
-  RuntimeTransactionError, StateControlError, StateControlPreparationError, StateError,
+  RuntimeTransactionError, StateControlError, StateControlPreparationError,
   reorg::{ReorgError, ReorgExecutionError},
 };
-use xcfx_state::balance::BalanceChangeError;
 
 use crate::{
   error::{CheckedError, checked, fork_error, processing_error, state_access_error},
@@ -41,23 +40,10 @@ pub(super) fn reorg(error: ReorgError, space: Space, network: Network) -> RpcErr
     ReorgError::Transaction(error) => transaction(RuntimeTransactionError::Transaction(error)),
     ReorgError::Preparation(error) => transaction(error),
     ReorgError::Control(error) => state_control_preparation(error),
-    ReorgError::State(error)
-    | ReorgError::Production(RuntimeBlockProductionError::State(error))
-    | ReorgError::Production(RuntimeBlockProductionError::Preparation(
-      BlockPreparationError::State(error),
-    )) => state_access_error(error, "Chain control state access failed"),
-    ReorgError::Production(RuntimeBlockProductionError::Fork(error)) => fork_error(error),
-    ReorgError::Production(RuntimeBlockProductionError::Preparation(
-      BlockPreparationError::Time(error),
-    ))
-    | ReorgError::Time(error) => RpcError::invalid_params_message(error.to_string()),
-    error @ (ReorgError::BlockNumberExhausted
-    | ReorgError::Production(RuntimeBlockProductionError::Preparation(
-      BlockPreparationError::PositionExhausted(_),
-    ))
-    | ReorgError::Production(RuntimeBlockProductionError::Reward(_))) => {
-      RpcError::server_error(error.to_string())
-    }
+    ReorgError::State(error) => state_access_error(error, "Chain control state access failed"),
+    ReorgError::Production(error) => block_production(error, "Chain control state access failed"),
+    ReorgError::Time(error) => RpcError::invalid_params_message(error.to_string()),
+    error @ ReorgError::BlockNumberExhausted => RpcError::server_error(error.to_string()),
     error @ (ReorgError::Graph(_)
     | ReorgError::BelowReorgBoundary { .. }
     | ReorgError::LatestStateBelowReorgBoundary { .. }
@@ -94,16 +80,11 @@ pub(super) fn state_control_preparation(error: StateControlPreparationError) -> 
     StateControlPreparationError::State(error) => {
       state_access_error(error, "State control preparation failed")
     }
-    StateControlPreparationError::Balance(BalanceChangeError::State(error)) => {
-      state_access_error(StateError::from(error), "State control preparation failed")
-    }
     error @ StateControlPreparationError::Capacity { .. } => {
       RpcError::server_error(error.to_string())
     }
-    error @ StateControlPreparationError::NonceBelowCommitted { .. } => {
-      RpcError::invalid_params_message(error.to_string())
-    }
-    StateControlPreparationError::Balance(error) => {
+    error @ (StateControlPreparationError::NonceBelowCommitted { .. }
+    | StateControlPreparationError::Balance(_)) => {
       RpcError::invalid_params_message(error.to_string())
     }
   }
@@ -113,20 +94,36 @@ pub(super) fn mining_result(outcome: MiningOutcome) -> Result<(), RpcError> {
   match outcome {
     MiningOutcome::Complete => Ok(()),
     MiningOutcome::Interrupted { hashes, reason } => {
-      let mut error = mining_error(&reason);
+      let mut error = mining_error(reason);
       error.data = Some(json!({"hashes": hashes}));
       Err(error)
     }
   }
 }
 
-fn mining_error(error: &MiningError) -> RpcError {
+fn mining_error(error: MiningError) -> RpcError {
   match error {
-    MiningError::Request(error) => RpcError::from(error),
-    MiningError::Interval(_)
-    | MiningError::Production(RuntimeBlockProductionError::Preparation(
-      BlockPreparationError::Time(_),
-    )) => RpcError::invalid_params(),
-    MiningError::Production(_) => RpcError::server_error("Block production failed"),
+    MiningError::Request(error) => RpcError::from(&error),
+    MiningError::Interval(error) => RpcError::invalid_params_message(error.to_string()),
+    MiningError::Production(error) => {
+      block_production(error, "Block production state access failed")
+    }
+  }
+}
+
+fn block_production(error: RuntimeBlockProductionError, state_fallback: &str) -> RpcError {
+  match error {
+    RuntimeBlockProductionError::State(error)
+    | RuntimeBlockProductionError::Preparation(BlockPreparationError::State(error)) => {
+      state_access_error(error, state_fallback)
+    }
+    RuntimeBlockProductionError::Fork(error) => fork_error(error),
+    RuntimeBlockProductionError::Preparation(BlockPreparationError::Time(error)) => {
+      RpcError::invalid_params_message(error.to_string())
+    }
+    error @ (RuntimeBlockProductionError::Preparation(
+      BlockPreparationError::PositionExhausted(_),
+    )
+    | RuntimeBlockProductionError::Reward(_)) => RpcError::server_error(error.to_string()),
   }
 }

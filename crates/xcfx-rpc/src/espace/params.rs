@@ -7,7 +7,7 @@ use cfx_types::{Address, H256, U64, U256};
 use primitives::Action;
 use serde::{
   Deserialize, Deserializer,
-  de::{Error as _, value::Error},
+  de::{Error as _, IgnoredAny, value::Error},
 };
 
 use xcfx_execution::{
@@ -148,7 +148,7 @@ struct RpcBlockOverrides {
   random: Option<H256>,
   #[serde(alias = "baseFeePerGas")]
   base_fee: Option<U256>,
-  block_hash: Option<BTreeMap<u64, H256>>,
+  block_hash: Option<IgnoredAny>,
 }
 
 impl TryFrom<RpcBlockOverrides> for BlockOverrides {

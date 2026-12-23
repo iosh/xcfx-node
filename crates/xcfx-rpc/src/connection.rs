@@ -50,20 +50,38 @@ struct ConnectionState {
 /// Owns registration and cancellation through response completion, including
 /// the time an admitted command spends in the IO queue.
 pub(super) struct RequestGuard {
-  connection: ConnectionHandle,
-  id: u64,
+  space: Space,
   cancellation: Cancellation,
-  response: ResponseTarget,
+  owner: RequestOwner,
 }
 
-enum ResponseTarget {
-  Connection,
-  Once(oneshot::Sender<Option<String>>),
+enum RequestOwner {
+  Connection { handle: ConnectionHandle, id: u64 },
+  Once(Option<oneshot::Sender<Option<String>>>),
 }
 
 impl RequestGuard {
-  pub(super) fn connection(&self) -> &ConnectionHandle {
-    &self.connection
+  pub(super) fn once(
+    space: Space,
+    cancellation: Cancellation,
+    reply: oneshot::Sender<Option<String>>,
+  ) -> Self {
+    Self {
+      space,
+      cancellation,
+      owner: RequestOwner::Once(Some(reply)),
+    }
+  }
+
+  pub(super) fn space(&self) -> Space {
+    self.space
+  }
+
+  pub(super) fn connection_id(&self) -> Option<ConnectionId> {
+    match &self.owner {
+      RequestOwner::Connection { handle, .. } => Some(handle.id),
+      RequestOwner::Once(_) => None,
+    }
   }
 
   pub(super) fn cancellation(&self) -> &Cancellation {
@@ -74,14 +92,26 @@ impl RequestGuard {
 impl Drop for RequestGuard {
   fn drop(&mut self) {
     self.cancellation.cancel();
-    self.connection.complete(self.id);
+    if let RequestOwner::Connection { handle, id } = &self.owner {
+      handle.complete(*id);
+    }
   }
 }
 
-// Dropping send before admission is confirmed cancels its registered message.
-struct PendingSend(Option<Cancellation>);
+/// Cancels an admitted request if its awaiting future is dropped before completion.
+pub(super) struct CancelOnDrop(Option<Cancellation>);
 
-impl Drop for PendingSend {
+impl CancelOnDrop {
+  pub(super) fn new(cancellation: Cancellation) -> Self {
+    Self(Some(cancellation))
+  }
+
+  pub(super) fn disarm(&mut self) {
+    self.0 = None;
+  }
+}
+
+impl Drop for CancelOnDrop {
   fn drop(&mut self) {
     if let Some(cancellation) = &self.0 {
       cancellation.cancel();
@@ -93,7 +123,6 @@ impl Connection {
   pub(super) async fn new(
     id: ConnectionId,
     space: Space,
-    notifications: bool,
     node: NodeHandle,
     commands: mpsc::Sender<Command>,
     disconnects: mpsc::UnboundedSender<ConnectionId>,
@@ -119,7 +148,6 @@ impl Connection {
         output: OutboundSender {
           queue: Arc::clone(&output),
         },
-        notifications,
       },
       None,
     )?;
@@ -137,19 +165,6 @@ impl Connection {
   /// Returns `None` after shutdown and all retained responses have been read.
   pub async fn recv(&mut self) -> Option<String> {
     self.output.recv().await
-  }
-
-  /// Owns a single message through completion, including response-free notifications.
-  /// Dropping this future drops the connection and cancels unfinished work.
-  pub(super) async fn request(self, payload: Vec<u8>) -> Result<Option<String>, RequestError> {
-    let (reply, response) = oneshot::channel();
-
-    self
-      .handle
-      .send_to(payload, ResponseTarget::Once(reply))
-      .await?;
-
-    response.await.map_err(|_| self.handle.service_error())
   }
 
   pub(crate) fn close(&self) {
@@ -174,10 +189,6 @@ impl ConnectionHandle {
   /// Fails when the connection or node is unavailable. Its output then ends;
   /// requests that already executed may retain their responses and changes.
   pub async fn send(&self, payload: Vec<u8>) -> Result<(), RequestError> {
-    self.send_to(payload, ResponseTarget::Connection).await
-  }
-
-  async fn send_to(&self, payload: Vec<u8>, response: ResponseTarget) -> Result<(), RequestError> {
     let admission = self.reserve().await?;
     let cancellation = Cancellation::default();
 
@@ -197,12 +208,14 @@ impl ConnectionHandle {
     // The registration lock is released before publishing or dropping its guard.
     // A racing disconnect cancels this signal even if it reaches IO first.
     let request = RequestGuard {
-      connection: self.clone(),
-      id,
+      space: self.space,
       cancellation: cancellation.clone(),
-      response,
+      owner: RequestOwner::Connection {
+        handle: self.clone(),
+        id,
+      },
     };
-    let mut pending = PendingSend(Some(cancellation.clone()));
+    let mut pending = CancelOnDrop::new(cancellation.clone());
     let (accepted, acceptance) = oneshot::channel();
 
     self.node.admit(
@@ -210,13 +223,13 @@ impl ConnectionHandle {
       Command::Request {
         request,
         payload,
-        accepted,
+        accepted: Some(accepted),
       },
       Some(&cancellation),
     )?;
 
     acceptance.await.map_err(|_| self.service_error())?;
-    pending.0 = None;
+    pending.disarm();
 
     Ok(())
   }
@@ -438,7 +451,7 @@ struct Subscription {
 struct Output {
   handle: ConnectionHandle,
   sender: OutboundSender,
-  notifications: Option<NotificationState>,
+  notifications: NotificationState,
 }
 
 #[derive(Default)]
@@ -450,19 +463,20 @@ struct NotificationState {
 /// Access to one connection operation at an observed execution boundary.
 pub(super) struct ConnectionCall<'a> {
   connections: &'a mut Connections,
-  connection: ConnectionId,
+  connection: Option<ConnectionId>,
   message: MessageId,
 }
 
 impl ConnectionCall<'_> {
   pub(super) fn subscribe(self, events: SubscriptionEvents) -> Option<SubscriptionId> {
-    self
-      .connections
-      .subscribe(self.connection, self.message, events)
+    let connection = self.connection?;
+    self.connections.subscribe(connection, self.message, events)
   }
 
   pub(super) fn unsubscribe(self, id: SubscriptionId) -> bool {
-    self.connections.unsubscribe(self.connection, id)
+    self
+      .connection
+      .is_some_and(|connection| self.connections.unsubscribe(connection, id))
   }
 }
 
@@ -474,19 +488,14 @@ pub(super) struct Connections {
 }
 
 impl Connections {
-  pub(super) fn insert(
-    &mut self,
-    handle: ConnectionHandle,
-    sender: OutboundSender,
-    notifications: bool,
-  ) {
+  pub(super) fn insert(&mut self, handle: ConnectionHandle, sender: OutboundSender) {
     if !handle.is_closed() {
       self.outputs.insert(
         handle.id,
         Output {
           handle,
           sender,
-          notifications: notifications.then(NotificationState::default),
+          notifications: NotificationState::default(),
         },
       );
     }
@@ -498,17 +507,17 @@ impl Connections {
     }
   }
 
-  pub(super) fn begin(&mut self, connection: ConnectionId, message: MessageId) {
-    if let Some(output) = self.outputs.get_mut(&connection)
-      && let Some(notifications) = output.notifications.as_mut()
+  pub(super) fn begin(&mut self, connection: Option<ConnectionId>, message: MessageId) {
+    if let Some(connection) = connection
+      && let Some(output) = self.outputs.get_mut(&connection)
     {
-      notifications.pending.insert(message);
+      output.notifications.pending.insert(message);
     }
   }
 
   pub(super) fn observation(
     &mut self,
-    connection: ConnectionId,
+    connection: Option<ConnectionId>,
     message: MessageId,
   ) -> ConnectionCall<'_> {
     ConnectionCall {
@@ -525,39 +534,36 @@ impl Connections {
     message: Option<MessageId>,
     response: Option<String>,
   ) {
-    let connection = request.connection.id;
-    let target = std::mem::replace(&mut request.response, ResponseTarget::Connection);
-
-    let direct_response = match target {
-      ResponseTarget::Connection => {
+    match &mut request.owner {
+      RequestOwner::Once(reply) => {
+        if let Some(reply) = reply.take() {
+          let _ = reply.send(response);
+        }
+      }
+      RequestOwner::Connection { handle, .. } => {
+        let connection = handle.id;
         if let Some(text) = response
           && let Some(output) = self.outputs.get(&connection)
           && !output.sender.queue.push(Outbound::Response { text })
         {
           self.remove(connection);
         }
-        None
-      }
-      ResponseTarget::Once(reply) => Some((reply, response)),
-    };
 
-    if let Some(message) = message
-      && let Some(output) = self.outputs.get_mut(&connection)
-      && let Some(notifications) = output.notifications.as_mut()
-    {
-      notifications.pending.remove(&message);
-      for (&id, subscription) in &mut notifications.subscriptions {
-        Self::flush(
-          &output.sender.queue,
-          &notifications.pending,
-          id,
-          subscription.created_by,
-          &mut subscription.pending,
-        );
+        if let Some(message) = message
+          && let Some(output) = self.outputs.get_mut(&connection)
+        {
+          output.notifications.pending.remove(&message);
+          for (&id, subscription) in &mut output.notifications.subscriptions {
+            Self::flush(
+              &output.sender.queue,
+              &output.notifications.pending,
+              id,
+              subscription.created_by,
+              &mut subscription.pending,
+            );
+          }
+        }
       }
-    }
-    if let Some((reply, response)) = direct_response {
-      let _ = reply.send(response);
     }
 
     // RequestGuard is released after the response and all newly eligible notifications.
@@ -573,13 +579,12 @@ impl Connections {
     if output.handle.is_closed() {
       return None;
     }
-    let notifications = output.notifications.as_mut()?;
     self.last_subscription = self
       .last_subscription
       .checked_add(1)
       .expect("subscription ID space exhausted");
     let id = SubscriptionId(self.last_subscription);
-    notifications.subscriptions.insert(
+    output.notifications.subscriptions.insert(
       id,
       Subscription {
         created_by: message,
@@ -594,27 +599,32 @@ impl Connections {
     let Some(output) = self.outputs.get_mut(&connection) else {
       return false;
     };
-    let Some(notifications) = output.notifications.as_mut() else {
-      return false;
-    };
-    if notifications.subscriptions.remove(&id).is_none() {
+    if output.notifications.subscriptions.remove(&id).is_none() {
       return false;
     }
     output.sender.queue.remove_subscription(id);
     true
   }
 
+  fn has_subscriptions(&self) -> bool {
+    self
+      .outputs
+      .values()
+      .any(|output| !output.notifications.subscriptions.is_empty())
+  }
+
   pub(super) fn set_network(&mut self, network: cfx_addr::Network) {
     for output in self.outputs.values_mut() {
-      if let Some(notifications) = output.notifications.as_mut() {
-        for subscription in notifications.subscriptions.values_mut() {
-          subscription.events.set_network(network);
-        }
+      for subscription in output.notifications.subscriptions.values_mut() {
+        subscription.events.set_network(network);
       }
     }
   }
 
   pub(super) fn chain_changed(&mut self, change: &ChainChange, cause: Option<MessageId>) {
+    if !self.has_subscriptions() {
+      return;
+    }
     self.project(cause, |events, emit| events.chain_changed(change, emit));
     for block in change.accepted_blocks() {
       self.project(cause, |events, emit| {
@@ -652,46 +662,49 @@ impl Connections {
     mut project: impl FnMut(&mut SubscriptionEvents, &mut dyn FnMut(Value) -> bool) -> bool,
   ) {
     for output in self.outputs.values_mut() {
-      let Some(notifications) = &mut output.notifications else {
+      if output.notifications.subscriptions.is_empty() {
         continue;
-      };
+      }
       let queue = &output.sender.queue;
       let method = match output.handle.space {
         Space::Native => "cfx_subscription",
         Space::Ethereum => "eth_subscription",
       };
       let closed = output.handle.is_closed();
-      notifications.subscriptions.retain(|&id, subscription| {
-        if closed {
-          queue.remove_subscription(id);
-          return false;
-        }
-        let mut emit = |value| {
-          // The concurrent receiver can only decrease the queued count.
-          let queued = queue.notification_count(id);
-          if queued >= SUBSCRIPTION_NOTIFICATION_LIMIT
-            || subscription.pending.len() >= SUBSCRIPTION_NOTIFICATION_LIMIT - queued
-          {
+      output
+        .notifications
+        .subscriptions
+        .retain(|&id, subscription| {
+          if closed {
             queue.remove_subscription(id);
             return false;
           }
-          let text = serde_json::to_string(&json!({
-            "jsonrpc": "2.0", "method": method,
-            "params": { "subscription": id, "result": value },
-          }))
-          .expect("subscription results contain serializable JSON values");
-          subscription.pending.push_back(Notification { cause, text });
-          Self::flush(
-            queue,
-            &notifications.pending,
-            id,
-            subscription.created_by,
-            &mut subscription.pending,
-          );
-          true
-        };
-        project(&mut subscription.events, &mut emit)
-      });
+          let mut emit = |value| {
+            // The concurrent receiver can only decrease the queued count.
+            let queued = queue.notification_count(id);
+            if queued >= SUBSCRIPTION_NOTIFICATION_LIMIT
+              || subscription.pending.len() >= SUBSCRIPTION_NOTIFICATION_LIMIT - queued
+            {
+              queue.remove_subscription(id);
+              return false;
+            }
+            let text = serde_json::to_string(&json!({
+              "jsonrpc": "2.0", "method": method,
+              "params": { "subscription": id, "result": value },
+            }))
+            .expect("subscription results contain serializable JSON values");
+            subscription.pending.push_back(Notification { cause, text });
+            Self::flush(
+              queue,
+              &output.notifications.pending,
+              id,
+              subscription.created_by,
+              &mut subscription.pending,
+            );
+            true
+          };
+          project(&mut subscription.events, &mut emit)
+        });
     }
   }
 
@@ -732,5 +745,60 @@ impl Connections {
 impl Drop for Connections {
   fn drop(&mut self) {
     self.close();
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{Outbound, OutboundQueue, SubscriptionId};
+
+  #[tokio::test(flavor = "current_thread")]
+  async fn outbound_queue_reclaims_subscription_without_dropping_responses() {
+    let queue = OutboundQueue::default();
+    let slow = SubscriptionId(1);
+    let healthy = SubscriptionId(2);
+
+    assert!(queue.push(Outbound::Response {
+      text: "resp-1".into(),
+    }));
+    assert!(queue.push(Outbound::Notification {
+      text: "slow-1".into(),
+      subscription: slow,
+    }));
+    assert!(queue.push(Outbound::Notification {
+      text: "healthy-1".into(),
+      subscription: healthy,
+    }));
+    assert!(queue.push(Outbound::Notification {
+      text: "slow-2".into(),
+      subscription: slow,
+    }));
+    assert!(queue.push(Outbound::Response {
+      text: "resp-2".into(),
+    }));
+
+    assert_eq!(queue.notification_count(slow), 2);
+    assert_eq!(queue.notification_count(healthy), 1);
+
+    // Evicting the slow subscription reclaims only its queued notifications.
+    queue.remove_subscription(slow);
+    assert_eq!(queue.notification_count(slow), 0);
+    assert_eq!(queue.notification_count(healthy), 1);
+
+    assert_eq!(queue.recv().await.as_deref(), Some("resp-1"));
+    assert_eq!(queue.recv().await.as_deref(), Some("healthy-1"));
+    assert_eq!(queue.notification_count(healthy), 0);
+
+    // Closing the queue drops unread notifications while keeping responses readable.
+    assert!(queue.push(Outbound::Notification {
+      text: "healthy-2".into(),
+      subscription: healthy,
+    }));
+    queue.close();
+    assert!(!queue.push(Outbound::Response {
+      text: "after-close".into(),
+    }));
+    assert_eq!(queue.recv().await.as_deref(), Some("resp-2"));
+    assert_eq!(queue.recv().await, None);
   }
 }

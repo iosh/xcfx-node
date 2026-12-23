@@ -23,7 +23,8 @@ use xcfx_node::{
 
 use super::{
   connection::{
-    Connection, ConnectionHandle, ConnectionId, Connections, OutboundSender, RequestGuard,
+    CancelOnDrop, Connection, ConnectionHandle, ConnectionId, Connections, OutboundSender,
+    RequestGuard,
   },
   dispatch::MessageDispatch,
   logging::{LogSettings, Logger},
@@ -111,7 +112,7 @@ impl RpcService {
   ///
   /// Returns the existing request error if the instance is closing or has failed.
   pub async fn connect(&self, space: Space) -> Result<Connection, RequestError> {
-    self.handle.connect(space, true).await
+    self.handle.connect(space).await
   }
 
   /// Executes a single in-process JSON-RPC message on one Space without notifications.
@@ -163,11 +164,7 @@ impl RpcService {
 }
 
 impl RpcHandle {
-  pub(crate) async fn connect(
-    &self,
-    space: Space,
-    notifications: bool,
-  ) -> Result<Connection, RequestError> {
+  pub(crate) async fn connect(&self, space: Space) -> Result<Connection, RequestError> {
     self.node.check_ready()?;
     let id = self
       .next_connection
@@ -176,7 +173,6 @@ impl RpcHandle {
     Connection::new(
       ConnectionId(id),
       space,
-      notifications,
       self.node.clone(),
       self.commands.clone(),
       self.disconnects.clone(),
@@ -184,13 +180,51 @@ impl RpcHandle {
     .await
   }
 
+  /// Submits one connectionless JSON-RPC message directly on ingress, avoiding
+  /// per-request connection registration, outbound queue allocation, and disconnect cleanup.
   pub(crate) async fn request(
     &self,
     space: Space,
     payload: Vec<u8>,
   ) -> Result<Option<String>, RequestError> {
-    let connection = self.connect(space, false).await?;
-    connection.request(payload).await
+    let permit = tokio::select! {
+      biased;
+      _ = self.node.stopped() => {
+        return Err(
+          self
+            .node
+            .check_ready()
+            .expect_err("a stopped node is unavailable")
+            .into(),
+        );
+      }
+      permit = self.commands.reserve() => permit.map_err(|_| self.service_error())?,
+    };
+    let cancellation = Cancellation::default();
+    let mut pending = CancelOnDrop::new(cancellation.clone());
+    let (reply, response) = oneshot::channel();
+    let request = RequestGuard::once(space, cancellation.clone(), reply);
+    self.node.admit(
+      permit,
+      Command::Request {
+        request,
+        payload,
+        accepted: None,
+      },
+      Some(&cancellation),
+    )?;
+    let outcome = response.await.map_err(|_| self.service_error())?;
+    pending.disarm();
+    Ok(outcome)
+  }
+
+  fn service_error(&self) -> RequestError {
+    self
+      .node
+      .check_ready()
+      .err()
+      .unwrap_or(NodeError::IoServiceStopped(None))
+      .into()
   }
 }
 
@@ -198,12 +232,11 @@ pub(super) enum Command {
   Connect {
     handle: ConnectionHandle,
     output: OutboundSender,
-    notifications: bool,
   },
   Request {
     request: RequestGuard,
     payload: Vec<u8>,
-    accepted: oneshot::Sender<()>,
+    accepted: Option<oneshot::Sender<()>>,
   },
 }
 
@@ -379,15 +412,14 @@ impl Dispatcher {
       }
       NodeEvent::Observation { call, result } => {
         let applied = catch_unwind(AssertUnwindSafe(|| {
-          let active = self
-            .pending
-            .get_mut(&call.message)
-            .expect("an observation's request outlives its marker");
+          let Some(active) = self.pending.get_mut(&call.message) else {
+            return;
+          };
           let connection = self
             .connections
-            .observation(active.request.connection().id, call.message);
-          let result = result
-            .map_err(|error| super::logs::query_error(active.request.connection().space, error));
+            .observation(active.request.connection_id(), call.message);
+          let result =
+            result.map_err(|error| super::logs::query_error(active.request.space(), error));
           active.dispatch.observe(call.index, connection, result, || {
             self.node.fail_io_service(None)
           });
@@ -401,15 +433,11 @@ impl Dispatcher {
 
   fn accept(&mut self, command: Command, stopping: bool) {
     match command {
-      Command::Connect {
-        handle,
-        output,
-        notifications,
-      } => {
+      Command::Connect { handle, output } => {
         if stopping || self.node.check_ready().is_err() {
           handle.close();
         } else {
-          self.connections.insert(handle, output, notifications);
+          self.connections.insert(handle, output);
         }
       }
       Command::Request {
@@ -422,7 +450,13 @@ impl Dispatcher {
     }
   }
 
-  fn request(&mut self, request: RequestGuard, payload: Vec<u8>, accepted: oneshot::Sender<()>) {
+  fn request(
+    &mut self,
+    request: RequestGuard,
+    payload: Vec<u8>,
+    accepted: Option<oneshot::Sender<()>>,
+  ) {
+    let space = request.space();
     // Before parsing succeeds there is no established response identity.
     let parsed = catch_unwind(AssertUnwindSafe(|| Request::parse(&payload))).unwrap_or_else(|_| {
       self.node.fail_io_service(None);
@@ -431,19 +465,18 @@ impl Dispatcher {
     let parsed = match parsed {
       Ok(parsed) => parsed,
       Err(error) => {
-        let _ = accepted.send(());
+        acknowledge(accepted);
         if let Some(logger) = &self.logger
           && let Some(failure) = error.error()
         {
-          logger.rpc_error(request.connection().space, None, failure);
+          logger.rpc_error(space, None, failure);
         }
         let response = Some(Response::Single(error));
         self.complete_response(request, None, response);
         return;
       }
     };
-    let mut dispatch =
-      MessageDispatch::new(parsed, request.connection().space, self.logger.clone());
+    let mut dispatch = MessageDispatch::new(parsed, space, self.logger.clone());
     let rejection = if request.cancellation().is_cancelled() {
       Some(RequestError::Cancelled)
     } else {
@@ -451,7 +484,7 @@ impl Dispatcher {
     };
     if let Some(error) = rejection {
       dispatch.reject(&error);
-      let _ = accepted.send(());
+      acknowledge(accepted);
       let response = dispatch.into_response();
       self.complete_response(request, None, response);
       return;
@@ -462,7 +495,7 @@ impl Dispatcher {
       Vec::new()
     });
     if work.is_empty() {
-      let _ = accepted.send(());
+      acknowledge(accepted);
       let response = dispatch.into_response();
       self.complete_response(request, None, response);
       return;
@@ -470,7 +503,7 @@ impl Dispatcher {
     let execution = self.node.request(work, request.cancellation().clone());
     let message = execution.id();
     let calls: HashMap<_, _> = execution.call_cancellations().collect();
-    self.connections.begin(request.connection().id, message);
+    self.connections.begin(request.connection_id(), message);
     let task = self.executions.spawn(execution.execute());
     self.execution_messages.insert(task.id(), message);
     self.pending.insert(
@@ -482,7 +515,7 @@ impl Dispatcher {
         completions: 0,
       },
     );
-    let _ = accepted.send(());
+    acknowledge(accepted);
   }
 
   fn executed(&mut self, result: Result<(TaskId, ExecutionResult), JoinError>) {
@@ -557,12 +590,22 @@ impl Dispatcher {
         (task, CompletionTask::Wait(call))
       }
       PendingResponse::Observation(response) => {
+        let node = self.node.clone();
         // Worker success means the operation crossed its start boundary. Even
         // stop cannot skip its marker; draining facts supplies this result.
+        // If the fact stream ended prematurely due to a service failure, map it
+        // cleanly instead of panicking inside the completion task.
         let task = self.completions.spawn(async move {
-          response
-            .await
-            .expect("a started observation delivers its outcome")
+          match response.await {
+            Ok(result) => result,
+            Err(_) => {
+              let error = node
+                .check_ready()
+                .err()
+                .unwrap_or(NodeError::IoServiceStopped(None));
+              Err(RpcError::from(&RequestError::Node(error)))
+            }
+          }
         });
         (task, CompletionTask::Observation(call))
       }
@@ -627,6 +670,12 @@ impl Dispatcher {
   }
 }
 
+fn acknowledge(accepted: Option<oneshot::Sender<()>>) {
+  if let Some(accepted) = accepted {
+    let _ = accepted.send(());
+  }
+}
+
 fn serialize_response(response: Option<Response>) -> Option<String> {
   response.map(|response| {
     serde_json::to_string(&response).expect("RPC responses contain serializable JSON values")
@@ -640,7 +689,27 @@ mod tests {
   use serde_json::{Value, json};
 
   use super::RpcService;
-  use xcfx_node::{AccountSource, MnemonicAccountConfig, NodeConfig};
+  use xcfx_node::{AccountSource, MiningMode, MnemonicAccountConfig, NodeConfig};
+
+  async fn start_service(mining: MiningMode) -> RpcService {
+    let mut config = NodeConfig {
+      mining,
+      ..Default::default()
+    };
+    config.accounts.source = AccountSource::Mnemonic(MnemonicAccountConfig {
+      count: 1,
+      ..Default::default()
+    });
+    RpcService::start(config)
+      .await
+      .expect("rpc service should start")
+  }
+
+  async fn close_service(service: RpcService) {
+    let closed = service.close();
+    drop(service);
+    closed.await.expect("rpc service should close cleanly");
+  }
 
   async fn call(service: &RpcService, space: Space, method: &str, params: Value) -> Value {
     let payload = serde_json::to_vec(&json!({
@@ -658,16 +727,24 @@ mod tests {
     serde_json::from_str(&raw).expect("response should be valid JSON")
   }
 
+  fn assert_invalid_params_contains(response: &Value, expected: &str) {
+    assert_eq!(response["error"]["code"], json!(-32602));
+    let message = response["error"]["message"]
+      .as_str()
+      .expect("error message");
+    assert!(
+      message.contains(expected),
+      "expected {message:?} to contain {expected:?}"
+    );
+    assert!(
+      !message.contains("at line"),
+      "unexpected params-slice offset in {message:?}"
+    );
+  }
+
   #[tokio::test(flavor = "current_thread")]
   async fn dispatches_core_dev_and_espace_requests_in_process() {
-    let mut config = NodeConfig::default();
-    config.accounts.source = AccountSource::Mnemonic(MnemonicAccountConfig {
-      count: 1,
-      ..Default::default()
-    });
-    let service = RpcService::start(config)
-      .await
-      .expect("rpc service should start");
+    let service = start_service(MiningMode::Auto).await;
 
     let accounts = call(&service, Space::Native, "cfx_accounts", json!([])).await;
     let account = accounts["result"][0]
@@ -724,8 +801,236 @@ mod tests {
     .await;
     assert_eq!(missing_tracer["error"]["code"], json!(-32602));
 
-    let closed = service.close();
-    drop(service);
-    closed.await.expect("rpc service should close cleanly");
+    close_service(service).await;
+  }
+
+  #[tokio::test(flavor = "current_thread")]
+  async fn protocol_envelopes_and_param_validation() {
+    let service = start_service(MiningMode::Manual).await;
+
+    // Raw numeric IDs survive serialization verbatim; empty batches are invalid requests;
+    // pure notifications return no body; mixed batches preserve order and drop notifications.
+    let big_id_raw = service
+      .request(
+        Space::Ethereum,
+        br#"{"jsonrpc":"2.0","id":9007199254740993,"method":"eth_syncing"}"#.to_vec(),
+      )
+      .await
+      .expect("request should succeed")
+      .expect("request with id should reply");
+    assert!(big_id_raw.contains(r#""id":9007199254740993"#));
+
+    let empty_batch: Value = serde_json::from_str(
+      &service
+        .request(Space::Ethereum, b"[]".to_vec())
+        .await
+        .expect("request should succeed")
+        .expect("empty batch returns invalid request"),
+    )
+    .expect("valid json");
+    assert_eq!(empty_batch["error"]["code"], json!(-32600));
+
+    let notification = service
+      .request(
+        Space::Ethereum,
+        br#"{"jsonrpc":"2.0","method":"eth_syncing"}"#.to_vec(),
+      )
+      .await
+      .expect("notification should succeed");
+    assert!(notification.is_none());
+
+    let batch: Value = serde_json::from_str(
+      &service
+        .request(
+          Space::Ethereum,
+          br#"[
+            {"jsonrpc":"2.0","id":1,"method":"eth_syncing"},
+            {"jsonrpc":"2.0","method":"eth_blockNumber"},
+            {"jsonrpc":"2.0","id":"u","method":"unknown_method","params":"not-an-array"}
+          ]"#
+            .to_vec(),
+        )
+        .await
+        .expect("batch should succeed")
+        .expect("batch with ids should reply"),
+    )
+    .expect("valid json");
+    let batch = batch.as_array().expect("batch response should be an array");
+    assert_eq!(batch.len(), 2);
+    assert_eq!(batch[0]["id"], json!(1));
+    assert_eq!(batch[0]["result"], json!(false));
+    assert_eq!(batch[1]["id"], json!("u"));
+    assert_eq!(batch[1]["error"]["code"], json!(-32601));
+
+    // Connectionless requests reject subscriptions without taking down the node.
+    let no_sub = call(
+      &service,
+      Space::Ethereum,
+      "eth_subscribe",
+      json!(["newHeads"]),
+    )
+    .await;
+    assert_eq!(no_sub["error"]["code"], json!(-32601));
+    let no_unsub = call(&service, Space::Ethereum, "eth_unsubscribe", json!(["0x1"])).await;
+    assert_eq!(no_unsub["result"], json!(false));
+
+    // debug_traceBlockByNumber must reject block hashes as -32602 without panicking.
+    let sample_hash = "0x1111111111111111111111111111111111111111111111111111111111111111";
+    for bad_block in [json!(sample_hash), json!({ "blockHash": sample_hash })] {
+      let response = call(
+        &service,
+        Space::Ethereum,
+        "debug_traceBlockByNumber",
+        json!([bad_block, { "tracer": "callTracer" }]),
+      )
+      .await;
+      assert_eq!(response["error"]["code"], json!(-32602));
+    }
+
+    // Parameter decode failures preserve actionable detail without bogus slice offsets.
+    let empty_tracer_opts = call(
+      &service,
+      Space::Ethereum,
+      "debug_traceTransaction",
+      json!([sample_hash, {}]),
+    )
+    .await;
+    assert_invalid_params_contains(&empty_tracer_opts, "callTracer");
+
+    let bad_reset = call(
+      &service,
+      Space::Ethereum,
+      "xcfx_reset",
+      json!([{ "forking": { "coreUrl": "ftp://example.com", "espaceUrl": "http://example.com" } }]),
+    )
+    .await;
+    assert_invalid_params_contains(&bad_reset, "coreUrl");
+
+    let bad_block_override = call(
+      &service,
+      Space::Ethereum,
+      "eth_call",
+      json!([{}, "latest", {}, { "blockHash": { "0x1": sample_hash } }]),
+    )
+    .await;
+    assert_invalid_params_contains(&bad_block_override, "not supported");
+
+    let modules = call(&service, Space::Ethereum, "rpc_modules", json!([])).await;
+    assert_eq!(modules["result"]["debug"], json!("1.0"));
+    assert_eq!(modules["result"]["trace"], json!("1.0"));
+
+    close_service(service).await;
+  }
+
+  #[tokio::test(flavor = "current_thread")]
+  async fn subscriptions_gate_responses_and_project_log_retractions() {
+    let service = start_service(MiningMode::Manual).await;
+
+    let mut espace_conn = service
+      .connect(Space::Ethereum)
+      .await
+      .expect("espace connection");
+    let espace_handle = espace_conn.handle();
+    let mut core_conn = service
+      .connect(Space::Native)
+      .await
+      .expect("core connection");
+    let core_handle = core_conn.handle();
+
+    async fn send_json(handle: &crate::ConnectionHandle, body: Value) {
+      handle
+        .send(serde_json::to_vec(&body).expect("serialize"))
+        .await
+        .expect("send should succeed");
+    }
+    async fn recv_json(conn: &mut crate::Connection) -> Value {
+      let raw = tokio::time::timeout(std::time::Duration::from_secs(5), conn.recv())
+        .await
+        .expect("timed out waiting for connection output")
+        .expect("expected message");
+      serde_json::from_str::<Value>(&raw).expect("valid json")
+    }
+
+    send_json(
+      &espace_handle,
+      json!({"jsonrpc":"2.0","id":10,"method":"eth_subscribe","params":["logs"]}),
+    )
+    .await;
+    let espace_log_sub = recv_json(&mut espace_conn).await;
+    let espace_log_sub_id = espace_log_sub["result"]
+      .as_str()
+      .expect("subscription id")
+      .to_owned();
+
+    send_json(
+      &core_handle,
+      json!({"jsonrpc":"2.0","id":11,"method":"cfx_subscribe","params":["logs"]}),
+    )
+    .await;
+    let core_log_sub = recv_json(&mut core_conn).await;
+    let core_log_sub_id = core_log_sub["result"]
+      .as_str()
+      .expect("core subscription id")
+      .to_owned();
+
+    // Deploy a 6-byte initcode (PUSH1 0 PUSH1 0 LOG0 STOP) on eSpace, then mine
+    // past the eSpace 5-epoch packing slot and deferred state boundary (epoch 5 -> 9).
+    let tx = call(
+      &service,
+      Space::Ethereum,
+      "eth_sendTransaction",
+      json!([{ "data": "0x60006000a000" }]),
+    )
+    .await;
+    assert!(tx["result"].is_string(), "expected tx hash, got {tx}");
+
+    send_json(
+      &espace_handle,
+      json!({"jsonrpc":"2.0","id":12,"method":"xcfx_mine","params":[9]}),
+    )
+    .await;
+    // The triggering response must arrive before its resulting subscription notification.
+    let mine_reply = recv_json(&mut espace_conn).await;
+    assert_eq!(mine_reply["id"], json!(12));
+    assert_eq!(mine_reply["result"], Value::Null);
+
+    let added_log = recv_json(&mut espace_conn).await;
+    assert_eq!(added_log["method"], json!("eth_subscription"));
+    assert_eq!(
+      added_log["params"]["subscription"],
+      json!(espace_log_sub_id)
+    );
+    assert_eq!(added_log["params"]["result"]["removed"], json!(false));
+
+    // Roll back past epoch 5; eSpace emits removed:true, Core emits revertTo.
+    send_json(
+      &espace_handle,
+      json!({"jsonrpc":"2.0","id":13,"method":"xcfx_rollback","params":[5]}),
+    )
+    .await;
+    let rollback_reply = recv_json(&mut espace_conn).await;
+    assert_eq!(rollback_reply["id"], json!(13));
+    assert_eq!(rollback_reply["result"], Value::Null);
+
+    let removed_log = recv_json(&mut espace_conn).await;
+    assert_eq!(
+      removed_log["params"]["subscription"],
+      json!(espace_log_sub_id)
+    );
+    assert_eq!(removed_log["params"]["result"]["removed"], json!(true));
+
+    // Core logs subscription reported through epoch 5; rolling back epochs 5..=9
+    // emits revertTo pointing to the common ancestor (epoch 4).
+    let core_revert = recv_json(&mut core_conn).await;
+    assert_eq!(core_revert["method"], json!("cfx_subscription"));
+    assert_eq!(
+      core_revert["params"]["subscription"],
+      json!(core_log_sub_id)
+    );
+    assert_eq!(core_revert["params"]["result"]["revertTo"], json!("0x4"));
+
+    drop(espace_conn);
+    drop(core_conn);
+    close_service(service).await;
   }
 }

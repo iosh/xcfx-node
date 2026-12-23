@@ -24,7 +24,6 @@ xcfx-execution.workspace = true
 xcfx-fork.workspace = true
 xcfx-node.workspace = true
 xcfx-rpc-client.workspace = true
-xcfx-state.workspace = true
 
 cfx-addr.workspace = true
 cfx-executor.workspace = true
