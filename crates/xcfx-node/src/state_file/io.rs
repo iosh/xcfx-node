@@ -31,7 +31,9 @@ fn deserialize_file<T: DeserializeOwned>(file: &File) -> Result<T, serde_json::E
     .map_err(serde_json::Error::io)?
     .starts_with(&[0x1f, 0x8b]);
   if gzip {
-    serde_json::from_reader(MultiGzDecoder::new(input))
+    // `serde_json::from_reader` reads one byte at a time; buffer the decompressed stream
+    // so `MultiGzDecoder` inflates in chunks instead of per byte.
+    serde_json::from_reader(BufReader::new(MultiGzDecoder::new(input)))
   } else {
     serde_json::from_reader(input)
   }
