@@ -15,7 +15,15 @@ use super::{
 };
 
 impl SimulationContext<'_> {
-  pub(super) fn access_list_observer(&self, transaction: &SignedTransaction) -> AccessListObserver {
+  pub(super) fn espace_access_list_observer(
+    &self,
+    transaction: &SignedTransaction,
+  ) -> AccessListObserver {
+    assert_eq!(
+      transaction.space(),
+      Space::Ethereum,
+      "access-list collection only runs for eSpace transactions"
+    );
     let mut excluded = BTreeSet::from([transaction.sender]);
     let destination = match transaction.action() {
       Action::Call(address) => address,
@@ -27,12 +35,10 @@ impl SimulationContext<'_> {
       }
     };
     excluded.insert(destination);
-    let builtins = match transaction.space() {
-      Space::Native => self.machine.builtins(),
-      Space::Ethereum => self.machine.builtins_evm(),
-    };
     excluded.extend(
-      builtins
+      self
+        .machine
+        .builtins_evm()
         .iter()
         .filter(|(_, builtin)| builtin.is_active(self.env.number, self.env.epoch_height))
         .map(|(address, _)| *address),

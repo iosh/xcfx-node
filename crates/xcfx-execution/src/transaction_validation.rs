@@ -104,13 +104,22 @@ impl<'a> TransactionValidationContext<'a> {
 
   /// Classifies a pooled transaction as immediately packable, future-pending, or invalid to drop.
   pub fn check_for_packing(&self, transaction: &RuntimeTransaction) -> PackingCheckResult {
-    if self.validate_for_packing(transaction).is_ok() {
-      PackingCheckResult::Pack
-    } else if self.validate_for_pool_admission(transaction).is_ok() {
-      PackingCheckResult::Pending
-    } else {
-      PackingCheckResult::Drop
+    if transaction.selection_size() > MAX_BLOCK_SIZE_IN_BYTES {
+      return PackingCheckResult::Drop;
     }
+
+    transaction.with_signed_transaction(|signed| {
+      if self
+        .validate_signed_with_mode(signed, LocalValidationMode::Full)
+        .is_ok()
+      {
+        PackingCheckResult::Pack
+      } else if self.validate_signed_for_pool_admission(signed).is_ok() {
+        PackingCheckResult::Pending
+      } else {
+        PackingCheckResult::Drop
+      }
+    })
   }
 }
 

@@ -13,7 +13,7 @@ use cfx_executor::{
   stack::FrameResult,
 };
 use cfx_parity_trace_types::SetAuth;
-use cfx_types::{Address, Space, U256};
+use cfx_types::{Address, Space, U512};
 use cfx_vm_types::{ActionParams, InterpreterInfo};
 use primitives::AccessList;
 use typemap::ShareDebugMap;
@@ -24,7 +24,7 @@ use gas::GasObserver;
 
 #[derive(Debug)]
 struct CollectedObservation {
-  gas_required: U256,
+  gas_required: U512,
   access_list: Option<AccessListObserver>,
   errors: Option<Vec<(Address, String)>>,
 }
@@ -38,7 +38,7 @@ impl typemap::Key for ObservationKey {
 /// Completed observations paired with the execution that produced them.
 pub(super) struct ObservedExecution {
   pub(super) executed: Executed,
-  pub(super) gas_required: U256,
+  pub(super) gas_required: U512,
   pub(super) access_list: Option<AccessList>,
   pub(super) errors: Option<Vec<(Address, String)>>,
 }

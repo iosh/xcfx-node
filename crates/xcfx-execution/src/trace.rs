@@ -6,7 +6,7 @@ pub mod parity;
 #[cfg(test)]
 mod tests;
 
-use cfx_types::{Address, H256, U256};
+use cfx_types::{Address, H256, Space, U256};
 
 pub use collector::{ExecutionTrace, TraceCollector};
 
@@ -116,6 +116,7 @@ pub struct FrameLog {
 /// One node in an `ExecutionTrace`.
 #[derive(Clone, Debug)]
 pub struct TraceFrame {
+  pub space: Space,
   pub kind: FrameKind,
   pub from: Address,
   pub to: Option<Address>,

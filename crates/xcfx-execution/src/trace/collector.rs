@@ -157,6 +157,7 @@ impl CallTracer for TraceCollector {
     };
 
     self.push_frame(TraceFrame {
+      space: params.space,
       kind,
       from: params.sender,
       to,
@@ -189,6 +190,7 @@ impl CallTracer for TraceCollector {
     };
 
     self.push_frame(TraceFrame {
+      space: params.space,
       kind,
       from: params.sender,
       to: Some(params.address),
@@ -228,13 +230,14 @@ impl OpcodeTracer for TraceCollector {
     });
   }
 
-  fn selfdestruct(&mut self, _space: Space, contract: &Address, target: &Address, value: U256) {
+  fn selfdestruct(&mut self, space: Space, contract: &Address, target: &Address, value: U256) {
     let Some(parent) = self.stack.last_mut() else {
       return;
     };
 
     let index = self.frames.len();
     self.frames.push(TraceFrame {
+      space,
       kind: FrameKind::SelfDestruct,
       from: *contract,
       to: Some(*target),

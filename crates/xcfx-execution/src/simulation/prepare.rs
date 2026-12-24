@@ -287,7 +287,8 @@ impl<'a> Simulation<'a> {
     environment.apply(&mut env, sender.space);
     let context = SimulationContext {
       state,
-      spec: machine.spec(env.number, epoch_height),
+      // Protocol activation follows the selected parent view even when NUMBER is overridden.
+      spec: machine.spec(sim_env.next_block_number, epoch_height),
       validation_height: epoch_height,
       env,
       machine,

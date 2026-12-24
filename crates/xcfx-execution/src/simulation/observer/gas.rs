@@ -2,24 +2,24 @@ use cfx_executor::{observer::CallTracer, stack::FrameResult};
 use cfx_parameters::{
   block::CROSS_SPACE_GAS_RATIO, internal_contract_addresses::CROSS_SPACE_CONTRACT_ADDRESS,
 };
-use cfx_types::{Space, U256};
+use cfx_types::{Space, U256, U512};
 use cfx_vm_types::ActionParams;
 
 struct GasFrame {
   initial: U256,
   children_used: U256,
-  children_required: U256,
+  children_required: U512,
   cross_space: bool,
 }
 
 #[derive(Default)]
 pub(super) struct GasObserver {
   frames: Vec<GasFrame>,
-  required: U256,
+  required: U512,
 }
 
 impl GasObserver {
-  pub(super) fn required(&self) -> U256 {
+  pub(super) fn required(&self) -> U512 {
     self.required
   }
 
@@ -27,7 +27,7 @@ impl GasObserver {
     self.frames.push(GasFrame {
       initial,
       children_used: U256::zero(),
-      children_required: U256::zero(),
+      children_required: U512::zero(),
       cross_space,
     });
   }
@@ -49,10 +49,15 @@ impl GasObserver {
       (64, 63)
     };
     // Reserve enough parent gas to survive the protocol's forwarding ratio.
-    let required = own_used + (frame.children_required * numerator + denominator - 1) / denominator;
+    let forwarded = frame
+      .children_required
+      .saturating_mul(U512::from(numerator))
+      .saturating_add(U512::from(denominator - 1))
+      / U512::from(denominator);
+    let required = U512::from(own_used).saturating_add(forwarded);
     if let Some(parent) = self.frames.last_mut() {
-      parent.children_used += used;
-      parent.children_required += required;
+      parent.children_used = parent.children_used.saturating_add(used);
+      parent.children_required = parent.children_required.saturating_add(required);
     } else {
       self.required = required;
     }

@@ -383,6 +383,37 @@ fn estimate_matches_executable_gas_and_core_collateral() {
   };
   fx.call(espace_exec, SimulationOverrides::default())
     .unwrap();
+
+  // Unbounded simulation gas that overflows U256 after forwarding/headroom returns Limit, not panic.
+  let burner = Address::repeat_byte(0xcc);
+  let caller = Address::repeat_byte(0xdd);
+  let mut caller_code = hex!("6000600060006000600073").to_vec();
+  caller_code.extend_from_slice(burner.as_bytes());
+  caller_code.extend_from_slice(&hex!("5af15000"));
+  let overflow_ov = overrides([
+    (
+      burner,
+      AccountOverride {
+        code: Some(vec![0xfe]),
+        ..Default::default()
+      },
+    ),
+    (
+      caller,
+      AccountOverride {
+        code: Some(caller_code),
+        ..Default::default()
+      },
+    ),
+  ]);
+  let max_gas_req = TransactionRequest {
+    gas: Some(U256::MAX),
+    ..call_tx(Space::Ethereum, caller, Vec::new())
+  };
+  assert!(matches!(
+    fx.simulation(max_gas_req, overflow_ov).estimate(),
+    Err(SimulationError::Limit(_))
+  ));
 }
 
 #[test]

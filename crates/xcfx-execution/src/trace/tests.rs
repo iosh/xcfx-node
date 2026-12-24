@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use cfx_addr::Network;
 use cfx_executor::internal_contract::initialize_internal_contract_accounts;
 use cfx_parameters::consensus::ONE_CFX_IN_DRIP;
-use cfx_types::{Address, AddressSpaceUtil, H256, U64, U256};
+use cfx_types::{Address, AddressSpaceUtil, H256, Space, U64, U256};
 use hex_literal::hex;
 use primitives::Action;
 use xcfx_state::{State, balance::mint_balance};
@@ -23,8 +23,8 @@ use super::{
   collector::decode_revert_reason,
   geth::{CallTracerConfig, GethTraceOutput, GethTracer},
   parity::{
-    CoreTraceLocation, EspaceTraceLocation, core_localized_traces, espace_localized_traces,
-    espace_trace_call,
+    CoreTraceAction, CoreTraceLocation, EspaceTraceLocation, core_localized_traces,
+    espace_localized_traces, espace_trace_call,
   },
 };
 
@@ -159,6 +159,12 @@ fn trace_execution_captures_nested_revert_logs_and_formats_geth_and_parity() {
   .unwrap();
 
   assert!(tx_gas_used >= U256::from(21_000u64));
+  assert!(
+    trace
+      .frames
+      .iter()
+      .all(|frame| frame.space == Space::Ethereum)
+  );
 
   // Geth callTracer with logs: root keeps pos 0 & 2 logs; reverted child hides its log and decodes reason.
   let GethTraceOutput::Call(root) = GethTraceOutput::from_execution(
@@ -238,10 +244,12 @@ fn formatters_propagate_ancestor_revert_across_create_selfdestruct_and_panic_rea
     Some("panic: arithmetic underflow or overflow (0x11)")
   );
 
-  // Reverted root CREATE2 with a succeeded child SELFDESTRUCT: both must be marked valid=false.
+  // Reverted root CREATE2 with a succeeded Native SELFDESTRUCT and a cross-space eSpace child:
+  // ancestor revert marks all emitted traces invalid, and Core traces filter out non-Native frames.
   let trace = ExecutionTrace {
     frames: vec![
       TraceFrame {
+        space: Space::Native,
         kind: FrameKind::Create2,
         from: Address::repeat_byte(0x10),
         to: None,
@@ -255,9 +263,10 @@ fn formatters_propagate_ancestor_revert_across_create_selfdestruct_and_panic_rea
           reason: decode_revert_reason(&panic_overflow),
         },
         logs: Vec::new(),
-        children: vec![1],
+        children: vec![1, 2],
       },
       TraceFrame {
+        space: Space::Native,
         kind: FrameKind::SelfDestruct,
         from: Address::repeat_byte(0x80),
         to: Some(Address::repeat_byte(0x10)),
@@ -267,6 +276,22 @@ fn formatters_propagate_ancestor_revert_across_create_selfdestruct_and_panic_rea
         outcome: FrameOutcome::Success {
           gas_used: U256::zero(),
           gas_left: U256::zero(),
+          output: Vec::new(),
+        },
+        logs: Vec::new(),
+        children: Vec::new(),
+      },
+      TraceFrame {
+        space: Space::Ethereum,
+        kind: FrameKind::Call,
+        from: Address::repeat_byte(0x22),
+        to: Some(Address::repeat_byte(0x33)),
+        value: Some(U256::zero()),
+        gas: U256::from(10_000u64),
+        input: Vec::new(),
+        outcome: FrameOutcome::Success {
+          gas_used: U256::from(1_000u64),
+          gas_left: U256::from(9_000u64),
           output: Vec::new(),
         },
         logs: Vec::new(),
@@ -286,10 +311,24 @@ fn formatters_propagate_ancestor_revert_across_create_selfdestruct_and_panic_rea
     },
     Network::Test,
   );
-  // Core emits create -> self_destruct -> create_result, all invalid because root reverted.
+  // Core filters to Space::Native and emits create -> suicide -> create_result, all invalid.
   let types: Vec<&str> = core.iter().map(|entry| entry.trace_type).collect();
-  assert_eq!(types, vec!["create", "self_destruct", "create_result"]);
+  assert_eq!(types, vec!["create", "suicide", "create_result"]);
   assert!(core.iter().all(|entry| !entry.valid));
+  assert!(matches!(
+    core[0].action,
+    CoreTraceAction::Create {
+      space: Space::Native,
+      ..
+    }
+  ));
+  assert!(matches!(
+    core[1].action,
+    CoreTraceAction::SelfDestruct {
+      space: Space::Native,
+      ..
+    }
+  ));
 
   let espace = espace_localized_traces(
     &trace,
@@ -300,8 +339,9 @@ fn formatters_propagate_ancestor_revert_across_create_selfdestruct_and_panic_rea
       transaction_position: 1,
     },
   );
-  assert_eq!(espace.len(), 2);
+  assert_eq!(espace.len(), 3);
   assert_eq!(espace[0].trace.trace_type, "create");
   assert_eq!(espace[1].trace.trace_type, "suicide");
+  assert_eq!(espace[2].trace.trace_type, "call");
   assert!(espace.iter().all(|entry| !entry.valid));
 }

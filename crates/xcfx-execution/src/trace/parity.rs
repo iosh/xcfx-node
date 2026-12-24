@@ -196,18 +196,29 @@ fn visit_espace_frames(
   }
 }
 
+enum ParityFrameKind {
+  Call(&'static str),
+  Create(&'static str),
+  SelfDestruct,
+}
+
+fn classify_frame(kind: FrameKind) -> ParityFrameKind {
+  match kind {
+    FrameKind::Call => ParityFrameKind::Call("call"),
+    FrameKind::CallCode => ParityFrameKind::Call("callcode"),
+    FrameKind::DelegateCall => ParityFrameKind::Call("delegatecall"),
+    FrameKind::StaticCall => ParityFrameKind::Call("staticcall"),
+    FrameKind::Create => ParityFrameKind::Create("create"),
+    FrameKind::Create2 => ParityFrameKind::Create("create2"),
+    FrameKind::SelfDestruct => ParityFrameKind::SelfDestruct,
+  }
+}
+
 fn espace_action_and_result(
   frame: &TraceFrame,
 ) -> (&'static str, EspaceTraceAction, Option<EspaceTraceResult>) {
-  match frame.kind {
-    FrameKind::Call | FrameKind::CallCode | FrameKind::DelegateCall | FrameKind::StaticCall => {
-      let call_type = match frame.kind {
-        FrameKind::Call => "call",
-        FrameKind::CallCode => "callcode",
-        FrameKind::DelegateCall => "delegatecall",
-        FrameKind::StaticCall => "staticcall",
-        _ => unreachable!(),
-      };
+  match classify_frame(frame.kind) {
+    ParityFrameKind::Call(call_type) => {
       let action = EspaceTraceAction::Call(EspaceCallAction {
         from: frame.from,
         to: frame.to.unwrap_or_default(),
@@ -224,11 +235,7 @@ fn espace_action_and_result(
       });
       ("call", action, result)
     }
-    FrameKind::Create | FrameKind::Create2 => {
-      let create_type = match frame.kind {
-        FrameKind::Create2 => "create2",
-        _ => "create",
-      };
+    ParityFrameKind::Create(create_type) => {
       let action = EspaceTraceAction::Create(EspaceCreateAction {
         from: frame.from,
         value: frame.value.unwrap_or_default(),
@@ -245,7 +252,7 @@ fn espace_action_and_result(
       });
       ("create", action, result)
     }
-    FrameKind::SelfDestruct => {
+    ParityFrameKind::SelfDestruct => {
       let action = EspaceTraceAction::Suicide(EspaceSuicideAction {
         address: frame.from,
         balance: frame.value.unwrap_or_default(),
@@ -315,7 +322,8 @@ pub struct CoreLocalizedTrace {
   pub transaction_hash: H256,
 }
 
-/// Formats a neutral `ExecutionTrace` into Conflux Core's flat `call`/`call_result` trace stream.
+/// Formats a neutral `ExecutionTrace` into Conflux Core's flat `call`/`call_result` trace stream,
+/// filtering to `Space::Native` frames to match Conflux Core `trace_*` RPC semantics.
 pub fn core_localized_traces(
   trace: &ExecutionTrace,
   location: CoreTraceLocation,
@@ -352,6 +360,9 @@ fn visit_core_frames(
   out: &mut Vec<CoreLocalizedTrace>,
 ) {
   let frame = &frames[index];
+  if frame.space != Space::Native {
+    return;
+  }
   let reverted = ancestor_reverted || frame.outcome.is_reverted();
   let valid = !reverted;
 
@@ -369,20 +380,13 @@ fn visit_core_frames(
       });
     };
 
-  match frame.kind {
-    FrameKind::Call | FrameKind::CallCode | FrameKind::DelegateCall | FrameKind::StaticCall => {
-      let call_type = match frame.kind {
-        FrameKind::Call => "call",
-        FrameKind::CallCode => "callcode",
-        FrameKind::DelegateCall => "delegatecall",
-        FrameKind::StaticCall => "staticcall",
-        _ => unreachable!(),
-      };
+  match classify_frame(frame.kind) {
+    ParityFrameKind::Call(call_type) => {
       push(
         out,
         "call",
         CoreTraceAction::Call {
-          space: Space::Native,
+          space: frame.space,
           from: core_address(frame.from, network),
           to: core_address(frame.to.unwrap_or_default(), network),
           value: frame.value.unwrap_or_default(),
@@ -406,16 +410,12 @@ fn visit_core_frames(
         },
       );
     }
-    FrameKind::Create | FrameKind::Create2 => {
-      let create_type = match frame.kind {
-        FrameKind::Create2 => "create2",
-        _ => "create",
-      };
+    ParityFrameKind::Create(create_type) => {
       push(
         out,
         "create",
         CoreTraceAction::Create {
-          space: Space::Native,
+          space: frame.space,
           from: core_address(frame.from, network),
           value: frame.value.unwrap_or_default(),
           gas: frame.gas,
@@ -439,12 +439,12 @@ fn visit_core_frames(
         },
       );
     }
-    FrameKind::SelfDestruct => {
+    ParityFrameKind::SelfDestruct => {
       push(
         out,
-        "self_destruct",
+        "suicide",
         CoreTraceAction::SelfDestruct {
-          space: Space::Native,
+          space: frame.space,
           address: core_address(frame.from, network),
           balance: frame.value.unwrap_or_default(),
           refund_address: core_address(frame.to.unwrap_or_default(), network),

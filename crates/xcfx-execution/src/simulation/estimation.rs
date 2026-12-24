@@ -115,7 +115,7 @@ impl SimulationContext<'_> {
     &mut self,
     transaction: &SignedTransaction,
   ) -> Result<EvaluationOutcome, SimulationError> {
-    let observer = self.access_list_observer(transaction);
+    let observer = self.espace_access_list_observer(transaction);
     self.evaluate_with_observer(transaction, Some(observer))
   }
 
@@ -134,7 +134,7 @@ impl SimulationContext<'_> {
       };
     let (mut selected, storage_override) =
       self.select_collateral_result(transaction, sender_result)?;
-    let gas_limit = estimated_gas_limit(&selected, transaction, self.spec.align_evm);
+    let gas_limit = estimated_gas_limit(&selected, transaction, self.spec.align_evm)?;
     let required_storage = storage_override.unwrap_or_else(|| storage_limit(&selected));
     let protocol_gas_used = selected.executed.gas_used;
     let fee = if self.options.has_gas() {
@@ -210,16 +210,23 @@ fn estimated_gas_limit(
   result: &ObservedExecution,
   transaction: &SignedTransaction,
   align_evm: bool,
-) -> U256 {
+) -> Result<U256, SimulationError> {
   let data = transaction.data();
   let zero_bytes = data.iter().filter(|byte| **byte == 0).count();
   let floor =
-    U256::from(21_000) + U256::from(zero_bytes) * 10 + U256::from(data.len() - zero_bytes) * 40;
+    U512::from(21_000) + U512::from(zero_bytes) * 10 + U512::from(data.len() - zero_bytes) * 40;
   let calldata_floor = if align_evm {
-    U256::zero()
+    U512::zero()
   } else {
-    U256::from(data.len()) * 100
+    U512::from(data.len()) * 100
   };
-  let estimated: U256 = result.gas_required * 7 / 6 + result.executed.base_gas;
-  estimated.max(calldata_floor).max(floor)
+  let estimated = (result.gas_required.saturating_mul(U512::from(7)) / U512::from(6))
+    .saturating_add(U512::from(result.executed.base_gas))
+    .max(calldata_floor)
+    .max(floor);
+  U256::try_from(estimated).map_err(|_| {
+    SimulationError::Limit(format!(
+      "required gas limit cannot be represented: {estimated}"
+    ))
+  })
 }
