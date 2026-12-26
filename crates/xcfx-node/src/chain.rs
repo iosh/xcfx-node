@@ -306,7 +306,8 @@ pub(crate) struct EpochExecutionView {
   pos_context: PosContext,
 }
 
-/// Block and receipt history retained independently of executable state versions.
+/// One immutable entry in a chain history, independent of executable state versions.
+/// Local entries retain blocks and receipts; the fixed Fork origin has no local blocks.
 pub struct EpochRecord {
   source: EpochSource,
 }
@@ -563,17 +564,35 @@ impl EpochRecord {
       .map(|artifacts| artifacts.all_blocks().map(RuntimeBlock::hash))
   }
 
-  /// Pins each local block to this epoch's execution view, including skipped blocks.
+  fn block_view(self: &Arc<Self>, block_index: BlockIndex) -> MinedBlockView {
+    MinedBlockView {
+      epoch: Arc::clone(self),
+      block_index,
+    }
+  }
+
+  /// The local Core execution sequence excludes skipped blocks and ends at the pivot.
+  pub(crate) fn blocks_in_execution_order(
+    self: &Arc<Self>,
+  ) -> impl DoubleEndedIterator<Item = MinedBlockView> + '_ {
+    let count = self.local_artifacts().ordered_blocks.len();
+    (0..count).map(move |index| self.block_view(BlockIndex::Ordered(index)))
+  }
+
+  pub(crate) fn local_pivot_block(self: &Arc<Self>) -> MinedBlockView {
+    self
+      .blocks_in_execution_order()
+      .next_back()
+      .expect("a locally executed epoch must contain a pivot block")
+  }
+
+  /// Pins all local blocks to this record, in execution order followed by skipped blocks.
   /// A Fork Base has no local blocks. This does not establish RPC visibility.
   pub fn blocks(self: &Arc<Self>) -> impl Iterator<Item = MinedBlockView> + '_ {
     self.artifacts().into_iter().flat_map(move |artifacts| {
-      (0..artifacts.ordered_blocks.len())
-        .map(BlockIndex::Ordered)
-        .chain((0..artifacts.skipped_blocks.len()).map(BlockIndex::Skipped))
-        .map(move |block_index| MinedBlockView {
-          epoch: Arc::clone(self),
-          block_index,
-        })
+      let skipped = (0..artifacts.skipped_blocks.len())
+        .map(move |index| self.block_view(BlockIndex::Skipped(index)));
+      self.blocks_in_execution_order().chain(skipped)
     })
   }
 
@@ -586,7 +605,7 @@ impl EpochRecord {
   fn local_artifacts(&self) -> &EpochArtifacts {
     self
       .artifacts()
-      .expect("local history indexes must reference a locally executed epoch")
+      .expect("a local epoch must retain its execution artifacts")
   }
 
   pub fn epoch_height(&self) -> BlockHeight {
@@ -711,6 +730,7 @@ impl MinedBlockView {
     )
   }
 
+  /// Uses the original mixed-Space block position, not the Native-only Core index.
   pub fn transaction_at(&self, index: usize) -> Option<MinedTransactionView> {
     self.transactions().get(index)?;
     Some(MinedTransactionView {

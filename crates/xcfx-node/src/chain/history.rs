@@ -430,16 +430,10 @@ impl ChainHistory {
   }
 
   fn mined_block_at(&self, location: BlockLocation) -> MinedBlockView {
-    let epoch = Arc::clone(
-      self
-        .epoch_at_height(location.epoch_height)
-        .expect("an indexed block must reference a committed epoch"),
-    );
-
-    MinedBlockView {
-      epoch,
-      block_index: location.block_index,
-    }
+    self
+      .epoch_at_height(location.epoch_height)
+      .expect("an indexed block must reference a committed epoch")
+      .block_view(location.block_index)
   }
 
   pub(crate) fn mined_block_by_hash(&self, block_hash: &H256) -> Option<MinedBlockView> {
@@ -469,10 +463,7 @@ impl ChainHistory {
     let block_index = usize::try_from(number - artifacts.start_block_number)
       .expect("a Core block number within its epoch must fit the block index");
 
-    Some(MinedBlockView {
-      epoch: Arc::clone(epoch),
-      block_index: BlockIndex::Ordered(block_index),
-    })
+    Some(epoch.block_view(BlockIndex::Ordered(block_index)))
   }
 
   fn mined_transaction_at(&self, location: TransactionLocation) -> MinedTransactionView {

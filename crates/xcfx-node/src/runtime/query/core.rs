@@ -398,24 +398,14 @@ impl NodeRuntime {
       ));
     }
 
-    let history = &self.runtime_state.history;
-    let epoch = history
+    let epoch = self
+      .runtime_state
+      .history
       .epoch_at_height(epoch_height)
       .expect("a selected local debug epoch must be retained");
-
-    let blocks = epoch
-      .artifacts()
-      .expect("a local epoch has artifacts")
-      .ordered_blocks()
-      .iter()
-      .map(|block| {
-        history
-          .mined_block_by_hash(&block.runtime_block().hash())
-          .expect("an ordered block must be indexed")
-      })
-      .collect();
-
-    Ok(CoreDebugTransactions::Local(blocks))
+    Ok(CoreDebugTransactions::Local(
+      epoch.blocks_in_execution_order().collect(),
+    ))
   }
 
   pub(crate) fn core_debug_block(
@@ -514,11 +504,7 @@ impl NodeRuntime {
           let epoch = history
             .epoch_at_height(height)
             .expect("a resolved local block epoch must be retained");
-          return Ok(Some(CoreBlock::Local(
-            history
-              .mined_block_by_hash(&epoch.epoch_id())
-              .expect("a local pivot must be indexed"),
-          )));
+          return Ok(Some(CoreBlock::Local(epoch.local_pivot_block())));
         }
       }
       CoreBlockSelector::Number(number) => {
@@ -671,20 +657,9 @@ impl NodeRuntime {
       .history
       .epoch_at_height(height)
       .expect("a local receipt epoch must be retained");
-    let blocks = epoch
-      .artifacts()
-      .expect("a local epoch has artifacts")
-      .ordered_blocks()
-      .iter()
-      .map(|block| {
-        self
-          .runtime_state
-          .history
-          .mined_block_by_hash(&block.runtime_block().hash())
-          .expect("an ordered local block must be indexed")
-      })
-      .collect();
-    Ok(Some(CoreEpochReceipts::Local(blocks)))
+    Ok(Some(CoreEpochReceipts::Local(
+      epoch.blocks_in_execution_order().collect(),
+    )))
   }
 
   /// Resolves a Core epoch query, rejecting an explicit number beyond the chain head.

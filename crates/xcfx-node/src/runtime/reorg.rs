@@ -149,12 +149,7 @@ impl BeforeAppend {
       reinserted: Vec::new(),
       dropped: Vec::new(),
       accepted_blocks: if block_is_new {
-        vec![
-          new
-            .history
-            .mined_block_by_hash(&new.history.head_record().epoch_id())
-            .expect("a newly committed block has an indexed execution view"),
-        ]
+        vec![new.history.head_record().local_pivot_block()]
       } else {
         Vec::new()
       },
