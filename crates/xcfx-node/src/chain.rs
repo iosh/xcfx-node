@@ -88,9 +88,9 @@ pub(crate) struct EpochBlock {
 
 /// A position in the ordered block bodies of one local epoch.
 #[derive(Clone, Copy)]
-struct EpochTransactionIndex {
-  block_index: usize,
-  transaction_index: usize,
+pub(crate) struct EpochTransactionIndex {
+  pub(crate) block_index: usize,
+  pub(crate) transaction_index: usize,
 }
 
 /// Borrows an original transaction, receipt, and error at the same block-body position.
@@ -252,7 +252,7 @@ impl EpochArtifacts {
       .expect("a projected transaction must retain its original receipt")
   }
 
-  fn espace_transactions(&self) -> impl Iterator<Item = EspaceTransactionRef<'_>> + '_ {
+  pub(crate) fn espace_transactions(&self) -> impl Iterator<Item = EspaceTransactionRef<'_>> + '_ {
     self.espace.transactions(self)
   }
 

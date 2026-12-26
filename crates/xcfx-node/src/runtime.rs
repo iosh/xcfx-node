@@ -969,6 +969,64 @@ mod tests {
   }
 
   #[test]
+  fn espace_traces_use_the_executed_occurrence_of_a_repeated_transaction() {
+    use cfx_types::Space;
+    use xcfx_execution::trace::geth::GethTracer;
+
+    let (mut runtime, sender, recipient) = test_runtime();
+    for _ in 0..4 {
+      runtime
+        .produce_and_commit_block(BlockTimestamp::Default)
+        .expect("advance to the parent of the first eSpace epoch");
+    }
+    let parent = runtime.chain_info().best_hash();
+    let transfers = [0u64, 1, 2].map(|nonce| {
+      let mut request = espace_transfer(sender, recipient, U256::one());
+      request.nonce = Some(nonce.into());
+      runtime
+        .sign_transaction_request(request)
+        .expect("sign transfer")
+    });
+    let hashes = transfers.each_ref().map(keccak_hash::keccak);
+    let mut register = |nonces: [usize; 2], referees| {
+      let request = BranchBlockRequest {
+        parent,
+        referees,
+        transactions: nonces
+          .map(|nonce| BlockTransactionInput::Raw(transfers[nonce].clone()))
+          .into(),
+        timestamp: None,
+      };
+      let registration = runtime
+        .create_branch_block(request, Space::Ethereum)
+        .expect("register block");
+      match registration {
+        BlockRegistration::Added(block) => block.hash(),
+        BlockRegistration::Existing(hash) => hash,
+      }
+    };
+    let side = register([0, 2], vec![]);
+    let pivot = register([1, 2], vec![side]);
+    runtime.switch_pivot(pivot).expect("execute both blocks");
+    for step in runtime.auto_mine() {
+      step.expect("advance until the epoch is visible");
+    }
+
+    let traces = runtime
+      .espace_trace_transaction(hashes[2])
+      .expect("trace transfer")
+      .expect("nonce 2 executes in the pivot after nonce 1");
+    assert_eq!(traces[0].transaction_hash, hashes[2]);
+    assert_eq!(traces[0].transaction_position, 2);
+
+    let block = runtime
+      .espace_debug_trace_block(EspaceBlockSelector::Hash(pivot), GethTracer::Noop)
+      .expect("trace eSpace block");
+    let traced_hashes: Vec<_> = block.iter().map(|entry| entry.tx_hash).collect();
+    assert_eq!(traced_hashes, hashes);
+  }
+
+  #[test]
   fn checkpoint_revert_restores_chain_overlay_and_pool() {
     let (mut runtime, sender, recipient) = test_runtime();
     let checkpoint = runtime.create_checkpoint();

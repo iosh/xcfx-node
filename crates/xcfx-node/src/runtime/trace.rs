@@ -5,7 +5,7 @@ use primitives::block::BlockHeight;
 use thiserror::Error;
 
 use crate::{
-  chain::{AppliedStateControls, EspaceTransactionRef},
+  chain::{AppliedStateControls, EspaceTransactionRef, EspaceTransactionView},
   execution::{EpochExecutionContext, ReplayTarget, ReplayedTrace, replay_epoch_traces},
   state::StateError,
   state_overlay::StateControlPreparationError,
@@ -38,13 +38,6 @@ pub enum RuntimeTraceError {
 const REMOTE_FORK_HISTORY_UNSUPPORTED: &str =
   "cannot trace remote fork history before the local fork baseline";
 
-struct LocatedEspaceTransaction {
-  epoch_height: BlockHeight,
-  block_index: usize,
-  transaction_index: usize,
-  espace_position: usize,
-}
-
 impl NodeRuntime {
   /// Replays the local epoch containing `tx_hash` and returns its Geth-format trace.
   pub(crate) fn espace_debug_trace_transaction(
@@ -52,20 +45,13 @@ impl NodeRuntime {
     tx_hash: H256,
     tracer: GethTracer,
   ) -> Result<GethTraceOutput, RuntimeTraceError> {
-    let located = self.locate_local_espace_transaction(tx_hash)?;
+    let (view, target) = self.locate_local_espace_transaction(tx_hash)?;
     if matches!(tracer, GethTracer::Noop) {
       return Ok(GethTraceOutput::Noop);
     }
 
-    let mut replayed = self.replay_local_epoch(
-      located.epoch_height,
-      ReplayTarget::SingleTransaction {
-        block_index: located.block_index,
-        transaction_index: located.transaction_index,
-      },
-    )?;
-
-    let entry = replayed
+    let entry = self
+      .replay_local_epoch(view.block().epoch_height(), target)?
       .pop()
       .ok_or(RuntimeTraceError::TransactionNotFound)?;
 
@@ -97,18 +83,18 @@ impl NodeRuntime {
         return Ok(Vec::new());
       };
 
-      let mut results = Vec::new();
-      for block in artifacts.ordered_blocks() {
-        for tx in block.runtime_block().transactions() {
-          if tx.space() == Space::Ethereum {
-            results.push(BlockTraceResult {
-              tx_hash: tx.hash(),
+      return Ok(
+        artifacts
+          .espace_transactions()
+          .filter_map(|transaction| match transaction {
+            EspaceTransactionRef::Original(original) => Some(BlockTraceResult {
+              tx_hash: original.hash(),
               result: GethTraceOutput::Noop,
-            });
-          }
-        }
-      }
-      return Ok(results);
+            }),
+            EspaceTransactionRef::Phantom(_) => None,
+          })
+          .collect(),
+      );
     }
 
     let replayed = self.replay_local_epoch(height, ReplayTarget::AllInSpace(Space::Ethereum))?;
@@ -129,38 +115,24 @@ impl NodeRuntime {
     &self,
     tx_hash: H256,
   ) -> Result<Option<Vec<EspaceLocalizedTrace>>, RuntimeTraceError> {
-    let located = match self.locate_local_espace_transaction(tx_hash) {
+    let (view, target) = match self.locate_local_espace_transaction(tx_hash) {
       Ok(found) => found,
       Err(RuntimeTraceError::TransactionNotFound) => return Ok(None),
       Err(error) => return Err(error),
     };
 
-    let block_hash = self
-      .runtime_state
-      .history
-      .epoch_at_height(located.epoch_height)
-      .ok_or(RuntimeTraceError::BlockNotFound)?
-      .epoch_id();
-
-    let mut replayed = self.replay_local_epoch(
-      located.epoch_height,
-      ReplayTarget::SingleTransaction {
-        block_index: located.block_index,
-        transaction_index: located.transaction_index,
-      },
-    )?;
-
-    let Some(entry) = replayed.pop() else {
+    let block = view.block();
+    let Some(entry) = self.replay_local_epoch(block.epoch_height(), target)?.pop() else {
       return Ok(None);
     };
 
     Ok(Some(espace_localized_traces(
       &entry.trace,
       EspaceTraceLocation {
-        block_number: located.epoch_height,
-        block_hash,
+        block_number: block.epoch_height(),
+        block_hash: block.hash(),
         transaction_hash: entry.transaction_hash,
-        transaction_position: located.espace_position,
+        transaction_position: view.transaction_index(),
       },
     )))
   }
@@ -377,7 +349,7 @@ impl NodeRuntime {
   fn locate_local_espace_transaction(
     &self,
     tx_hash: H256,
-  ) -> Result<LocatedEspaceTransaction, RuntimeTraceError> {
+  ) -> Result<(EspaceTransactionView, ReplayTarget), RuntimeTraceError> {
     let history = &self.runtime_state.history;
     let Some(view) = history.mined_espace_transaction_by_hash(&tx_hash) else {
       if self.reset_state.origin_record().fork_client().is_some() {
@@ -388,46 +360,14 @@ impl NodeRuntime {
       return Err(RuntimeTraceError::TransactionNotFound);
     };
 
-    let epoch_height = view.block().pivot_header().height();
-    let espace_position = view.transaction_index();
-
-    match view.transaction() {
-      EspaceTransactionRef::Original(original) => {
-        let artifacts = history
-          .epoch_at_height(epoch_height)
-          .and_then(|record| record.artifacts())
-          .ok_or_else(|| {
-            RuntimeTraceError::Unavailable(format!(
-              "epoch {epoch_height} has no local execution artifacts"
-            ))
-          })?;
-
-        let target_hash = original.hash();
-        let (block_index, transaction_index) = artifacts
-          .ordered_blocks()
-          .iter()
-          .enumerate()
-          .find_map(|(block_idx, block)| {
-            block
-              .runtime_block()
-              .transactions()
-              .iter()
-              .enumerate()
-              .find_map(|(tx_idx, tx)| (tx.hash() == target_hash).then_some((block_idx, tx_idx)))
-          })
-          .ok_or(RuntimeTraceError::TransactionNotFound)?;
-
-        Ok(LocatedEspaceTransaction {
-          epoch_height,
-          block_index,
-          transaction_index,
-          espace_position,
-        })
-      }
-      EspaceTransactionRef::Phantom(_) => Err(RuntimeTraceError::Unavailable(
-        "cannot trace cross-space phantom transactions".into(),
-      )),
-    }
+    let position = view.original_position().ok_or_else(|| {
+      RuntimeTraceError::Unavailable("cannot trace cross-space phantom transactions".into())
+    })?;
+    let target = ReplayTarget::SingleTransaction {
+      block_index: position.block_index,
+      transaction_index: position.transaction_index,
+    };
+    Ok((view, target))
   }
 
   /// Resolves an eSpace block selector to a local replayable epoch height.

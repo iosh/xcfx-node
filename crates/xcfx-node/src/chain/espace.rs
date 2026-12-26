@@ -399,6 +399,13 @@ impl EspaceTransactionView {
     self.transaction_index
   }
 
+  pub(crate) fn original_position(&self) -> Option<EpochTransactionIndex> {
+    match self.projected() {
+      ProjectedTransaction::Original { source, .. } => Some(*source),
+      ProjectedTransaction::Phantom { .. } => None,
+    }
+  }
+
   pub fn hash(&self) -> H256 {
     self.projected().hash(self.block.artifacts())
   }
