@@ -1,6 +1,8 @@
 //! On-demand transaction and block tracing over retained local epoch history.
 
-use cfx_parity_trace_types::{LocalizedTrace as CoreLocalizedTrace, TraceFilter};
+use cfx_parity_trace_types::{
+  ExecTrace, LocalizedTrace as CoreLocalizedTrace, TraceFilter, TransactionExecTraces,
+};
 use cfx_types::{H256, Space};
 use primitives::block::BlockHeight;
 use thiserror::Error;
@@ -20,6 +22,16 @@ use xcfx_execution::trace::{
 };
 
 use super::{EpochSelector, EspaceBlockSelector, NodeRuntime, query::EspaceBlockTarget};
+
+/// Core actions grouped by transaction in one block of the selected history.
+pub struct CoreBlockTrace {
+  /// Pivot identifying the execution of this block.
+  pub epoch_hash: H256,
+  pub epoch_height: BlockHeight,
+  pub block_hash: H256,
+  /// Native transaction hashes and actions in block order. Skipped transactions have no actions.
+  pub transaction_traces: Vec<(H256, TransactionExecTraces)>,
+}
 
 #[derive(Debug, Error)]
 pub enum RuntimeTraceError {
@@ -44,6 +56,12 @@ pub enum RuntimeTraceError {
 
 const REMOTE_FORK_HISTORY_UNSUPPORTED: &str =
   "cannot trace remote fork history before the local fork baseline";
+
+fn native_actions(traces: TransactionExecTraces) -> Result<Vec<ExecTrace>, RuntimeTraceError> {
+  TraceFilter::space_filter(Space::Native)
+    .filter_traces(traces)
+    .map_err(RuntimeTraceError::Unavailable)
+}
 
 impl NodeRuntime {
   /// Replays an eSpace transaction once its epoch is visible. `noopTracer`
@@ -229,10 +247,9 @@ impl NodeRuntime {
   pub(crate) fn core_trace_block(
     &self,
     block_hash: H256,
-  ) -> Result<Option<Vec<CoreLocalizedTrace>>, RuntimeTraceError> {
-    let history = &self.runtime_state.history;
-    let Some(mined_block) = history.mined_block_by_hash(&block_hash) else {
-      if self.reset_state.origin_record().fork_client().is_some() {
+  ) -> Result<Option<CoreBlockTrace>, RuntimeTraceError> {
+    let Some(block) = self.mined_block_by_hash(&block_hash) else {
+      if self.fork_base().is_some() && self.runtime_state.graph.block(&block_hash).is_none() {
         return Err(RuntimeTraceError::Unavailable(
           REMOTE_FORK_HISTORY_UNSUPPORTED.into(),
         ));
@@ -240,13 +257,34 @@ impl NodeRuntime {
       return Ok(None);
     };
 
-    if mined_block.epoch_height() == self.reset_state.origin_record().epoch_height() {
-      return Ok(Some(Vec::new()));
+    if block.epoch_height() == 0 {
+      return Ok(None);
     }
-    let Some(block_index) = mined_block.ordered_index() else {
-      return Ok(Some(Vec::new()));
+    let Some(block_index) = block.ordered_index() else {
+      return Ok(None);
     };
-    self.replay_core_traces(mined_block.epoch_record(), ReplayTarget::Block(block_index))
+
+    let mut transaction_traces = block
+      .core_transaction_hashes()
+      .map(|hash| (hash, TransactionExecTraces(Vec::new())))
+      .collect::<Vec<_>>();
+    if !transaction_traces.is_empty() {
+      let replayed = self.replay_local_epoch::<CoreTransactionTrace>(
+        block.epoch_record(),
+        ReplayTarget::Block(block_index),
+      )?;
+      for entry in replayed {
+        let (_, actions) = &mut transaction_traces[entry.core_transaction_index];
+        *actions = native_actions(entry.actions)?.into();
+      }
+    }
+
+    Ok(Some(CoreBlockTrace {
+      epoch_hash: block.epoch_id(),
+      epoch_height: block.epoch_height(),
+      block_hash,
+      transaction_traces,
+    }))
   }
 
   /// Replays a local epoch and returns the actions of its Native transactions.
@@ -288,12 +326,9 @@ impl NodeRuntime {
 
     let epoch_hash = epoch.epoch_id();
     let epoch_number = epoch.epoch_height().into();
-    let filter = TraceFilter::space_filter(Space::Native);
     let mut traces = Vec::new();
     for entry in replayed {
-      let actions = filter
-        .filter_traces(entry.actions)
-        .map_err(RuntimeTraceError::Unavailable)?;
+      let actions = native_actions(entry.actions)?;
       traces.extend(actions.into_iter().map(|trace| CoreLocalizedTrace {
         action: trace.action,
         valid: trace.valid,

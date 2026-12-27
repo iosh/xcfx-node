@@ -719,9 +719,10 @@ impl CoreRequest {
         move |node| node.core_trace_transaction(hash),
         query::encode_trace,
       ),
-      Self::TraceBlock(hash) => {
-        with_network(move |node| node.core_trace_block(hash), query::encode_trace)
-      }
+      Self::TraceBlock(hash) => with_network(
+        move |node| node.core_trace_block(hash),
+        query::encode_block_trace,
+      ),
       Self::TraceEpoch(epoch) => {
         let selector = params::epoch_selector(epoch);
         with_network(

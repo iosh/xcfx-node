@@ -30,8 +30,9 @@ pub mod query {
   pub use crate::rewards::{BlockReward, SettledEpochReward};
   pub use crate::runtime::{
     CheckpointInfo, CoreBlock, CoreBlockQueryError, CoreBlockRewards, CoreBlockRewardsError,
-    CoreBlockSelector, CoreDebugTransactions, CoreEpochReceipts, CoreReceipt, CoreTransaction,
-    EspaceBlock, EspaceBlockReceipts, EspaceReceipt, EspaceTransaction, RuntimeTraceError,
+    CoreBlockSelector, CoreBlockTrace, CoreDebugTransactions, CoreEpochReceipts, CoreReceipt,
+    CoreTransaction, EspaceBlock, EspaceBlockReceipts, EspaceReceipt, EspaceTransaction,
+    RuntimeTraceError,
   };
 }
 

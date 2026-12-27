@@ -58,7 +58,7 @@ try {
 | `cfx_getEpochReceipts` | Accepts an epoch tag/number or block hash and an optional boolean to include eSpace receipts (defaults to `false`). |
 | `cfx_checkBalanceAgainstTransaction` | Checks whether an account and sponsor can cover a transaction's gas and storage collateral at an optional epoch (defaults to `latest_state`). |
 | `trace_transaction` | Returns Core Space actions for a local transaction hash, including gas charges and refunds. Reverted actions have `valid: false`. |
-| `trace_block` | Returns a flat list of Core Space actions for a local block hash. |
+| `trace_block` | For a local block hash, returns an object with one `transactionTraces` entry per Core Space transaction. Skipped transactions keep their position with `traces: []`. Returns `null` for genesis, detached blocks, and skipped blocks. |
 | `trace_epoch` | Returns a flat list of Core Space actions for a local epoch number or tag. |
 
 ---

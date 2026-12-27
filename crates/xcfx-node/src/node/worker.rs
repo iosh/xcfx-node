@@ -30,11 +30,11 @@ use crate::{
   logs::{FilterChanges, LogFilterInput, LogQueryError, PendingTransactionFilter},
   production_environment::{BlockTimestamp, ProductionTimeError},
   runtime::{
-    AccountPoolTransactions, ChainChange, CheckpointId, CoreEpochQueryError, EpochSelector,
-    EspaceBlock, EspaceBlockReceipts, EspaceBlockSelector, EspaceReceipt, EspaceTransaction,
-    FeeQueryError, NodeRuntime, PoolContent, PoolQueryScope, PoolTransactionCounts,
-    RuntimeCommitOutcome, RuntimeSimulationError, RuntimeTraceError, RuntimeTransactionError,
-    StateQueryError, StateSelector,
+    AccountPoolTransactions, ChainChange, CheckpointId, CoreBlockTrace, CoreEpochQueryError,
+    EpochSelector, EspaceBlock, EspaceBlockReceipts, EspaceBlockSelector, EspaceReceipt,
+    EspaceTransaction, FeeQueryError, NodeRuntime, PoolContent, PoolQueryScope,
+    PoolTransactionCounts, RuntimeCommitOutcome, RuntimeSimulationError, RuntimeTraceError,
+    RuntimeTransactionError, StateQueryError, StateSelector,
   },
   signing::MessageSigningError,
   state::StateResult,
@@ -961,11 +961,12 @@ impl NodeCall<'_, '_> {
     self.runtime().core_trace_transaction(tx_hash)
   }
 
-  /// Returns Core actions localized to their original transactions in the block.
+  /// Returns one group per Core transaction, or `None` for a block not executed locally.
+  /// Remote fork history and missing replay state return errors.
   pub fn core_trace_block(
     &self,
     block_hash: H256,
-  ) -> Result<Option<Vec<CoreLocalizedTrace>>, RuntimeTraceError> {
+  ) -> Result<Option<CoreBlockTrace>, RuntimeTraceError> {
     self.runtime().core_trace_block(block_hash)
   }
 

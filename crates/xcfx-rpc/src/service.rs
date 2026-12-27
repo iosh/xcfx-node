@@ -840,6 +840,57 @@ mod tests {
   }
 
   #[tokio::test(flavor = "current_thread")]
+  async fn core_block_trace_preserves_skipped_positions_in_a_mixed_block() {
+    let service = start_service(MiningMode::Manual).await;
+    let core = |method, params| call(&service, Space::Native, method, params);
+    core("xcfx_mine", json!([4])).await;
+    let parent = &core("cfx_getBestBlockHash", json!([])).await["result"];
+    let account = &core("cfx_accounts", json!([])).await["result"][0];
+    let transfer = |nonce| json!({ "to": account, "nonce": nonce });
+    let espace = call(
+      &service,
+      Space::Ethereum,
+      "eth_signTransaction",
+      json!([{ "to": "0x1111111111111111111111111111111111111111" }]),
+    )
+    .await;
+    let side = &core(
+      "xcfx_createBlock",
+      json!([{
+        "parent": parent,
+        "transactions": [espace["result"], transfer("0x1"), transfer("0x0")]
+      }]),
+    )
+    .await["result"];
+    let pivot = &core(
+      "xcfx_createBlock",
+      json!([{ "parent": parent, "referees": [side], "transactions": [transfer("0x1")] }]),
+    )
+    .await["result"];
+    core("xcfx_setPivot", json!([pivot])).await;
+
+    let block = core("cfx_getBlockByHash", json!([side, false])).await;
+    let hashes = &block["result"]["transactions"];
+    let trace = &core("trace_block", json!([side])).await["result"];
+    assert_eq!(&trace["epochHash"], pivot);
+    assert_eq!(trace["epochNumber"], "0x5");
+    assert_eq!(&trace["blockHash"], side);
+    let groups = trace["transactionTraces"].as_array().expect("Core groups");
+    assert_eq!(groups.len(), 2);
+    assert_eq!(
+      groups[0],
+      json!({ "transactionHash": hashes[0], "transactionPosition": "0x0", "traces": [] })
+    );
+    assert_eq!(groups[1]["transactionHash"], hashes[1]);
+    assert_eq!(groups[1]["transactionPosition"], "0x1");
+    assert_eq!(groups[1]["traces"][1]["type"], "call");
+
+    let by_hash = core("trace_transaction", json!([hashes[0]])).await;
+    assert_eq!(&by_hash["result"][0]["blockHash"], pivot);
+    close_service(service).await;
+  }
+
+  #[tokio::test(flavor = "current_thread")]
   async fn espace_traces_at_the_deferred_state_boundary() {
     let service = start_service(MiningMode::Manual).await;
     let espace = |method, params| call(&service, Space::Ethereum, method, params);

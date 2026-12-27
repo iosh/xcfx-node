@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 use cfx_addr::Network;
 use cfx_parity_trace_types::LocalizedTrace;
-use cfx_rpc_cfx_types::{RewardInfo, trace::LocalizedTrace as RpcLocalizedTrace};
+use cfx_rpc_cfx_types::{
+  RewardInfo,
+  trace::{LocalizedBlockTrace, LocalizedTrace as RpcLocalizedTrace, LocalizedTransactionTrace},
+};
 use cfx_types::{H256, U256};
 use serde_json::{Value, json};
 
@@ -12,8 +15,8 @@ use xcfx_fork::service::ForkReadError;
 use xcfx_node::{
   CoreEpochQueryError, StateError, StateSelectionError,
   query::{
-    CoreBlock, CoreBlockQueryError, CoreBlockRewards, CoreBlockRewardsError, CoreDebugTransactions,
-    CoreEpochReceipts, CoreReceipt, CoreTransaction, RuntimeTraceError,
+    CoreBlock, CoreBlockQueryError, CoreBlockRewards, CoreBlockRewardsError, CoreBlockTrace,
+    CoreDebugTransactions, CoreEpochReceipts, CoreReceipt, CoreTransaction, RuntimeTraceError,
   },
 };
 
@@ -147,4 +150,27 @@ pub(super) fn encode_trace(
     encoded.push(json!(trace));
   }
   Ok(Value::Array(encoded))
+}
+
+pub(super) fn encode_block_trace(
+  (result, network): (Result<Option<CoreBlockTrace>, RuntimeTraceError>, Network),
+) -> RpcResult {
+  let Some(block) = result.map_err(error::trace_error)? else {
+    return Ok(Value::Null);
+  };
+  let transaction_traces = block
+    .transaction_traces
+    .into_iter()
+    .enumerate()
+    .map(|(position, (hash, actions))| {
+      LocalizedTransactionTrace::from(actions, hash, position, network)
+    })
+    .collect::<Result<_, _>>()
+    .map_err(|message| processing_error(&message))?;
+  Ok(json!(LocalizedBlockTrace {
+    epoch_hash: block.epoch_hash,
+    epoch_number: block.epoch_height.into(),
+    block_hash: block.block_hash,
+    transaction_traces,
+  }))
 }

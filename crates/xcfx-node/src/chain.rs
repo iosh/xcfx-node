@@ -725,6 +725,15 @@ impl MinedBlockView {
     self.runtime_block().transactions()
   }
 
+  pub(crate) fn core_transaction_hashes(&self) -> impl Iterator<Item = H256> {
+    let block = self.epoch_block();
+    let transactions = block.runtime_block().transactions();
+    block
+      .core_transaction_indices
+      .iter()
+      .map(move |&index| transactions[index].hash())
+  }
+
   /// Native gas consumed in this block; Genesis has zero and skipped blocks have none.
   pub fn core_gas_used(&self) -> Option<U256> {
     let block = self.epoch_block();
