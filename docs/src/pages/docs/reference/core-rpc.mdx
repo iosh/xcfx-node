@@ -1,9 +1,9 @@
 ---
 title: Core Space RPC
-description: Supported cfx_*, txpool_*, and debug_* JSON-RPC methods and local node behavior on the Core Space endpoint.
+description: Supported cfx_*, txpool_*, debug_*, and trace_* JSON-RPC methods and local node behavior on the Core Space endpoint.
 ---
 
-# Core Space RPC [Supported `cfx_*`, `txpool_*`, and `debug_*` methods on the Core Space endpoint.]
+# Core Space RPC [Supported `cfx_*`, `txpool_*`, `debug_*`, and `trace_*` methods on the Core Space endpoint.]
 
 The Core Space endpoint (`node.core` or the listener's Core HTTP/WebSocket URL) implements Conflux Core Space JSON-RPC along with the shared [Development RPC](/docs/reference/dev-rpc) controls (except eSpace-only `xcfx_setCode` and `xcfx_setStorageAt`).
 
@@ -21,12 +21,12 @@ try {
 
 ## Conventions
 
-- **Addresses:** Inputs expect CIP-37 addresses matching the node's `networkId`. Responses always encode Core Space addresses in simple CIP-37 format (no type/verbose segment).
+- **Addresses:** Use CIP-37 addresses that match the node's `networkId`. Most responses use simple CIP-37 (`net201029:…`). By default, `trace_*` results include the address type (`NET201029:TYPE.USER:…`). Compare decoded addresses, not raw strings.
 - **Default epoch tags:** `cfx_epochNumber` defaults to `latest_mined`. Account, state, protocol, and estimation queries default to `latest_state`.
 - **Deferred execution:** State changes take effect at `latest_state` after Conflux's 5-epoch execution window. In auto-mining mode, `xcfx-node` advances the chain automatically; in manual or interval mode, mine enough blocks for changes to reach `latest_state`.
 - **Forking & state history:** Historical chain and state reads at or before the fork pin are served from the remote Core Space RPC and cached locally. Explicit local exceptions (such as `cfx_getStorageRoot` and cross-pin reward settlement) are noted below. Local historical state is bounded by `stateHistoryLimit` (see [State & Snapshots](/docs/guides/state-and-snapshots)).
 - **Signing & passwords:** `cfx_sendTransaction`, `cfx_signTransaction`, and `cfx_sign` accept an optional password argument for compatibility and ignore it. Transactions can be sent from managed dev accounts or any impersonated address (see [Accounts & Impersonation](/docs/guides/accounts)).
-- **Unsupported methods:** Unlisted namespaces (such as `pos_*`, `trace_*`, or `eth_*`) return JSON-RPC error `-32601` (`Method not found`).
+- **Unsupported methods:** Methods in unsupported namespaces such as `pos_*` or `eth_*` return JSON-RPC error `-32601` (`Method not found`).
 
 ---
 
@@ -57,6 +57,9 @@ try {
 | `cfx_getTransactionReceipt` | Returns the execution receipt for a mined or forked transaction, or `null`. |
 | `cfx_getEpochReceipts` | Accepts an epoch tag/number or block hash and an optional boolean to include eSpace receipts (defaults to `false`). |
 | `cfx_checkBalanceAgainstTransaction` | Checks whether an account and sponsor can cover a transaction's gas and storage collateral at an optional epoch (defaults to `latest_state`). |
+| `trace_transaction` | Returns Core Space actions for a local transaction hash, including gas charges and refunds. Reverted actions have `valid: false`. |
+| `trace_block` | Returns a flat list of Core Space actions for a local block hash. |
+| `trace_epoch` | Returns a flat list of Core Space actions for a local epoch number or tag. |
 
 ---
 

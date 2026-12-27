@@ -87,7 +87,7 @@ pub(crate) struct EpochBlock {
 }
 
 /// A position in the ordered block bodies of one local epoch.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct EpochTransactionIndex {
   pub(crate) block_index: usize,
   pub(crate) transaction_index: usize,
@@ -127,6 +127,13 @@ impl EpochBlock {
 
   pub(crate) fn runtime_block(&self) -> &RuntimeBlock {
     &self.block
+  }
+
+  pub(crate) fn core_transaction_index(&self, block_transaction_index: usize) -> Option<usize> {
+    self
+      .core_transaction_indices
+      .binary_search(&block_transaction_index)
+      .ok()
   }
 
   /// Genesis has an empty collection; a skipped block has none.
@@ -753,8 +760,15 @@ impl MinedBlockView {
       .base_price()
   }
 
-  fn core_transaction_indices(&self) -> &[usize] {
-    &self.epoch_block().core_transaction_indices
+  pub(crate) fn epoch_record(&self) -> &EpochRecord {
+    &self.epoch
+  }
+
+  pub(crate) fn ordered_index(&self) -> Option<usize> {
+    match self.block_index {
+      BlockIndex::Ordered(index) => Some(index),
+      BlockIndex::Skipped(_) => None,
+    }
   }
 
   pub fn epoch_height(&self) -> BlockHeight {
@@ -768,12 +782,8 @@ impl MinedBlockView {
 
   /// Core execution-order number; skipped blocks have no number.
   pub fn block_number(&self) -> Option<BlockNumber> {
-    match self.block_index {
-      BlockIndex::Ordered(index) => {
-        Some(self.epoch.local_artifacts().start_block_number + index as u64)
-      }
-      BlockIndex::Skipped(_) => None,
-    }
+    let index = self.ordered_index()?;
+    Some(self.epoch.local_artifacts().start_block_number + index as u64)
   }
 }
 
@@ -801,9 +811,15 @@ impl MinedTransactionView {
   pub fn core_transaction_index(&self) -> Option<usize> {
     self
       .block
-      .core_transaction_indices()
-      .binary_search(&self.transaction_index)
-      .ok()
+      .epoch_block()
+      .core_transaction_index(self.transaction_index)
+  }
+
+  pub(crate) fn original_position(&self) -> Option<EpochTransactionIndex> {
+    Some(EpochTransactionIndex {
+      block_index: self.block.ordered_index()?,
+      transaction_index: self.transaction_index,
+    })
   }
 
   /// Retained execution result without a current-history visibility check.

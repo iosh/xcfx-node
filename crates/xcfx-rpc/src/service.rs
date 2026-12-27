@@ -685,7 +685,7 @@ fn serialize_response(response: Option<Response>) -> Option<String> {
 #[cfg(test)]
 mod tests {
   use cfx_addr::{EncodingOptions, Network, cfx_addr_decode, cfx_addr_encode};
-  use cfx_types::Space;
+  use cfx_types::{Space, U256};
   use serde_json::{Value, json};
 
   use super::RpcService;
@@ -801,6 +801,41 @@ mod tests {
     .await;
     assert_eq!(missing_tracer["error"]["code"], json!(-32602));
 
+    close_service(service).await;
+  }
+
+  #[tokio::test(flavor = "current_thread")]
+  async fn core_trace_keeps_gas_transfers_when_creation_reverts() {
+    let service = start_service(MiningMode::Auto).await;
+    let core = |method, params| call(&service, Space::Native, method, params);
+    let tx = core(
+      "cfx_sendTransaction",
+      json!([{ "data": "0x60006000fd", "gas": "0x186a0", "storageLimit": "0x0" }]),
+    )
+    .await;
+    let hash = tx["result"].as_str().expect("Core transaction hash");
+
+    let response = core("trace_transaction", json!([hash])).await;
+    let traces = response["result"].as_array().expect("Core trace");
+    let [charge, create, result, refund] = traces.as_slice() else {
+      panic!("unexpected creation trace: {traces:?}");
+    };
+    assert_eq!(charge["action"]["toPocket"], "gas_payment");
+    assert_eq!(charge["valid"], true);
+    assert_eq!(create["type"], "create");
+    assert_eq!(create["valid"], false);
+    assert_eq!(result["action"]["outcome"], "reverted");
+    assert_eq!(result["valid"], false);
+    assert_eq!(refund["action"]["fromPocket"], "gas_payment");
+    assert_eq!(refund["valid"], true);
+
+    let receipt = core("cfx_getTransactionReceipt", json!([hash])).await;
+    let amount =
+      |value: &Value| serde_json::from_value::<U256>(value.clone()).expect("drip amount");
+    assert_eq!(
+      amount(&charge["action"]["value"]) - amount(&refund["action"]["value"]),
+      amount(&receipt["result"]["gasFee"])
+    );
     close_service(service).await;
   }
 

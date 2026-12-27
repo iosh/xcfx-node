@@ -10,7 +10,6 @@ repository.workspace = true
 
 [dependencies]
 xcfx-state.workspace = true
-cfx-addr.workspace = true
 cfx-executor.workspace = true
 cfx-internal-common.workspace = true
 cfx-parameters.workspace = true

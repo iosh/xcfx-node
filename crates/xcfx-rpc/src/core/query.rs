@@ -3,9 +3,10 @@
 use std::sync::Arc;
 
 use cfx_addr::Network;
-use cfx_rpc_cfx_types::RewardInfo;
+use cfx_parity_trace_types::LocalizedTrace;
+use cfx_rpc_cfx_types::{RewardInfo, trace::LocalizedTrace as RpcLocalizedTrace};
 use cfx_types::{H256, U256};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use xcfx_fork::service::ForkReadError;
 use xcfx_node::{
@@ -17,7 +18,7 @@ use xcfx_node::{
 };
 
 use crate::{
-  error::{CheckedError, fork_error, state_selection_error},
+  error::{CheckedError, fork_error, processing_error, state_selection_error},
   operation::RpcResult,
   protocol::RpcError,
 };
@@ -130,8 +131,20 @@ pub(super) fn encode_pending_nonce(result: Result<U256, CheckedError<StateError>
   result.map(|nonce| json!(nonce)).map_err(error::state)
 }
 
-pub(super) fn encode_trace<T: serde::Serialize>(result: Result<T, RuntimeTraceError>) -> RpcResult {
-  result
-    .map(|traces| json!(traces))
-    .map_err(error::trace_error)
+pub(super) fn encode_trace(
+  (result, network): (
+    Result<Option<Vec<LocalizedTrace>>, RuntimeTraceError>,
+    Network,
+  ),
+) -> RpcResult {
+  let Some(traces) = result.map_err(error::trace_error)? else {
+    return Ok(Value::Null);
+  };
+  let mut encoded = Vec::with_capacity(traces.len());
+  for trace in traces {
+    let trace =
+      RpcLocalizedTrace::from(trace, network).map_err(|message| processing_error(&message))?;
+    encoded.push(json!(trace));
+  }
+  Ok(Value::Array(encoded))
 }

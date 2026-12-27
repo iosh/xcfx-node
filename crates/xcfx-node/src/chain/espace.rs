@@ -258,6 +258,10 @@ impl EspaceBlockView {
     self.epoch.local_artifacts()
   }
 
+  pub(crate) fn epoch_record(&self) -> &EpochRecord {
+    &self.epoch
+  }
+
   pub fn hash(&self) -> H256 {
     self.epoch.epoch_id()
   }

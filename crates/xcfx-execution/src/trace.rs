@@ -8,7 +8,7 @@ mod tests;
 
 use cfx_types::{Address, H256, Space, U256};
 
-pub use collector::{ExecutionTrace, TraceCollector};
+pub use collector::{CallTreeCollector, ExecutionTrace};
 
 /// Kind of EVM execution frame captured during transaction execution.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -45,12 +45,10 @@ impl FrameKind {
 pub enum FrameOutcome {
   Success {
     gas_used: U256,
-    gas_left: U256,
     output: Vec<u8>,
   },
   Reverted {
     gas_used: U256,
-    gas_left: U256,
     output: Vec<u8>,
     reason: Option<String>,
   },
@@ -70,13 +68,6 @@ impl FrameOutcome {
       Self::Success { gas_used, .. }
       | Self::Reverted { gas_used, .. }
       | Self::Failed { gas_used, .. } => *gas_used,
-    }
-  }
-
-  pub fn gas_left(&self) -> U256 {
-    match self {
-      Self::Success { gas_left, .. } | Self::Reverted { gas_left, .. } => *gas_left,
-      Self::Failed { .. } => U256::zero(),
     }
   }
 

@@ -27,6 +27,7 @@ xcfx-rpc-client.workspace = true
 
 cfx-addr.workspace = true
 cfx-executor.workspace = true
+cfx-parity-trace-types.workspace = true
 cfx-rpc-cfx-types.workspace = true
 cfx-rpc-eth-types.workspace = true
 cfx-types.workspace = true

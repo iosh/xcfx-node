@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use cfx_addr::Network;
 use cfx_executor::internal_contract::initialize_internal_contract_accounts;
 use cfx_parameters::consensus::ONE_CFX_IN_DRIP;
 use cfx_types::{Address, AddressSpaceUtil, H256, Space, U64, U256};
@@ -22,10 +21,7 @@ use super::{
   ExecutionTrace, FrameKind, FrameOutcome, TraceFrame,
   collector::decode_revert_reason,
   geth::{CallTracerConfig, GethTraceOutput, GethTracer},
-  parity::{
-    CoreTraceAction, CoreTraceLocation, EspaceTraceLocation, core_localized_traces,
-    espace_localized_traces, espace_trace_call,
-  },
+  parity::{EspaceTraceLocation, espace_localized_traces, espace_trace_call},
 };
 
 #[test]
@@ -244,12 +240,10 @@ fn formatters_propagate_ancestor_revert_across_create_selfdestruct_and_panic_rea
     Some("panic: arithmetic underflow or overflow (0x11)")
   );
 
-  // Reverted root CREATE2 with a succeeded Native SELFDESTRUCT and a cross-space eSpace child:
-  // ancestor revert marks all emitted traces invalid, and Core traces filter out non-Native frames.
   let trace = ExecutionTrace {
     frames: vec![
       TraceFrame {
-        space: Space::Native,
+        space: Space::Ethereum,
         kind: FrameKind::Create2,
         from: Address::repeat_byte(0x10),
         to: None,
@@ -258,7 +252,6 @@ fn formatters_propagate_ancestor_revert_across_create_selfdestruct_and_panic_rea
         input: vec![0x60, 0x00],
         outcome: FrameOutcome::Reverted {
           gas_used: U256::from(5_000u64),
-          gas_left: U256::from(95_000u64),
           output: panic_overflow.to_vec(),
           reason: decode_revert_reason(&panic_overflow),
         },
@@ -266,7 +259,7 @@ fn formatters_propagate_ancestor_revert_across_create_selfdestruct_and_panic_rea
         children: vec![1, 2],
       },
       TraceFrame {
-        space: Space::Native,
+        space: Space::Ethereum,
         kind: FrameKind::SelfDestruct,
         from: Address::repeat_byte(0x80),
         to: Some(Address::repeat_byte(0x10)),
@@ -275,7 +268,6 @@ fn formatters_propagate_ancestor_revert_across_create_selfdestruct_and_panic_rea
         input: Vec::new(),
         outcome: FrameOutcome::Success {
           gas_used: U256::zero(),
-          gas_left: U256::zero(),
           output: Vec::new(),
         },
         logs: Vec::new(),
@@ -291,7 +283,6 @@ fn formatters_propagate_ancestor_revert_across_create_selfdestruct_and_panic_rea
         input: Vec::new(),
         outcome: FrameOutcome::Success {
           gas_used: U256::from(1_000u64),
-          gas_left: U256::from(9_000u64),
           output: Vec::new(),
         },
         logs: Vec::new(),
@@ -299,36 +290,6 @@ fn formatters_propagate_ancestor_revert_across_create_selfdestruct_and_panic_rea
       },
     ],
   };
-
-  let core = core_localized_traces(
-    &trace,
-    CoreTraceLocation {
-      epoch_number: 5,
-      epoch_hash: H256::from_low_u64_be(5),
-      block_hash: H256::from_low_u64_be(6),
-      transaction_hash: H256::from_low_u64_be(7),
-      transaction_position: 1,
-    },
-    Network::Test,
-  );
-  // Core filters to Space::Native and emits create -> suicide -> create_result, all invalid.
-  let types: Vec<&str> = core.iter().map(|entry| entry.trace_type).collect();
-  assert_eq!(types, vec!["create", "suicide", "create_result"]);
-  assert!(core.iter().all(|entry| !entry.valid));
-  assert!(matches!(
-    core[0].action,
-    CoreTraceAction::Create {
-      space: Space::Native,
-      ..
-    }
-  ));
-  assert!(matches!(
-    core[1].action,
-    CoreTraceAction::SelfDestruct {
-      space: Space::Native,
-      ..
-    }
-  ));
 
   let espace = espace_localized_traces(
     &trace,

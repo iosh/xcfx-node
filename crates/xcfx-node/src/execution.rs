@@ -5,9 +5,10 @@ use xcfx_state::AccountNonce;
 
 use primitives::{Block, BlockHeaderBuilder, BlockNumber, BlockReceipts};
 
+use cfx_execute_helper::{exec_tracer::ExecTraceKey, observer::Observer as CoreObserver};
 use cfx_executor::{
   epoch_execution::{before_block_execution, before_epoch_execution},
-  executive::{ExecutionOutcome, ExecutiveContext, TransactOptions, TransactSettings},
+  executive::{Executed, ExecutionOutcome, ExecutiveContext, TransactOptions, TransactSettings},
   internal_contract::{block_hash_slot, epoch_hash_slot},
   machine::Machine,
   observer::ExecutiveObserver,
@@ -15,7 +16,8 @@ use cfx_executor::{
 use xcfx_state::State;
 
 use cfx_parameters::consensus::TRANSACTION_DEFAULT_EPOCH_BOUND;
-use cfx_types::{H256, SpaceMap, U256};
+use cfx_parity_trace_types::TransactionExecTraces;
+use cfx_types::{H256, Space, SpaceMap, U256};
 use cfx_vm_types::{Env, Spec};
 use primitives::block::BlockHeight;
 use rlp::Encodable;
@@ -23,7 +25,7 @@ use thiserror::Error;
 
 use crate::{
   block_producer::{BlockParent, RuntimeBlock},
-  chain::EpochBlock,
+  chain::{EpochBlock, EpochTransactionIndex},
   mpt::indexed_mpt_root,
   pos::{PosContext, PosEnvInput},
   rewards::{PendingRewardSettlement, RewardSettlementError, SettledEpochReward},
@@ -31,7 +33,7 @@ use crate::{
 };
 use xcfx_execution::{
   runtime_transaction::RuntimeTransaction,
-  trace::{ExecutionTrace, TraceCollector},
+  trace::{CallTreeCollector, ExecutionTrace},
 };
 use xcfx_fork::base::ExecutionCommitment;
 
@@ -474,35 +476,93 @@ fn protocol_block(block: &RuntimeBlock) -> Cow<'_, Block> {
 /// Target transaction(s) to observe while replaying an executed epoch.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ReplayTarget {
-  /// Replay up to and including one transaction at `(block_index, transaction_index)`.
-  SingleTransaction {
-    block_index: usize,
-    transaction_index: usize,
-  },
-  /// Replay the full epoch and collect traces for every executed transaction in `space`.
-  AllInSpace(cfx_types::Space),
-  /// Replay up to and including one block and collect traces for every executed Native tx in it.
-  CoreBlock { block_index: usize },
+  Transaction(EpochTransactionIndex),
+  Block(usize),
+  Epoch,
 }
 
-/// Neutral trace produced for one replayed transaction.
-pub(crate) struct ReplayedTrace {
+/// Pairs each Space's observer with the result it drains into `Executed`.
+pub(crate) trait TransactionTrace {
+  const SPACE: Space;
+  type Observer: ExecutiveObserver;
+
+  fn observer() -> Self::Observer;
+  fn take_from_executed(
+    block: &EpochBlock,
+    transaction_index: usize,
+    executed: &mut Executed,
+  ) -> Self;
+}
+
+pub(crate) struct CoreTransactionTrace {
   pub(crate) block_hash: H256,
   pub(crate) transaction_hash: H256,
-  /// Native-only index inside its Core block (`None` for eSpace transactions).
-  pub(crate) core_transaction_index: Option<usize>,
+  pub(crate) core_transaction_index: usize,
+  pub(crate) actions: TransactionExecTraces,
+}
+
+impl TransactionTrace for CoreTransactionTrace {
+  const SPACE: Space = Space::Native;
+  type Observer = CoreObserver;
+
+  fn observer() -> Self::Observer {
+    CoreObserver::with_tracing()
+  }
+
+  fn take_from_executed(
+    block: &EpochBlock,
+    transaction_index: usize,
+    executed: &mut Executed,
+  ) -> Self {
+    Self {
+      block_hash: block.runtime_block().hash(),
+      transaction_hash: block.runtime_block().transactions()[transaction_index].hash(),
+      core_transaction_index: block
+        .core_transaction_index(transaction_index)
+        .expect("a replayed Native transaction must have a Core block position"),
+      actions: executed
+        .ext_result
+        .remove::<ExecTraceKey>()
+        .unwrap_or_default()
+        .into(),
+    }
+  }
+}
+
+pub(crate) struct EspaceTransactionTrace {
+  pub(crate) transaction_hash: H256,
   /// Total transaction gas used (including intrinsic gas) for Geth `callTracer`.
   pub(crate) tx_gas_used: U256,
   pub(crate) trace: ExecutionTrace,
 }
 
-/// Replays a committed local epoch against an isolated state candidate to collect
-/// neutral `ExecutionTrace`s without mutating chain state or writing MPT commits.
-pub(crate) fn replay_epoch_traces(
+impl TransactionTrace for EspaceTransactionTrace {
+  const SPACE: Space = Space::Ethereum;
+  type Observer = CallTreeCollector;
+
+  fn observer() -> Self::Observer {
+    CallTreeCollector::new()
+  }
+
+  fn take_from_executed(
+    block: &EpochBlock,
+    transaction_index: usize,
+    executed: &mut Executed,
+  ) -> Self {
+    Self {
+      transaction_hash: block.runtime_block().transactions()[transaction_index].hash(),
+      tx_gas_used: executed.gas_used,
+      trace: ExecutionTrace::take_from_executed(executed),
+    }
+  }
+}
+
+/// Both Spaces must run in the original order even when only one is observed.
+pub(crate) fn replay_epoch_traces<Trace: TransactionTrace>(
   ctx: EpochExecutionContext<'_>,
   ordered_blocks: &[EpochBlock],
   target: ReplayTarget,
-) -> StateResult<Vec<ReplayedTrace>> {
+) -> StateResult<Vec<Trace>> {
   let pivot = ordered_blocks
     .last()
     .expect("an executed epoch contains its pivot")
@@ -535,28 +595,18 @@ pub(crate) fn replay_epoch_traces(
     let mut env =
       epoch_params.block_env(ctx.machine, block_number, runtime_block.header(), last_hash);
     let spec = ctx.machine.spec(block_number, epoch_params.epoch_height);
-    let mut next_core_tx_index = 0usize;
 
     for (tx_index, transaction) in runtime_block.transactions().iter().enumerate() {
       env.transaction_hash = transaction.hash();
 
-      let core_tx_index = (transaction.space() == cfx_types::Space::Native).then(|| {
-        let index = next_core_tx_index;
-        next_core_tx_index += 1;
-        index
-      });
-
-      let should_trace = match target {
-        ReplayTarget::SingleTransaction {
-          block_index: target_block,
-          transaction_index: target_tx,
-        } => block_index == target_block && tx_index == target_tx,
-        ReplayTarget::AllInSpace(space) => transaction.space() == space,
-        ReplayTarget::CoreBlock {
-          block_index: target_block,
-        } => block_index == target_block && transaction.space() == cfx_types::Space::Native,
+      let selected = match target {
+        ReplayTarget::Transaction(position) => {
+          position.block_index == block_index && position.transaction_index == tx_index
+        }
+        ReplayTarget::Block(index) => block_index == index,
+        ReplayTarget::Epoch => true,
       };
-
+      let should_trace = selected && transaction.space() == Trace::SPACE;
       let outcome = if should_trace {
         execute_runtime_transaction_with_observer(
           &mut state,
@@ -564,7 +614,7 @@ pub(crate) fn replay_epoch_traces(
           ctx.machine,
           &spec,
           transaction,
-          TraceCollector::new(),
+          Trace::observer(),
         )?
       } else {
         execute_runtime_transaction(&mut state, &env, ctx.machine, &spec, transaction)?
@@ -574,39 +624,23 @@ pub(crate) fn replay_epoch_traces(
       env.accumulated_gas_used += outcome.gas_used();
 
       if should_trace {
-        let maybe_traced = match outcome {
-          ExecutionOutcome::Finished(mut executed)
-          | ExecutionOutcome::ExecutionErrorBumpNonce(_, mut executed) => {
-            let tx_gas_used = executed.gas_used;
-            let trace = ExecutionTrace::take_from_executed(&mut executed);
-            Some((tx_gas_used, trace))
-          }
-          ExecutionOutcome::NotExecutedDrop(_)
-          | ExecutionOutcome::NotExecutedToReconsiderPacking(_) => None,
-        };
-
-        if let Some((tx_gas_used, trace)) = maybe_traced {
-          results.push(ReplayedTrace {
-            block_hash: runtime_block.hash(),
-            transaction_hash: transaction.hash(),
-            core_transaction_index: core_tx_index,
-            tx_gas_used,
-            trace,
-          });
+        if let ExecutionOutcome::Finished(mut executed)
+        | ExecutionOutcome::ExecutionErrorBumpNonce(_, mut executed) = outcome
+        {
+          results.push(Trace::take_from_executed(
+            epoch_block,
+            tx_index,
+            &mut executed,
+          ));
         }
 
-        if matches!(target, ReplayTarget::SingleTransaction { .. }) {
+        if matches!(target, ReplayTarget::Transaction(_)) {
           return Ok(results);
         }
       }
     }
 
-    if matches!(
-      target,
-      ReplayTarget::CoreBlock {
-        block_index: target_block
-      } if block_index == target_block
-    ) {
+    if matches!(target, ReplayTarget::Block(index) if block_index == index) {
       return Ok(results);
     }
 

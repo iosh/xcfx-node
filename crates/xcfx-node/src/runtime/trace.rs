@@ -1,21 +1,22 @@
 //! On-demand transaction and block tracing over retained local epoch history.
 
+use cfx_parity_trace_types::{LocalizedTrace as CoreLocalizedTrace, TraceFilter};
 use cfx_types::{H256, Space};
 use primitives::block::BlockHeight;
 use thiserror::Error;
 
 use crate::{
-  chain::{AppliedStateControls, EspaceTransactionRef, EspaceTransactionView},
-  execution::{EpochExecutionContext, ReplayTarget, ReplayedTrace, replay_epoch_traces},
+  chain::{AppliedStateControls, EpochRecord, EspaceTransactionRef, EspaceTransactionView},
+  execution::{
+    CoreTransactionTrace, EpochExecutionContext, EspaceTransactionTrace, ReplayTarget,
+    TransactionTrace, replay_epoch_traces,
+  },
   state::StateError,
   state_overlay::StateControlPreparationError,
 };
 use xcfx_execution::trace::{
   geth::{BlockTraceResult, GethTraceOutput, GethTracer},
-  parity::{
-    CoreLocalizedTrace, CoreTraceLocation, EspaceLocalizedTrace, EspaceTraceLocation,
-    core_localized_traces, espace_localized_traces,
-  },
+  parity::{EspaceLocalizedTrace, EspaceTraceLocation, espace_localized_traces},
 };
 
 use super::{EpochSelector, EspaceBlockSelector, NodeRuntime, query::EspaceBlockTarget};
@@ -57,10 +58,10 @@ impl NodeRuntime {
     }
 
     let (view, target) = self.locate_local_espace_transaction(tx_hash)?;
-    let height = view.block().epoch_height();
-    self.check_geth_trace_height(height)?;
+    let epoch = view.block().epoch_record();
+    self.check_geth_trace_height(epoch.epoch_height())?;
     let entry = self
-      .replay_local_epoch(height, target)?
+      .replay_local_epoch::<EspaceTransactionTrace>(epoch, target)?
       .pop()
       .ok_or(RuntimeTraceError::TransactionNotFound)?;
 
@@ -83,12 +84,14 @@ impl NodeRuntime {
       return Ok(Vec::new());
     }
 
+    let epoch = self
+      .runtime_state
+      .history
+      .epoch_at_height(height)
+      .ok_or(RuntimeTraceError::BlockNotFound)?;
     if matches!(tracer, GethTracer::Noop) {
-      let artifacts = self
-        .runtime_state
-        .history
-        .epoch_at_height(height)
-        .and_then(|record| record.artifacts())
+      let artifacts = epoch
+        .artifacts()
         .expect("a visible local trace epoch must retain its execution artifacts");
 
       return Ok(
@@ -105,7 +108,7 @@ impl NodeRuntime {
       );
     }
 
-    let replayed = self.replay_local_epoch(height, ReplayTarget::AllInSpace(Space::Ethereum))?;
+    let replayed = self.replay_local_epoch::<EspaceTransactionTrace>(epoch, ReplayTarget::Epoch)?;
 
     Ok(
       replayed
@@ -130,7 +133,10 @@ impl NodeRuntime {
     };
 
     let block = view.block();
-    let Some(entry) = self.replay_local_epoch(block.epoch_height(), target)?.pop() else {
+    let Some(entry) = self
+      .replay_local_epoch::<EspaceTransactionTrace>(block.epoch_record(), target)?
+      .pop()
+    else {
       return Ok(None);
     };
 
@@ -166,7 +172,8 @@ impl NodeRuntime {
     }
     let block_hash = block.hash();
 
-    let replayed = self.replay_local_epoch(height, ReplayTarget::AllInSpace(Space::Ethereum))?;
+    let replayed = self
+      .replay_local_epoch::<EspaceTransactionTrace>(block.epoch_record(), ReplayTarget::Epoch)?;
 
     let mut traces = Vec::new();
     for (fallback_index, entry) in replayed.into_iter().enumerate() {
@@ -190,7 +197,7 @@ impl NodeRuntime {
     Ok(Some(traces))
   }
 
-  /// Replays the local epoch containing a Core transaction and returns Core Parity traces.
+  /// Replays through the original execution position, not the Native-only RPC position.
   pub(crate) fn core_trace_transaction(
     &self,
     tx_hash: H256,
@@ -209,54 +216,16 @@ impl NodeRuntime {
       return Ok(None);
     }
 
-    let height = mined.block().epoch_height();
-    let epoch_record = history
-      .epoch_at_height(height)
-      .ok_or(RuntimeTraceError::BlockNotFound)?;
-    let artifacts = epoch_record.artifacts().ok_or_else(|| {
-      RuntimeTraceError::Unavailable(format!("epoch {height} has no local execution artifacts"))
-    })?;
-
-    let target_block_hash = mined.block().hash();
-    let Some((block_index, tx_index)) =
-      artifacts
-        .ordered_blocks()
-        .iter()
-        .enumerate()
-        .find_map(|(b_idx, block)| {
-          (block.runtime_block().hash() == target_block_hash).then(|| {
-            block
-              .runtime_block()
-              .transactions()
-              .iter()
-              .enumerate()
-              .find_map(|(t_idx, tx)| (tx.hash() == tx_hash).then_some((b_idx, t_idx)))
-          })?
-        })
-    else {
+    let Some(position) = mined.original_position() else {
       return Ok(None);
     };
-
-    let replayed = self.replay_local_epoch(
-      height,
-      ReplayTarget::SingleTransaction {
-        block_index,
-        transaction_index: tx_index,
-      },
-    )?;
-
-    if replayed.is_empty() {
-      return Ok(None);
-    }
-
-    Ok(Some(self.format_core_traces(
-      height,
-      epoch_record.epoch_id(),
-      replayed,
-    )))
+    self.replay_core_traces(
+      mined.block().epoch_record(),
+      ReplayTarget::Transaction(position),
+    )
   }
 
-  /// Replays the local epoch containing a Core block and returns its Core Parity traces.
+  /// Replays through one Core block, including effects of earlier blocks in the epoch.
   pub(crate) fn core_trace_block(
     &self,
     block_hash: H256,
@@ -271,35 +240,16 @@ impl NodeRuntime {
       return Ok(None);
     };
 
-    let height = mined_block.epoch_height();
-    if height == self.reset_state.origin_record().epoch_height() {
+    if mined_block.epoch_height() == self.reset_state.origin_record().epoch_height() {
       return Ok(Some(Vec::new()));
     }
-
-    let epoch_record = history
-      .epoch_at_height(height)
-      .ok_or(RuntimeTraceError::BlockNotFound)?;
-    let artifacts = epoch_record.artifacts().ok_or_else(|| {
-      RuntimeTraceError::Unavailable(format!("epoch {height} has no local execution artifacts"))
-    })?;
-
-    let Some(block_index) = artifacts
-      .ordered_blocks()
-      .iter()
-      .position(|block| block.runtime_block().hash() == block_hash)
-    else {
+    let Some(block_index) = mined_block.ordered_index() else {
       return Ok(Some(Vec::new()));
     };
-
-    let replayed = self.replay_local_epoch(height, ReplayTarget::CoreBlock { block_index })?;
-    Ok(Some(self.format_core_traces(
-      height,
-      epoch_record.epoch_id(),
-      replayed,
-    )))
+    self.replay_core_traces(mined_block.epoch_record(), ReplayTarget::Block(block_index))
   }
 
-  /// Replays a local epoch and returns all Core Parity traces in it.
+  /// Replays a local epoch and returns the actions of its Native transactions.
   pub(crate) fn core_trace_epoch(
     &self,
     selector: EpochSelector,
@@ -323,36 +273,38 @@ impl NodeRuntime {
       return Ok(None);
     };
 
-    let replayed = self.replay_local_epoch(height, ReplayTarget::AllInSpace(Space::Native))?;
-    Ok(Some(self.format_core_traces(
-      height,
-      epoch_record.epoch_id(),
-      replayed,
-    )))
+    self.replay_core_traces(epoch_record, ReplayTarget::Epoch)
   }
 
-  fn format_core_traces(
+  fn replay_core_traces(
     &self,
-    epoch_height: BlockHeight,
-    epoch_hash: H256,
-    replayed: Vec<ReplayedTrace>,
-  ) -> Vec<CoreLocalizedTrace> {
-    let network = xcfx_fork::base::cip37_network(self.network_id());
+    epoch: &EpochRecord,
+    target: ReplayTarget,
+  ) -> Result<Option<Vec<CoreLocalizedTrace>>, RuntimeTraceError> {
+    let replayed = self.replay_local_epoch::<CoreTransactionTrace>(epoch, target)?;
+    if replayed.is_empty() && matches!(target, ReplayTarget::Transaction(_)) {
+      return Ok(None);
+    }
+
+    let epoch_hash = epoch.epoch_id();
+    let epoch_number = epoch.epoch_height().into();
+    let filter = TraceFilter::space_filter(Space::Native);
     let mut traces = Vec::new();
     for entry in replayed {
-      traces.extend(core_localized_traces(
-        &entry.trace,
-        CoreTraceLocation {
-          epoch_number: epoch_height,
-          epoch_hash,
-          block_hash: entry.block_hash,
-          transaction_hash: entry.transaction_hash,
-          transaction_position: entry.core_transaction_index.unwrap_or(0),
-        },
-        network,
-      ));
+      let actions = filter
+        .filter_traces(entry.actions)
+        .map_err(RuntimeTraceError::Unavailable)?;
+      traces.extend(actions.into_iter().map(|trace| CoreLocalizedTrace {
+        action: trace.action,
+        valid: trace.valid,
+        epoch_number,
+        epoch_hash,
+        block_hash: entry.block_hash,
+        transaction_hash: entry.transaction_hash,
+        transaction_position: entry.core_transaction_index.into(),
+      }));
     }
-    traces
+    Ok(Some(traces))
   }
 
   fn locate_local_espace_transaction(
@@ -372,11 +324,7 @@ impl NodeRuntime {
     let position = view.original_position().ok_or_else(|| {
       RuntimeTraceError::Unavailable("cannot trace cross-space phantom transactions".into())
     })?;
-    let target = ReplayTarget::SingleTransaction {
-      block_index: position.block_index,
-      transaction_index: position.transaction_index,
-    };
-    Ok((view, target))
+    Ok((view, ReplayTarget::Transaction(position)))
   }
 
   fn geth_trace_block_height(
@@ -420,17 +368,13 @@ impl NodeRuntime {
     Ok(())
   }
 
-  fn replay_local_epoch(
+  fn replay_local_epoch<Trace: TransactionTrace>(
     &self,
-    height: BlockHeight,
+    epoch: &EpochRecord,
     target: ReplayTarget,
-  ) -> Result<Vec<ReplayedTrace>, RuntimeTraceError> {
-    let epoch_record = self
-      .runtime_state
-      .history
-      .epoch_at_height(height)
-      .ok_or(RuntimeTraceError::BlockNotFound)?;
-    let artifacts = epoch_record.artifacts().ok_or_else(|| {
+  ) -> Result<Vec<Trace>, RuntimeTraceError> {
+    let height = epoch.epoch_height();
+    let artifacts = epoch.artifacts().ok_or_else(|| {
       RuntimeTraceError::Unavailable(format!("epoch {height} has no local execution artifacts"))
     })?;
 

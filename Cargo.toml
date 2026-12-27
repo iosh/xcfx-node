@@ -47,6 +47,7 @@ tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
 tower-http = { version = "0.6", default-features = false, features = ["cors"] }
 cfx-addr = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
 cfxkey = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
+cfx-execute-helper = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
 cfx-executor = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
 cfx-internal-common = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
 cfxcore-pow = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }

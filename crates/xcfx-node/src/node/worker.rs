@@ -15,6 +15,7 @@ use std::{
 
 use alloy_dyn_abi::TypedData;
 use cfx_addr::Network;
+use cfx_parity_trace_types::LocalizedTrace as CoreLocalizedTrace;
 use cfx_types::{Address, AddressWithSpace, H128, H256, Space, U256};
 use primitives::log_entry::LocalizedLogEntry;
 use tokio::{
@@ -43,7 +44,7 @@ use xcfx_execution::{
   simulation::{AccessListResult, SimulationOverrides, TransactionEstimate},
   trace::{
     geth::{BlockTraceResult, GethTraceOutput, GethTracer},
-    parity::{CoreLocalizedTrace, EspaceLocalizedTrace, EspaceTraceCallResults},
+    parity::{EspaceLocalizedTrace, EspaceTraceCallResults},
   },
   transaction_request::TransactionRequest,
 };
@@ -952,6 +953,7 @@ impl NodeCall<'_, '_> {
       .espace_trace_call(request, selector, overrides)
   }
 
+  /// Returns the transaction's ordered Core actions, including reverted actions.
   pub fn core_trace_transaction(
     &self,
     tx_hash: H256,
@@ -959,6 +961,7 @@ impl NodeCall<'_, '_> {
     self.runtime().core_trace_transaction(tx_hash)
   }
 
+  /// Returns Core actions localized to their original transactions in the block.
   pub fn core_trace_block(
     &self,
     block_hash: H256,
@@ -966,6 +969,7 @@ impl NodeCall<'_, '_> {
     self.runtime().core_trace_block(block_hash)
   }
 
+  /// Returns Core actions in the selected epoch's execution order.
   pub fn core_trace_epoch(
     &self,
     selector: EpochSelector,

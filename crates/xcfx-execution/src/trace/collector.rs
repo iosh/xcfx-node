@@ -43,12 +43,12 @@ struct ActiveFrame {
 
 /// Collects a neutral `ExecutionTrace` during `cfx-executor` transaction execution.
 #[derive(Default)]
-pub struct TraceCollector {
+pub struct CallTreeCollector {
   frames: Vec<TraceFrame>,
   stack: Vec<ActiveFrame>,
 }
 
-impl TraceCollector {
+impl CallTreeCollector {
   pub fn new() -> Self {
     Self::default()
   }
@@ -85,7 +85,6 @@ impl TraceCollector {
       }) => {
         frame.outcome = FrameOutcome::Success {
           gas_used: frame.gas.saturating_sub(*gas_left),
-          gas_left: *gas_left,
           output: return_data.to_vec(),
         };
         if is_create && let Some(address) = create_address {
@@ -102,7 +101,6 @@ impl TraceCollector {
         let reason = decode_revert_reason(&output);
         frame.outcome = FrameOutcome::Reverted {
           gas_used: frame.gas.saturating_sub(*gas_left),
-          gas_left: *gas_left,
           output,
           reason,
         };
@@ -123,13 +121,13 @@ impl TraceCollector {
   }
 }
 
-impl AsTracer for TraceCollector {
+impl AsTracer for CallTreeCollector {
   fn as_tracer<'a>(&'a mut self) -> Box<dyn 'a + TracerTrait> {
     Box::new(self)
   }
 }
 
-impl DrainTrace for TraceCollector {
+impl DrainTrace for CallTreeCollector {
   fn drain_trace(self, map: &mut ShareDebugMap) {
     map.insert::<ExecutionTraceKey>(ExecutionTrace {
       frames: self.frames,
@@ -137,7 +135,7 @@ impl DrainTrace for TraceCollector {
   }
 }
 
-impl CallTracer for TraceCollector {
+impl CallTracer for CallTreeCollector {
   fn record_call(&mut self, params: &ActionParams) {
     let kind = match params.call_type {
       CallType::Call | CallType::None => FrameKind::Call,
@@ -166,7 +164,6 @@ impl CallTracer for TraceCollector {
       input: params.data.clone().unwrap_or_default(),
       outcome: FrameOutcome::Success {
         gas_used: U256::zero(),
-        gas_left: params.gas,
         output: Vec::new(),
       },
       logs: Vec::new(),
@@ -199,7 +196,6 @@ impl CallTracer for TraceCollector {
       input: params.code.as_deref().cloned().unwrap_or_default(),
       outcome: FrameOutcome::Success {
         gas_used: U256::zero(),
-        gas_left: params.gas,
         output: Vec::new(),
       },
       logs: Vec::new(),
@@ -212,7 +208,7 @@ impl CallTracer for TraceCollector {
   }
 }
 
-impl OpcodeTracer for TraceCollector {
+impl OpcodeTracer for CallTreeCollector {
   // Executor invokes `log` and `selfdestruct` unconditionally, without needing
   // per-instruction `do_trace_opcode` stepping enabled.
   fn log(&mut self, address: &Address, topics: &Vec<H256>, data: &[u8]) {
@@ -246,7 +242,6 @@ impl OpcodeTracer for TraceCollector {
       input: Vec::new(),
       outcome: FrameOutcome::Success {
         gas_used: U256::zero(),
-        gas_left: U256::zero(),
         output: Vec::new(),
       },
       logs: Vec::new(),
@@ -258,10 +253,10 @@ impl OpcodeTracer for TraceCollector {
   }
 }
 
-impl CheckpointTracer for TraceCollector {}
-impl InternalTransferTracer for TraceCollector {}
-impl StorageTracer for TraceCollector {}
-impl SetAuthTracer for TraceCollector {}
+impl CheckpointTracer for CallTreeCollector {}
+impl InternalTransferTracer for CallTreeCollector {}
+impl StorageTracer for CallTreeCollector {}
+impl SetAuthTracer for CallTreeCollector {}
 
 fn vm_error_message(error: &VmError) -> String {
   match error {

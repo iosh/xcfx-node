@@ -12,7 +12,7 @@ Fix RPC, tracing, and fork reset issues, and improve speed and memory usage:
 
 - Return errors instead of crashing on invalid RPC inputs (such as block hashes in `debug_traceBlockByNumber` or oversized gas limits), and list `debug` and `trace` in `rpc_modules`.
 - Keep CIP-37 address prefixes, log filters, and subscriptions in sync after `xcfx_reset` / `anvil_reset` changes the fork network or epoch.
-- Align Core Space `trace_*` output with Conflux Core by filtering out eSpace sub-traces and reporting self-destructs as `"suicide"`.
+- Include gas charges, refunds, and other internal transfers in Core Space `trace_*` results. Keep reverted actions with `valid: false`, filter out eSpace calls, and report self-destructs as `"suicide"`.
 - Trace eSpace transactions where they executed even if an earlier block in the same epoch skipped them, and exclude skipped transactions from block-level `noopTracer` results.
 - Limit Geth history traces to visible epochs and let `debug_traceBlockByHash` trace the entire epoch from any block in it. `debug_traceTransaction` with `noopTracer` returns `{}` without looking up the transaction.
 - Improve startup speed, block production, fork caching, and state file memory usage.

@@ -715,16 +715,16 @@ impl CoreRequest {
         move |node| node.uninstall_filter(Space::Native, id),
         |removed| Ok(json!(removed)),
       ),
-      Self::TraceTransaction(hash) => Operation::on_node(
+      Self::TraceTransaction(hash) => with_network(
         move |node| node.core_trace_transaction(hash),
         query::encode_trace,
       ),
       Self::TraceBlock(hash) => {
-        Operation::on_node(move |node| node.core_trace_block(hash), query::encode_trace)
+        with_network(move |node| node.core_trace_block(hash), query::encode_trace)
       }
       Self::TraceEpoch(epoch) => {
         let selector = params::epoch_selector(epoch);
-        Operation::on_node(
+        with_network(
           move |node| node.core_trace_epoch(selector),
           query::encode_trace,
         )

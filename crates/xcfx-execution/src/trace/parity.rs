@@ -1,26 +1,15 @@
-//! Parity / Conflux `trace_*` JSON formatters built from the neutral `ExecutionTrace`.
+//! eSpace Parity `trace_*` JSON formatters built from the neutral `ExecutionTrace`.
 
-use cfx_addr::{EncodingOptions, Network, cfx_addr_encode};
 use cfx_rpc_eth_types::Bytes;
-use cfx_types::{Address, H256, Space, U64, U256};
+use cfx_types::{Address, H256, U256};
 use serde::Serialize;
 
-use super::{ExecutionTrace, FrameKind, FrameOutcome, TraceFrame};
+use super::{ExecutionTrace, FrameKind, TraceFrame};
 
 /// Metadata localizing an eSpace Parity trace entry to its block and transaction.
 #[derive(Clone, Copy, Debug)]
 pub struct EspaceTraceLocation {
   pub block_number: u64,
-  pub block_hash: H256,
-  pub transaction_hash: H256,
-  pub transaction_position: usize,
-}
-
-/// Metadata localizing a Core Parity trace entry to its epoch, block, and transaction.
-#[derive(Clone, Copy, Debug)]
-pub struct CoreTraceLocation {
-  pub epoch_number: u64,
-  pub epoch_hash: H256,
   pub block_hash: H256,
   pub transaction_hash: H256,
   pub transaction_position: usize,
@@ -85,7 +74,7 @@ pub enum EspaceTraceResult {
   Create(EspaceCreateResult),
 }
 
-/// Core Parity trace fields shared by `trace_call` and localized `trace_transaction`/`trace_block`.
+/// eSpace Parity trace fields shared by `trace_call` and localized `trace_transaction`/`trace_block`.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EspaceTrace {
@@ -259,197 +248,6 @@ fn espace_action_and_result(
         refund_address: frame.to.unwrap_or_default(),
       });
       ("suicide", action, None)
-    }
-  }
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(untagged)]
-pub enum CoreTraceAction {
-  #[serde(rename_all = "camelCase")]
-  Call {
-    space: Space,
-    from: String,
-    to: String,
-    value: U256,
-    gas: U256,
-    input: Bytes,
-    call_type: &'static str,
-  },
-  #[serde(rename_all = "camelCase")]
-  CallResult {
-    outcome: &'static str,
-    gas_left: U256,
-    return_data: Bytes,
-  },
-  #[serde(rename_all = "camelCase")]
-  Create {
-    space: Space,
-    from: String,
-    value: U256,
-    gas: U256,
-    init: Bytes,
-    create_type: &'static str,
-  },
-  #[serde(rename_all = "camelCase")]
-  CreateResult {
-    outcome: &'static str,
-    addr: String,
-    gas_left: U256,
-    return_data: Bytes,
-  },
-  #[serde(rename_all = "camelCase")]
-  SelfDestruct {
-    space: Space,
-    address: String,
-    balance: U256,
-    refund_address: String,
-  },
-}
-
-/// Core Space localized Parity trace entry (Conflux Core `trace_*` wire format).
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CoreLocalizedTrace {
-  #[serde(rename = "type")]
-  pub trace_type: &'static str,
-  pub action: CoreTraceAction,
-  pub valid: bool,
-  pub epoch_hash: H256,
-  pub epoch_number: U256,
-  pub block_hash: H256,
-  pub transaction_position: U64,
-  pub transaction_hash: H256,
-}
-
-/// Formats a neutral `ExecutionTrace` into Conflux Core's flat `call`/`call_result` trace stream,
-/// filtering to `Space::Native` frames to match Conflux Core `trace_*` RPC semantics.
-pub fn core_localized_traces(
-  trace: &ExecutionTrace,
-  location: CoreTraceLocation,
-  network: Network,
-) -> Vec<CoreLocalizedTrace> {
-  let mut out = Vec::new();
-  if trace.frames.is_empty() {
-    return out;
-  }
-
-  visit_core_frames(&trace.frames, 0, false, location, network, &mut out);
-  out
-}
-
-fn core_address(address: Address, network: Network) -> String {
-  cfx_addr_encode(address.as_bytes(), network, EncodingOptions::Simple)
-    .expect("local Core address conversion must succeed")
-}
-
-fn core_outcome_str(outcome: &FrameOutcome) -> &'static str {
-  match outcome {
-    FrameOutcome::Success { .. } => "success",
-    FrameOutcome::Reverted { .. } => "reverted",
-    FrameOutcome::Failed { .. } => "fail",
-  }
-}
-
-fn visit_core_frames(
-  frames: &[TraceFrame],
-  index: usize,
-  ancestor_reverted: bool,
-  location: CoreTraceLocation,
-  network: Network,
-  out: &mut Vec<CoreLocalizedTrace>,
-) {
-  let frame = &frames[index];
-  if frame.space != Space::Native {
-    return;
-  }
-  let reverted = ancestor_reverted || frame.outcome.is_reverted();
-  let valid = !reverted;
-
-  let push =
-    |out: &mut Vec<CoreLocalizedTrace>, trace_type: &'static str, action: CoreTraceAction| {
-      out.push(CoreLocalizedTrace {
-        trace_type,
-        action,
-        valid,
-        epoch_hash: location.epoch_hash,
-        epoch_number: U256::from(location.epoch_number),
-        block_hash: location.block_hash,
-        transaction_position: U64::from(location.transaction_position),
-        transaction_hash: location.transaction_hash,
-      });
-    };
-
-  match classify_frame(frame.kind) {
-    ParityFrameKind::Call(call_type) => {
-      push(
-        out,
-        "call",
-        CoreTraceAction::Call {
-          space: frame.space,
-          from: core_address(frame.from, network),
-          to: core_address(frame.to.unwrap_or_default(), network),
-          value: frame.value.unwrap_or_default(),
-          gas: frame.gas,
-          input: Bytes::new(frame.input.clone()),
-          call_type,
-        },
-      );
-
-      for &child in &frame.children {
-        visit_core_frames(frames, child, reverted, location, network, out);
-      }
-
-      push(
-        out,
-        "call_result",
-        CoreTraceAction::CallResult {
-          outcome: core_outcome_str(&frame.outcome),
-          gas_left: frame.outcome.gas_left(),
-          return_data: Bytes::new(frame.outcome.output().to_vec()),
-        },
-      );
-    }
-    ParityFrameKind::Create(create_type) => {
-      push(
-        out,
-        "create",
-        CoreTraceAction::Create {
-          space: frame.space,
-          from: core_address(frame.from, network),
-          value: frame.value.unwrap_or_default(),
-          gas: frame.gas,
-          init: Bytes::new(frame.input.clone()),
-          create_type,
-        },
-      );
-
-      for &child in &frame.children {
-        visit_core_frames(frames, child, reverted, location, network, out);
-      }
-
-      push(
-        out,
-        "create_result",
-        CoreTraceAction::CreateResult {
-          outcome: core_outcome_str(&frame.outcome),
-          addr: core_address(frame.to.unwrap_or_default(), network),
-          gas_left: frame.outcome.gas_left(),
-          return_data: Bytes::new(frame.outcome.output().to_vec()),
-        },
-      );
-    }
-    ParityFrameKind::SelfDestruct => {
-      push(
-        out,
-        "suicide",
-        CoreTraceAction::SelfDestruct {
-          space: frame.space,
-          address: core_address(frame.from, network),
-          balance: frame.value.unwrap_or_default(),
-          refund_address: core_address(frame.to.unwrap_or_default(), network),
-        },
-      );
     }
   }
 }

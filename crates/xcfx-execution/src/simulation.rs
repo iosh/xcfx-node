@@ -30,7 +30,7 @@ use primitives::{
 use thiserror::Error;
 use xcfx_state::{State, balance::BalanceChangeError};
 
-use crate::trace::{ExecutionTrace, TraceCollector};
+use crate::trace::{CallTreeCollector, ExecutionTrace};
 
 use estimation::EvaluationOutcome;
 use observer::{AccessListObserver, ExecutionObserver, ObservedExecution};
@@ -140,13 +140,13 @@ impl Simulation<'_> {
     }
   }
 
-  /// Executes the transaction once under [`TraceCollector`] and returns the neutral
+  /// Executes the transaction once under [`CallTreeCollector`] and returns the neutral
   /// frame tree together with total transaction gas used.
   pub fn trace_execution(mut self) -> Result<(ExecutionTrace, U256), SimulationError> {
     let outcome = self.context.execute_with_observer(
       &self.transaction,
       ChargeCollateral::EstimateSender,
-      TraceCollector::new(),
+      CallTreeCollector::new(),
     )?;
 
     match outcome {
