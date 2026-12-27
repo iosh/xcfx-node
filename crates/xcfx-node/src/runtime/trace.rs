@@ -18,7 +18,7 @@ use xcfx_execution::trace::{
   },
 };
 
-use super::{EpochSelector, EspaceBlockSelector, NodeRuntime};
+use super::{EpochSelector, EspaceBlockSelector, NodeRuntime, query::EspaceBlockTarget};
 
 #[derive(Debug, Error)]
 pub enum RuntimeTraceError {
@@ -27,6 +27,12 @@ pub enum RuntimeTraceError {
 
   #[error("block not found")]
   BlockNotFound,
+
+  #[error("epoch {epoch_height} exceeds the latest state epoch {latest_state}")]
+  EpochNotVisible {
+    epoch_height: BlockHeight,
+    latest_state: BlockHeight,
+  },
 
   #[error("{0}")]
   Unavailable(String),
@@ -39,19 +45,22 @@ const REMOTE_FORK_HISTORY_UNSUPPORTED: &str =
   "cannot trace remote fork history before the local fork baseline";
 
 impl NodeRuntime {
-  /// Replays the local epoch containing `tx_hash` and returns its Geth-format trace.
+  /// Replays an eSpace transaction once its epoch is visible. `noopTracer`
+  /// returns an empty frame without looking up the transaction.
   pub(crate) fn espace_debug_trace_transaction(
     &self,
     tx_hash: H256,
     tracer: GethTracer,
   ) -> Result<GethTraceOutput, RuntimeTraceError> {
-    let (view, target) = self.locate_local_espace_transaction(tx_hash)?;
     if matches!(tracer, GethTracer::Noop) {
       return Ok(GethTraceOutput::Noop);
     }
 
+    let (view, target) = self.locate_local_espace_transaction(tx_hash)?;
+    let height = view.block().epoch_height();
+    self.check_geth_trace_height(height)?;
     let entry = self
-      .replay_local_epoch(view.block().epoch_height(), target)?
+      .replay_local_epoch(height, target)?
       .pop()
       .ok_or(RuntimeTraceError::TransactionNotFound)?;
 
@@ -62,26 +71,25 @@ impl NodeRuntime {
     ))
   }
 
-  /// Replays a local eSpace block (epoch) and returns Geth-format traces for every
-  /// executed eSpace transaction in it.
+  /// Traces the original eSpace transactions in a visible epoch. Any block in
+  /// that epoch can identify it for Geth tracing, not just the pivot.
   pub(crate) fn espace_debug_trace_block(
     &self,
     selector: EspaceBlockSelector,
     tracer: GethTracer,
   ) -> Result<Vec<BlockTraceResult>, RuntimeTraceError> {
-    let Some(height) = self.resolve_local_espace_block_height(selector)? else {
+    let height = self.geth_trace_block_height(selector)?;
+    if height == 0 {
       return Ok(Vec::new());
-    };
+    }
 
     if matches!(tracer, GethTracer::Noop) {
-      let epoch_record = self
+      let artifacts = self
         .runtime_state
         .history
         .epoch_at_height(height)
-        .ok_or(RuntimeTraceError::BlockNotFound)?;
-      let Some(artifacts) = epoch_record.artifacts() else {
-        return Ok(Vec::new());
-      };
+        .and_then(|record| record.artifacts())
+        .expect("a visible local trace epoch must retain its execution artifacts");
 
       return Ok(
         artifacts
@@ -143,19 +151,20 @@ impl NodeRuntime {
     &self,
     selector: EspaceBlockSelector,
   ) -> Result<Option<Vec<EspaceLocalizedTrace>>, RuntimeTraceError> {
-    let height = match self.resolve_local_espace_block_height(selector) {
-      Ok(Some(height)) => height,
-      Ok(None) => return Ok(Some(Vec::new())),
-      Err(RuntimeTraceError::BlockNotFound) => return Ok(None),
-      Err(error) => return Err(error),
+    let block = match self.espace_block_target(selector) {
+      Some(EspaceBlockTarget::Local(block)) => block,
+      Some(EspaceBlockTarget::Fork { .. }) => {
+        return Err(RuntimeTraceError::Unavailable(
+          REMOTE_FORK_HISTORY_UNSUPPORTED.into(),
+        ));
+      }
+      None => return Ok(None),
     };
-
-    let epoch_record = self
-      .runtime_state
-      .history
-      .epoch_at_height(height)
-      .ok_or(RuntimeTraceError::BlockNotFound)?;
-    let block_hash = epoch_record.epoch_id();
+    let height = block.epoch_height();
+    if height == 0 {
+      return Ok(Some(Vec::new()));
+    }
+    let block_hash = block.hash();
 
     let replayed = self.replay_local_epoch(height, ReplayTarget::AllInSpace(Space::Ethereum))?;
 
@@ -370,26 +379,17 @@ impl NodeRuntime {
     Ok((view, target))
   }
 
-  /// Resolves an eSpace block selector to a local replayable epoch height.
-  /// Returns `Ok(None)` for the local Genesis block (which has no transactions to replay).
-  fn resolve_local_espace_block_height(
+  fn geth_trace_block_height(
     &self,
     selector: EspaceBlockSelector,
-  ) -> Result<Option<BlockHeight>, RuntimeTraceError> {
-    let initial = self.reset_state.origin_record();
+  ) -> Result<BlockHeight, RuntimeTraceError> {
+    let fork_base = self.fork_base();
     let height = match selector {
       EspaceBlockSelector::Epoch(epoch) => self.epoch_height(epoch),
       EspaceBlockSelector::Hash(hash) => {
-        if hash == initial.epoch_id() {
-          initial.epoch_height()
-        } else if let Some(block) = self.runtime_state.history.mined_block_by_hash(&hash) {
-          if block.epoch_id() != hash {
-            return Err(RuntimeTraceError::BlockNotFound);
-          }
+        if let Some(block) = self.mined_block_by_hash(&hash) {
           block.epoch_height()
-        } else if self.runtime_state.graph.block(&hash).is_some() {
-          return Err(RuntimeTraceError::BlockNotFound);
-        } else if initial.fork_client().is_some() {
+        } else if fork_base.is_some() && self.runtime_state.graph.block(&hash).is_none() {
           return Err(RuntimeTraceError::Unavailable(
             REMOTE_FORK_HISTORY_UNSUPPORTED.into(),
           ));
@@ -399,23 +399,25 @@ impl NodeRuntime {
       }
     };
 
-    if let Some(client) = initial.fork_client()
-      && height <= client.base().anchor.epoch_height
-    {
+    if fork_base.is_some_and(|base| height <= base.anchor.epoch_height) {
       return Err(RuntimeTraceError::Unavailable(
         REMOTE_FORK_HISTORY_UNSUPPORTED.into(),
       ));
     }
 
-    if height == initial.epoch_height() {
-      return Ok(None);
-    }
+    self.check_geth_trace_height(height)?;
+    Ok(height)
+  }
 
-    if self.runtime_state.history.epoch_at_height(height).is_none() {
-      return Err(RuntimeTraceError::BlockNotFound);
+  fn check_geth_trace_height(&self, epoch_height: BlockHeight) -> Result<(), RuntimeTraceError> {
+    let latest_state = self.runtime_state.history.latest_state_height();
+    if epoch_height > latest_state {
+      return Err(RuntimeTraceError::EpochNotVisible {
+        epoch_height,
+        latest_state,
+      });
     }
-
-    Ok(Some(height))
+    Ok(())
   }
 
   fn replay_local_epoch(

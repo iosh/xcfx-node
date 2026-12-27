@@ -13,7 +13,7 @@ use xcfx_node::{
 };
 
 use crate::{
-  error::{state_access_error, state_selection_error},
+  error::{processing_error, state_access_error, state_selection_error},
   protocol::RpcError,
 };
 
@@ -117,6 +117,13 @@ pub(super) fn execution_error(error: SimulationFailure) -> RpcError {
 
 pub(super) fn trace_error(error: RuntimeTraceError) -> RpcError {
   match error {
+    RuntimeTraceError::EpochNotVisible {
+      epoch_height,
+      latest_state,
+    } => processing_error(&format!(
+      "Error processing request: Msg error detail: Specified epoch {epoch_height} is not executed, \
+       the latest state epoch is {latest_state}"
+    )),
     RuntimeTraceError::TransactionNotFound
     | RuntimeTraceError::BlockNotFound
     | RuntimeTraceError::Unavailable(_) => RpcError::server_error(error.to_string()),

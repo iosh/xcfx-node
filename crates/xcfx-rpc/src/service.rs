@@ -805,6 +805,53 @@ mod tests {
   }
 
   #[tokio::test(flavor = "current_thread")]
+  async fn espace_traces_at_the_deferred_state_boundary() {
+    let service = start_service(MiningMode::Manual).await;
+    let espace = |method, params| call(&service, Space::Ethereum, method, params);
+    let recipient = "0x1111111111111111111111111111111111111111";
+    let tx = espace(
+      "eth_sendTransaction",
+      json!([{ "to": recipient, "value": "0x1" }]),
+    )
+    .await;
+    let hash = tx["result"].as_str().expect("eSpace transaction hash");
+    let geth_transaction = || {
+      espace(
+        "debug_traceTransaction",
+        json!([hash, { "tracer": "callTracer" }]),
+      )
+    };
+    let geth_block = || {
+      espace(
+        "debug_traceBlockByNumber",
+        json!(["0x5", { "tracer": "noopTracer" }]),
+      )
+    };
+
+    espace("xcfx_mine", json!([8])).await;
+    let parity = espace("trace_transaction", json!([hash])).await;
+    assert_eq!(parity["result"][0]["transactionHash"], hash);
+    assert_eq!(parity["result"][0]["blockNumber"], 5);
+
+    let not_visible = json!({
+      "code": -32016,
+      "message": "Error processing request: Msg error detail: Specified epoch 5 is not executed, \
+                  the latest state epoch is 4"
+    });
+    assert_eq!(geth_transaction().await["error"], not_visible);
+    assert_eq!(geth_block().await["error"], not_visible);
+
+    espace("xcfx_mine", json!([1])).await;
+    assert_eq!(geth_transaction().await["result"]["to"], recipient);
+    assert_eq!(
+      geth_block().await["result"],
+      json!([{ "txHash": hash, "result": {} }])
+    );
+
+    close_service(service).await;
+  }
+
+  #[tokio::test(flavor = "current_thread")]
   async fn protocol_envelopes_and_param_validation() {
     let service = start_service(MiningMode::Manual).await;
 
@@ -896,6 +943,15 @@ mod tests {
     )
     .await;
     assert_invalid_params_contains(&empty_tracer_opts, "callTracer");
+
+    let noop = call(
+      &service,
+      Space::Ethereum,
+      "debug_traceTransaction",
+      json!([sample_hash, { "tracer": "noopTracer" }]),
+    )
+    .await;
+    assert_eq!(noop["result"], json!({}));
 
     let bad_reset = call(
       &service,

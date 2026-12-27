@@ -44,7 +44,7 @@ pub enum EspaceBlockReceipts {
   Fork(Arc<[EthereumReceipt]>),
 }
 
-enum EspaceBlockTarget<'a> {
+pub(in crate::runtime) enum EspaceBlockTarget<'a> {
   Local(EspaceBlockView),
   Fork {
     client: &'a ForkClient,
@@ -55,7 +55,10 @@ enum EspaceBlockTarget<'a> {
 impl NodeRuntime {
   /// Selects an executed eSpace block, including optimistic epochs. A block hash
   /// must identify an active pivot; known detached blocks never fall back remotely.
-  fn espace_block_target(&self, selector: EspaceBlockSelector) -> Option<EspaceBlockTarget<'_>> {
+  pub(in crate::runtime) fn espace_block_target(
+    &self,
+    selector: EspaceBlockSelector,
+  ) -> Option<EspaceBlockTarget<'_>> {
     let initial = self.reset_state.origin_record();
     let height = match selector {
       EspaceBlockSelector::Epoch(epoch) => self.epoch_height(epoch),

@@ -8,6 +8,7 @@ pub use core::{
   CoreDebugTransactions, CoreEpochQueryError, CoreEpochReceipts, CoreReceipt, CoreStorageRootError,
   CoreTransaction,
 };
+pub(super) use espace::EspaceBlockTarget;
 pub use espace::{
   EspaceBlock, EspaceBlockReceipts, EspaceBlockSelector, EspaceReceipt, EspaceTransaction,
 };

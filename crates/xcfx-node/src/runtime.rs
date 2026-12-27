@@ -1019,11 +1019,18 @@ mod tests {
     assert_eq!(traces[0].transaction_hash, hashes[2]);
     assert_eq!(traces[0].transaction_position, 2);
 
+    let side_selector = EspaceBlockSelector::Hash(side);
     let block = runtime
-      .espace_debug_trace_block(EspaceBlockSelector::Hash(pivot), GethTracer::Noop)
-      .expect("trace eSpace block");
+      .espace_debug_trace_block(side_selector, GethTracer::Noop)
+      .expect("a side block identifies the entire epoch for Geth tracing");
     let traced_hashes: Vec<_> = block.iter().map(|entry| entry.tx_hash).collect();
     assert_eq!(traced_hashes, hashes);
+    assert!(
+      runtime
+        .espace_trace_block(side_selector)
+        .expect("Parity block lookup")
+        .is_none()
+    );
   }
 
   #[test]
