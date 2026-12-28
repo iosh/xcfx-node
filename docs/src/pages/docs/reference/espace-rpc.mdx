@@ -1,9 +1,9 @@
 ---
 title: eSpace RPC
-description: Supported eth_*, net_*, web3_*, txpool_*, and rpc_modules JSON-RPC methods and local node behavior on the eSpace endpoint.
+description: Supported eth_*, net_*, web3_*, txpool_*, debug_*, and trace_* methods and local node behavior on the eSpace endpoint.
 ---
 
-# eSpace RPC [Supported `eth_*`, `net_*`, `web3_*`, and `txpool_*` methods on the eSpace endpoint.]
+# eSpace RPC [Supported `eth_*`, `net_*`, `web3_*`, `txpool_*`, `debug_*`, and `trace_*` methods on the eSpace endpoint.]
 
 The eSpace endpoint (`node.espace` or the listener's eSpace HTTP/WebSocket URL) implements Ethereum-compatible Conflux eSpace JSON-RPC along with all [Development RPC](/docs/reference/dev-rpc) controls (including eSpace-only `xcfx_setCode` and `xcfx_setStorageAt`).
 
@@ -33,7 +33,10 @@ try {
 - **Block numbers & `eth_blockNumber`:** `eth_blockNumber` returns the `latest_state` epoch height as a hex quantity.
 - **Deferred execution & eSpace packing:** In manual or interval mining mode, remember Conflux's 5-epoch deferred execution window and eSpace's 5-epoch transaction packing cadence (see [How It Works](/docs/how-it-works)).
 - **Forking & state history:** Historical chain and state reads at or before the fork pin are served from the remote eSpace RPC and cached locally, while local client/network stubs still return local values. Local historical state is bounded by `stateHistoryLimit` (see [State & Snapshots](/docs/guides/state-and-snapshots)).
-- **Unsupported methods:** Unlisted methods (such as `eth_sign`, `debug_traceTransaction`, `trace_*`, or `cfx_*`) return JSON-RPC error `-32601` (`Method not found`).
+- **Historical traces:** Replay requires local history and the parent epoch's state. Parity (`trace_transaction` and `trace_block`) can replay executed epochs above `latest_state`. Geth replay stops at `latest_state`.
+- **Cross-space transfers:** A successful Core Space `transferEVM` produces two eSpace **phantom transactions**: a credit and a call. Use their eSpace hashes with `trace_transaction`, not the Core Space hash.
+- **Geth options:** For `debug_trace*`, pass a `tracer` in the options: `"callTracer"`, `"4byteTracer"`, or `"noopTracer"`. The default `structLogs` tracer is not supported.
+- **Unsupported methods:** Unlisted methods (such as `eth_sign`, `trace_filter`, or `cfx_*`) return JSON-RPC error `-32601` (`Method not found`).
 
 ---
 
@@ -53,7 +56,7 @@ try {
 | `net_peerCount` | Always returns `"0x0"`. |
 | `web3_clientVersion` | Returns the node client string (`xcfx-node/v<version>/<target>`). |
 | `web3_sha3` | Returns the Keccak-256 hash of the given `0x` hex bytes. |
-| `rpc_modules` | Returns enabled namespaces (`eth`, `net`, `web3`, `parity`, `rpc`, `txpool`, `xcfx`, `anvil`, `evm`, `hardhat`, all `"1.0"`). |
+| `rpc_modules` | Returns enabled namespaces (`eth`, `net`, `web3`, `parity`, `rpc`, `txpool`, `debug`, `trace`, `xcfx`, `anvil`, `evm`, `hardhat`, all `"1.0"`). |
 
 ---
 
@@ -110,6 +113,13 @@ All state queries accept an optional block number, tag, or `{ blockHash, require
 | `eth_call` | Simulates an eSpace call. Supports optional `blockId`, `stateOverrides` (`balance`, `nonce`, `code`, `state`, `stateDiff`; `movePrecompileTo` is not supported and `state`/`stateDiff` are mutually exclusive), and `blockOverrides` (`number`/`blockNumber`, `difficulty`, `time`/`timestamp`, `gasLimit`, `coinbase`/`feeRecipient`; `baseFee`, `prevRandao`, and `blockHash` are not supported). |
 | `eth_estimateGas` | Estimates execution gas for a transaction. Supports optional `blockId` and `stateOverrides`. |
 | `eth_createAccessList` | Simulates a transaction and returns its EIP-2930 `accessList` and `gasUsed`. Supports optional `blockId` and `stateOverrides`. |
+| `trace_transaction` | Returns a flat list of Parity traces for one eSpace transaction hash. Reverted calls and creations keep `result` alongside `error: "Reverted"`. |
+| `trace_block` | Returns Parity traces by block number, tag, or pivot hash. `transactionPosition` counts from zero in eSpace block order, including phantom transactions. A non-pivot hash returns `null`. |
+| `trace_call` | Simulates a call and returns `output` and `trace`. Pass `["trace"]` as the second argument. |
+| `debug_traceTransaction` | Traces an original eSpace transaction, not a phantom transaction. `noopTracer` returns `{}` without looking up the hash. |
+| `debug_traceBlockByNumber` | Traces the original eSpace transactions in an epoch by number or tag. Excludes skipped and phantom transactions. |
+| `debug_traceBlockByHash` | Same as `debug_traceBlockByNumber`, but any block hash in the selected epoch identifies the whole epoch. |
+| `debug_traceCall` | Simulates a call with a Geth tracer. The options also accept `stateOverrides` and `blockOverrides`. |
 | `eth_gasPrice` | Returns the current eSpace base gas price from the execution parent header (or the default gas price before any base fee is set). |
 | `eth_maxPriorityFeePerGas` | Estimates the suggested priority fee per gas from recent fee history. |
 | `eth_feeHistory` | Returns `oldestBlock`, `baseFeePerGas`, `gasUsedRatio`, and `reward` percentiles. Returns an empty history when `blockCount` is `0` or `newestBlock` is `"pending"`. |

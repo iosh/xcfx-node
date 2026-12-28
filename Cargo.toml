@@ -56,6 +56,7 @@ cfx-mpt = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
 cfx-parameters = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
 cfx-parity-trace-types = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
 cfx-rpc-cfx-types = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
+cfx-rpc-common-impl = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
 cfx-rpc-eth-types = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
 cfx-statedb = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }
 cfx-storage-types = { git = "https://github.com/iosh/conflux-rust", branch = "v3.1.1" }

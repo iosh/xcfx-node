@@ -18,14 +18,13 @@ use crate::{
 };
 
 use super::{
-  ExecutionTrace, FrameKind, FrameOutcome, TraceFrame,
   collector::decode_revert_reason,
   geth::{CallTracerConfig, GethTraceOutput, GethTracer},
-  parity::{EspaceTraceLocation, espace_localized_traces, espace_trace_call},
+  parity::espace_trace_call,
 };
 
 #[test]
-fn trace_execution_captures_nested_revert_logs_and_formats_geth_and_parity() {
+fn simulated_call_keeps_reverted_child_frames_but_discards_their_logs() {
   let chain = ChainSpec::new(ChainIds {
     chain_id: 10,
     espace_chain_id: 10,
@@ -208,29 +207,16 @@ fn trace_execution_captures_nested_revert_logs_and_formats_geth_and_parity() {
   assert_eq!(counts.get("0xaabbccdd-2"), Some(&1));
   assert_eq!(counts.get("0x12345678-0"), Some(&1));
 
-  // eSpace Parity trace_call + localized traces: root valid=true, child valid=false at [0].
   let call_traces = espace_trace_call(&trace);
   assert_eq!(call_traces.trace.len(), 2);
   assert_eq!(call_traces.trace[0].trace_address, Vec::<usize>::new());
   assert_eq!(call_traces.trace[0].subtraces, 1);
   assert_eq!(call_traces.trace[1].trace_address, vec![0]);
   assert!(call_traces.trace[1].result.is_none());
-
-  let localized = espace_localized_traces(
-    &trace,
-    EspaceTraceLocation {
-      block_number: 2,
-      block_hash: H256::from_low_u64_be(2),
-      transaction_hash: H256::from_low_u64_be(3),
-      transaction_position: 0,
-    },
-  );
-  assert!(localized[0].valid);
-  assert!(!localized[1].valid);
 }
 
 #[test]
-fn formatters_propagate_ancestor_revert_across_create_selfdestruct_and_panic_reasons() {
+fn decodes_solidity_arithmetic_panic() {
   let panic_overflow = hex!(
     "4e487b71"
     "0000000000000000000000000000000000000000000000000000000000000011"
@@ -239,70 +225,4 @@ fn formatters_propagate_ancestor_revert_across_create_selfdestruct_and_panic_rea
     decode_revert_reason(&panic_overflow).as_deref(),
     Some("panic: arithmetic underflow or overflow (0x11)")
   );
-
-  let trace = ExecutionTrace {
-    frames: vec![
-      TraceFrame {
-        space: Space::Ethereum,
-        kind: FrameKind::Create2,
-        from: Address::repeat_byte(0x10),
-        to: None,
-        value: Some(U256::zero()),
-        gas: U256::from(100_000u64),
-        input: vec![0x60, 0x00],
-        outcome: FrameOutcome::Reverted {
-          gas_used: U256::from(5_000u64),
-          output: panic_overflow.to_vec(),
-          reason: decode_revert_reason(&panic_overflow),
-        },
-        logs: Vec::new(),
-        children: vec![1, 2],
-      },
-      TraceFrame {
-        space: Space::Ethereum,
-        kind: FrameKind::SelfDestruct,
-        from: Address::repeat_byte(0x80),
-        to: Some(Address::repeat_byte(0x10)),
-        value: Some(U256::from(42u64)),
-        gas: U256::zero(),
-        input: Vec::new(),
-        outcome: FrameOutcome::Success {
-          gas_used: U256::zero(),
-          output: Vec::new(),
-        },
-        logs: Vec::new(),
-        children: Vec::new(),
-      },
-      TraceFrame {
-        space: Space::Ethereum,
-        kind: FrameKind::Call,
-        from: Address::repeat_byte(0x22),
-        to: Some(Address::repeat_byte(0x33)),
-        value: Some(U256::zero()),
-        gas: U256::from(10_000u64),
-        input: Vec::new(),
-        outcome: FrameOutcome::Success {
-          gas_used: U256::from(1_000u64),
-          output: Vec::new(),
-        },
-        logs: Vec::new(),
-        children: Vec::new(),
-      },
-    ],
-  };
-
-  let espace = espace_localized_traces(
-    &trace,
-    EspaceTraceLocation {
-      block_number: 5,
-      block_hash: H256::from_low_u64_be(5),
-      transaction_hash: H256::from_low_u64_be(7),
-      transaction_position: 1,
-    },
-  );
-  assert_eq!(espace.len(), 3);
-  assert_eq!(espace[0].trace.trace_type, "create");
-  assert_eq!(espace[1].trace.trace_type, "suicide");
-  assert_eq!(espace[2].trace.trace_type, "call");
-  assert!(espace.iter().all(|entry| !entry.valid));
 }

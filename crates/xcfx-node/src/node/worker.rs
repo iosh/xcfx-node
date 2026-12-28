@@ -16,6 +16,7 @@ use std::{
 use alloy_dyn_abi::TypedData;
 use cfx_addr::Network;
 use cfx_parity_trace_types::LocalizedTrace as CoreLocalizedTrace;
+use cfx_rpc_eth_types::trace::LocalizedTrace as EspaceLocalizedTrace;
 use cfx_types::{Address, AddressWithSpace, H128, H256, Space, U256};
 use primitives::log_entry::LocalizedLogEntry;
 use tokio::{
@@ -44,7 +45,7 @@ use xcfx_execution::{
   simulation::{AccessListResult, SimulationOverrides, TransactionEstimate},
   trace::{
     geth::{BlockTraceResult, GethTraceOutput, GethTracer},
-    parity::{EspaceLocalizedTrace, EspaceTraceCallResults},
+    parity::EspaceTraceCallResults,
   },
   transaction_request::TransactionRequest,
 };
@@ -928,6 +929,7 @@ impl NodeCall<'_, '_> {
     self.runtime().espace_debug_trace_block(selector, tracer)
   }
 
+  /// Returns Parity traces for an original or phantom eSpace transaction.
   pub fn espace_trace_transaction(
     &self,
     tx_hash: H256,
@@ -935,6 +937,7 @@ impl NodeCall<'_, '_> {
     self.runtime().espace_trace_transaction(tx_hash)
   }
 
+  /// Returns Parity traces in eSpace block order, including phantom transactions.
   pub fn espace_trace_block(
     &self,
     selector: EspaceBlockSelector,

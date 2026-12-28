@@ -15,5 +15,6 @@ Fix RPC, tracing, and fork reset issues, and improve speed and memory usage:
 - Include gas charges, refunds, and other internal transfers in Core Space `trace_*` results. Keep reverted actions with `valid: false`, filter out eSpace calls, and report self-destructs as `"suicide"`.
 - Return a block object instead of a flat array for Core Space `trace_block`. Group actions by Core transaction, keep empty groups for skipped transactions, and return `null` for genesis and skipped blocks.
 - Trace eSpace transactions where they executed even if an earlier block in the same epoch skipped them, and exclude skipped transactions from block-level `noopTracer` results.
+- Include cross-space (phantom) transactions in eSpace `trace_transaction` and `trace_block`. Keep the result and gas used on failed calls and creations, and use Conflux errors such as `Reverted`.
 - Limit Geth history traces to visible epochs and let `debug_traceBlockByHash` trace the entire epoch from any block in it. `debug_traceTransaction` with `noopTracer` returns `{}` without looking up the transaction.
 - Improve startup speed, block production, fork caching, and state file memory usage.

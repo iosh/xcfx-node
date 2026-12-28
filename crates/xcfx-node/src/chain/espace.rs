@@ -61,43 +61,42 @@ impl PhantomExecution {
   }
 }
 
-enum ProjectedTransaction {
-  Original {
-    source: EpochTransactionIndex,
-    accumulated_gas_used: U256,
-    first_log_index: usize,
-  },
-  Phantom {
-    execution: Box<PhantomExecution>,
-    first_log_index: usize,
-  },
+struct ProjectedTransaction {
+  source: EpochTransactionIndex,
+  first_log_index: usize,
+  execution: ProjectedExecution,
+}
+
+enum ProjectedExecution {
+  Original { accumulated_gas_used: U256 },
+  Phantom(Box<PhantomExecution>),
 }
 
 impl ProjectedTransaction {
   fn transaction<'a>(&'a self, artifacts: &'a EpochArtifacts) -> EspaceTransactionRef<'a> {
-    match self {
-      Self::Original { source, .. } => {
-        EspaceTransactionRef::Original(artifacts.transaction(*source))
+    match &self.execution {
+      ProjectedExecution::Original { .. } => {
+        EspaceTransactionRef::Original(artifacts.transaction(self.source))
       }
-      Self::Phantom { execution, .. } => EspaceTransactionRef::Phantom(&execution.transaction),
+      ProjectedExecution::Phantom(execution) => {
+        EspaceTransactionRef::Phantom(&execution.transaction)
+      }
     }
   }
 
   fn receipt<'a>(&'a self, artifacts: &'a EpochArtifacts) -> EspaceReceiptRef<'a> {
-    match self {
-      Self::Original {
-        source,
+    match &self.execution {
+      ProjectedExecution::Original {
         accumulated_gas_used,
-        ..
       } => {
-        let result = artifacts.transaction_receipt(*source);
+        let result = artifacts.transaction_receipt(self.source);
         EspaceReceiptRef {
           receipt: result.receipt(),
           accumulated_gas_used: *accumulated_gas_used,
           execution_error_message: result.execution_error_message(),
         }
       }
-      Self::Phantom { execution, .. } => EspaceReceiptRef {
+      ProjectedExecution::Phantom(execution) => EspaceReceiptRef {
         receipt: &execution.receipt,
         accumulated_gas_used: execution.receipt.accumulated_gas_used,
         // Cross-space events provide an outcome, but no VM error text.
@@ -111,23 +110,11 @@ impl ProjectedTransaction {
   }
 
   fn accumulated_gas_used(&self) -> U256 {
-    match self {
-      Self::Original {
+    match &self.execution {
+      ProjectedExecution::Original {
         accumulated_gas_used,
-        ..
       } => *accumulated_gas_used,
-      Self::Phantom { execution, .. } => execution.receipt.accumulated_gas_used,
-    }
-  }
-
-  fn first_log_index(&self) -> usize {
-    match self {
-      Self::Original {
-        first_log_index, ..
-      }
-      | Self::Phantom {
-        first_log_index, ..
-      } => *first_log_index,
+      ProjectedExecution::Phantom(execution) => execution.receipt.accumulated_gas_used,
     }
   }
 }
@@ -200,13 +187,13 @@ impl EspaceProjection {
               .checked_add(receipt.accumulated_gas_used)
               .ok_or("eSpace receipt gas overflow")?;
             projection.bloom.accrue_bloom(&receipt.log_bloom);
-            projection
-              .transactions
-              .push(ProjectedTransaction::Original {
-                source,
+            projection.transactions.push(ProjectedTransaction {
+              source,
+              first_log_index,
+              execution: ProjectedExecution::Original {
                 accumulated_gas_used,
-                first_log_index,
-              });
+              },
+            });
             first_log_index += receipt.logs.len();
           }
           Space::Native if receipt.tx_success() && spec.cip90 => {
@@ -215,9 +202,10 @@ impl EspaceProjection {
                 PhantomExecution::from_recovered(phantom, chain_id, accumulated_gas_used);
               projection.bloom.accrue_bloom(&execution.receipt.log_bloom);
               let log_count = execution.receipt.logs.len();
-              projection.transactions.push(ProjectedTransaction::Phantom {
-                execution: Box::new(execution),
+              projection.transactions.push(ProjectedTransaction {
+                source,
                 first_log_index,
+                execution: ProjectedExecution::Phantom(Box::new(execution)),
               });
               first_log_index += log_count;
             }
@@ -238,6 +226,19 @@ impl EspaceProjection {
       .transactions
       .iter()
       .map(move |transaction| transaction.transaction(artifacts))
+  }
+}
+
+impl EpochArtifacts {
+  /// Each contributing transaction appears once, in execution order.
+  pub(crate) fn espace_projection_sources(
+    &self,
+  ) -> impl Iterator<Item = EpochTransactionIndex> + '_ {
+    self
+      .espace
+      .transactions
+      .chunk_by(|left, right| left.source == right.source)
+      .map(|group| group[0].source)
   }
 }
 
@@ -311,6 +312,17 @@ impl EspaceBlockView {
         transaction_index,
       }
     })
+  }
+
+  /// All entries produced by one execution are contiguous in the eSpace block.
+  pub(crate) fn transactions_for_source(
+    &self,
+    source: EpochTransactionIndex,
+  ) -> impl ExactSizeIterator<Item = EspaceTransactionView> + '_ {
+    let transactions = &self.artifacts().espace.transactions;
+    let start = transactions.partition_point(|entry| entry.source < source);
+    let end = transactions.partition_point(|entry| entry.source <= source);
+    self.transactions().skip(start).take(end - start)
   }
 }
 
@@ -403,11 +415,9 @@ impl EspaceTransactionView {
     self.transaction_index
   }
 
-  pub(crate) fn original_position(&self) -> Option<EpochTransactionIndex> {
-    match self.projected() {
-      ProjectedTransaction::Original { source, .. } => Some(*source),
-      ProjectedTransaction::Phantom { .. } => None,
-    }
+  /// Position of the original eSpace transaction or the Core transaction behind a phantom.
+  pub(crate) fn source_position(&self) -> EpochTransactionIndex {
+    self.projected().source
   }
 
   pub fn hash(&self) -> H256 {
@@ -435,6 +445,6 @@ impl EspaceTransactionView {
 
   /// The first log's index in the entire epoch's eSpace sequence.
   pub fn first_log_index(&self) -> usize {
-    self.projected().first_log_index()
+    self.projected().first_log_index
   }
 }

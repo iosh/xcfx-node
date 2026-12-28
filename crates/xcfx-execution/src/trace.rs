@@ -1,4 +1,4 @@
-//! On-demand execution tracing: neutral frame-tree model, VM collector, and RPC formatters.
+//! Call trees and formatters for eSpace Geth tracing and Parity `trace_call`.
 
 mod collector;
 pub mod geth;

@@ -1,19 +1,10 @@
-//! eSpace Parity `trace_*` JSON formatters built from the neutral `ExecutionTrace`.
+//! eSpace Parity `trace_call` results built from a simulated call tree.
 
 use cfx_rpc_eth_types::Bytes;
-use cfx_types::{Address, H256, U256};
+use cfx_types::{Address, U256};
 use serde::Serialize;
 
 use super::{ExecutionTrace, FrameKind, TraceFrame};
-
-/// Metadata localizing an eSpace Parity trace entry to its block and transaction.
-#[derive(Clone, Copy, Debug)]
-pub struct EspaceTraceLocation {
-  pub block_number: u64,
-  pub block_hash: H256,
-  pub transaction_hash: H256,
-  pub transaction_position: usize,
-}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,7 +65,7 @@ pub enum EspaceTraceResult {
   Create(EspaceCreateResult),
 }
 
-/// eSpace Parity trace fields shared by `trace_call` and localized `trace_transaction`/`trace_block`.
+/// One frame in the simulated `trace_call` result.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EspaceTrace {
@@ -88,49 +79,12 @@ pub struct EspaceTrace {
   pub subtraces: usize,
 }
 
-/// Localized Parity trace entry for eSpace `trace_transaction` and `trace_block`.
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EspaceLocalizedTrace {
-  #[serde(flatten)]
-  pub trace: EspaceTrace,
-  pub transaction_position: usize,
-  pub transaction_hash: H256,
-  pub block_number: u64,
-  pub block_hash: H256,
-  pub valid: bool,
-}
-
 /// Result returned by eSpace `trace_call`.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EspaceTraceCallResults {
   pub output: Bytes,
   pub trace: Vec<EspaceTrace>,
-}
-
-/// Formats a neutral `ExecutionTrace` into localized eSpace Parity traces.
-pub fn espace_localized_traces(
-  trace: &ExecutionTrace,
-  location: EspaceTraceLocation,
-) -> Vec<EspaceLocalizedTrace> {
-  let mut out = Vec::new();
-  if trace.frames.is_empty() {
-    return out;
-  }
-
-  let mut path = Vec::new();
-  visit_espace_frames(&trace.frames, 0, &mut path, false, &mut |entry, valid| {
-    out.push(EspaceLocalizedTrace {
-      trace: entry,
-      transaction_position: location.transaction_position,
-      transaction_hash: location.transaction_hash,
-      block_number: location.block_number,
-      block_hash: location.block_hash,
-      valid,
-    });
-  });
-  out
 }
 
 /// Formats a neutral `ExecutionTrace` into eSpace `trace_call` output.
@@ -144,9 +98,7 @@ pub fn espace_trace_call(trace: &ExecutionTrace) -> EspaceTraceCallResults {
   let mut entries = Vec::new();
   if !trace.frames.is_empty() {
     let mut path = Vec::new();
-    visit_espace_frames(&trace.frames, 0, &mut path, false, &mut |entry, _| {
-      entries.push(entry);
-    });
+    collect_trace_call_frames(&trace.frames, 0, &mut path, &mut entries);
   }
 
   EspaceTraceCallResults {
@@ -155,32 +107,27 @@ pub fn espace_trace_call(trace: &ExecutionTrace) -> EspaceTraceCallResults {
   }
 }
 
-fn visit_espace_frames(
+fn collect_trace_call_frames(
   frames: &[TraceFrame],
   index: usize,
   path: &mut Vec<usize>,
-  ancestor_reverted: bool,
-  emit: &mut impl FnMut(EspaceTrace, bool),
+  entries: &mut Vec<EspaceTrace>,
 ) {
   let frame = &frames[index];
-  let reverted = ancestor_reverted || frame.outcome.is_reverted();
   let (trace_type, action, result) = espace_action_and_result(frame);
 
-  emit(
-    EspaceTrace {
-      trace_type,
-      action,
-      result,
-      error: frame.outcome.error().map(ToOwned::to_owned),
-      trace_address: path.clone(),
-      subtraces: frame.children.len(),
-    },
-    !reverted,
-  );
+  entries.push(EspaceTrace {
+    trace_type,
+    action,
+    result,
+    error: frame.outcome.error().map(ToOwned::to_owned),
+    trace_address: path.clone(),
+    subtraces: frame.children.len(),
+  });
 
   for (child_pos, &child_index) in frame.children.iter().enumerate() {
     path.push(child_pos);
-    visit_espace_frames(frames, child_index, path, reverted, emit);
+    collect_trace_call_frames(frames, child_index, path, entries);
     path.pop();
   }
 }

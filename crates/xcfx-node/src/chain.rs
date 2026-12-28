@@ -87,7 +87,7 @@ pub(crate) struct EpochBlock {
 }
 
 /// A position in the ordered block bodies of one local epoch.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) struct EpochTransactionIndex {
   pub(crate) block_index: usize,
   pub(crate) transaction_index: usize,
