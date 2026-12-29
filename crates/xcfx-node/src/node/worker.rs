@@ -32,8 +32,8 @@ use crate::{
   production_environment::{BlockTimestamp, ProductionTimeError},
   runtime::{
     AccountPoolTransactions, ChainChange, CheckpointId, CoreBlockTrace, CoreEpochQueryError,
-    EpochSelector, EspaceBlock, EspaceBlockReceipts, EspaceBlockSelector, EspaceReceipt,
-    EspaceTransaction, FeeQueryError, NodeRuntime, PoolContent, PoolQueryScope,
+    CoreEpochTrace, EpochSelector, EspaceBlock, EspaceBlockReceipts, EspaceBlockSelector,
+    EspaceReceipt, EspaceTransaction, FeeQueryError, NodeRuntime, PoolContent, PoolQueryScope,
     PoolTransactionCounts, RuntimeCommitOutcome, RuntimeSimulationError, RuntimeTraceError,
     RuntimeTransactionError, StateQueryError, StateSelector,
   },
@@ -957,6 +957,7 @@ impl NodeCall<'_, '_> {
   }
 
   /// Returns the transaction's ordered Core actions, including reverted actions.
+  /// Genesis transactions have no traces and return `None`.
   pub fn core_trace_transaction(
     &self,
     tx_hash: H256,
@@ -973,11 +974,12 @@ impl NodeCall<'_, '_> {
     self.runtime().core_trace_block(block_hash)
   }
 
-  /// Returns Core actions in the selected epoch's execution order.
+  /// Returns Core and eSpace traces for one local epoch, or `None` above the chain head.
+  /// Genesis, remote fork history, and missing replay state return errors.
   pub fn core_trace_epoch(
     &self,
     selector: EpochSelector,
-  ) -> Result<Option<Vec<CoreLocalizedTrace>>, RuntimeTraceError> {
+  ) -> Result<Option<CoreEpochTrace>, RuntimeTraceError> {
     self.runtime().core_trace_epoch(selector)
   }
 

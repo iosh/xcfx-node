@@ -21,10 +21,11 @@ try {
 
 ## Conventions
 
-- **Addresses:** Use CIP-37 addresses that match the node's `networkId`. Most responses use simple CIP-37 (`net201029:…`). By default, `trace_*` results include the address type (`NET201029:TYPE.USER:…`). Compare decoded addresses, not raw strings.
+- **Addresses:** Use CIP-37 addresses that match the node's `networkId`. Most responses use simple CIP-37 (`net201029:…`). By default, Core Space addresses in `trace_*` results include the address type (`NET201029:TYPE.USER:…`). Compare decoded addresses, not raw strings.
 - **Default epoch tags:** `cfx_epochNumber` defaults to `latest_mined`. Account, state, protocol, and estimation queries default to `latest_state`.
 - **Deferred execution:** State changes take effect at `latest_state` after Conflux's 5-epoch execution window. In auto-mining mode, `xcfx-node` advances the chain automatically; in manual or interval mode, mine enough blocks for changes to reach `latest_state`.
 - **Forking & state history:** Historical chain and state reads at or before the fork pin are served from the remote Core Space RPC and cached locally. Explicit local exceptions (such as `cfx_getStorageRoot` and cross-pin reward settlement) are noted below. Local historical state is bounded by `stateHistoryLimit` (see [State & Snapshots](/docs/guides/state-and-snapshots)).
+- **Historical traces:** `trace_*` methods use local history only. They can replay executed epochs above `latest_state`. Replay requires the parent epoch's state.
 - **Signing & passwords:** `cfx_sendTransaction`, `cfx_signTransaction`, and `cfx_sign` accept an optional password argument for compatibility and ignore it. Transactions can be sent from managed dev accounts or any impersonated address (see [Accounts & Impersonation](/docs/guides/accounts)).
 - **Unsupported methods:** Methods in unsupported namespaces such as `pos_*` or `eth_*` return JSON-RPC error `-32601` (`Method not found`).
 
@@ -57,9 +58,9 @@ try {
 | `cfx_getTransactionReceipt` | Returns the execution receipt for a mined or forked transaction, or `null`. |
 | `cfx_getEpochReceipts` | Accepts an epoch tag/number or block hash and an optional boolean to include eSpace receipts (defaults to `false`). |
 | `cfx_checkBalanceAgainstTransaction` | Checks whether an account and sponsor can cover a transaction's gas and storage collateral at an optional epoch (defaults to `latest_state`). |
-| `trace_transaction` | Returns Core Space actions for a local transaction hash, including gas charges and refunds. Reverted actions have `valid: false`. |
+| `trace_transaction` | Returns Core Space actions for a local transaction hash, including gas charges and refunds. Reverted actions have `valid: false`. Returns `null` for genesis transactions. |
 | `trace_block` | For a local block hash, returns an object with one `transactionTraces` entry per Core Space transaction. Skipped transactions keep their position with `traces: []`. Returns `null` for genesis, detached blocks, and skipped blocks. |
-| `trace_epoch` | Returns a flat list of Core Space actions for a local epoch number or tag. |
+| `trace_epoch` | Returns `cfxTraces`, `ethTraces` (including phantom transactions), and `mirrorAddressMap` for an epoch number or tag. The map links eSpace mirror addresses to Core Space callers of `CrossSpaceCall`, even for reverted calls. Returns `null` above the chain head. Genesis returns error `-32016`. |
 
 ---
 

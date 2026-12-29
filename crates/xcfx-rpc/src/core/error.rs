@@ -4,6 +4,7 @@ use cfx_addr::Network;
 use cfx_executor::executive::ExecutionError;
 use cfx_rpc_cfx_types::Bytes;
 use cfx_vm_types::Error as VmError;
+use primitives::filter::FilterError;
 use serde_json::json;
 
 use xcfx_execution::simulation::{SimulationError, SimulationFailure};
@@ -189,6 +190,10 @@ fn simulation_error(error: SimulationError, network: Network, estimating: bool) 
 
 pub(super) fn trace_error(error: RuntimeTraceError) -> RpcError {
   match error {
+    RuntimeTraceError::MissingBlockTraces(hash) => {
+      let error = FilterError::UnknownBlock { hash };
+      processing_error(&format!("Error processing request: {error}"))
+    }
     RuntimeTraceError::State(error) => state_error(StateQueryError::State(error)),
     other => processing_error(&other.to_string()),
   }

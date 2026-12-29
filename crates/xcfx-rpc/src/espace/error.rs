@@ -124,9 +124,7 @@ pub(super) fn trace_error(error: RuntimeTraceError) -> RpcError {
       "Error processing request: Msg error detail: Specified epoch {epoch_height} is not executed, \
        the latest state epoch is {latest_state}"
     )),
-    RuntimeTraceError::TransactionNotFound
-    | RuntimeTraceError::BlockNotFound
-    | RuntimeTraceError::Unavailable(_) => RpcError::server_error(error.to_string()),
     RuntimeTraceError::State(error) => state_error(StateQueryError::State(error)),
+    other => RpcError::server_error(other.to_string()),
   }
 }

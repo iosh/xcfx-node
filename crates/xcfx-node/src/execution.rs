@@ -478,8 +478,9 @@ fn protocol_block(block: &RuntimeBlock) -> Cow<'_, Block> {
 pub(crate) enum ReplayTarget {
   Transaction(EpochTransactionIndex),
   CoreBlock(usize),
-  OriginalsInSpace(Space),
+  EspaceOriginals,
   EspaceProjectionSources,
+  AllTransactions,
 }
 
 /// Pairs an observer with the result it stores in `Executed`.
@@ -490,6 +491,7 @@ pub(crate) trait TransactionTrace {
   fn take_from_executed(executed: &mut Executed) -> Self;
 }
 
+#[derive(Clone)]
 pub(crate) struct ReplayedTransaction<'a, Trace> {
   pub(crate) position: EpochTransactionIndex,
   pub(crate) block: &'a EpochBlock,
@@ -599,8 +601,9 @@ pub(crate) fn replay_epoch_traces<'a, Trace: TransactionTrace>(
         ReplayTarget::CoreBlock(index) => {
           block_index == index && transaction.space() == Space::Native
         }
-        ReplayTarget::OriginalsInSpace(space) => transaction.space() == space,
+        ReplayTarget::EspaceOriginals => transaction.space() == Space::Ethereum,
         ReplayTarget::EspaceProjectionSources => projection_sources.next_if_eq(&position).is_some(),
+        ReplayTarget::AllTransactions => true,
       };
       let outcome = if should_trace {
         execute_runtime_transaction_with_observer(

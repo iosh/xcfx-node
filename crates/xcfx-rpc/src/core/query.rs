@@ -8,6 +8,7 @@ use cfx_rpc_cfx_types::{
   RewardInfo,
   trace::{LocalizedBlockTrace, LocalizedTrace as RpcLocalizedTrace, LocalizedTransactionTrace},
 };
+use cfx_rpc_eth_types::trace::EpochTrace;
 use cfx_types::{H256, U256};
 use serde_json::{Value, json};
 
@@ -16,7 +17,8 @@ use xcfx_node::{
   CoreEpochQueryError, StateError, StateSelectionError,
   query::{
     CoreBlock, CoreBlockQueryError, CoreBlockRewards, CoreBlockRewardsError, CoreBlockTrace,
-    CoreDebugTransactions, CoreEpochReceipts, CoreReceipt, CoreTransaction, RuntimeTraceError,
+    CoreDebugTransactions, CoreEpochReceipts, CoreEpochTrace, CoreReceipt, CoreTransaction,
+    RuntimeTraceError,
   },
 };
 
@@ -134,7 +136,11 @@ pub(super) fn encode_pending_nonce(result: Result<U256, CheckedError<StateError>
   result.map(|nonce| json!(nonce)).map_err(error::state)
 }
 
-pub(super) fn encode_trace(
+fn to_rpc_trace(trace: LocalizedTrace, network: Network) -> Result<RpcLocalizedTrace, RpcError> {
+  RpcLocalizedTrace::from(trace, network).map_err(|message| processing_error(&message))
+}
+
+pub(super) fn encode_transaction_trace(
   (result, network): (
     Result<Option<Vec<LocalizedTrace>>, RuntimeTraceError>,
     Network,
@@ -145,9 +151,7 @@ pub(super) fn encode_trace(
   };
   let mut encoded = Vec::with_capacity(traces.len());
   for trace in traces {
-    let trace =
-      RpcLocalizedTrace::from(trace, network).map_err(|message| processing_error(&message))?;
-    encoded.push(json!(trace));
+    encoded.push(json!(to_rpc_trace(trace, network)?));
   }
   Ok(Value::Array(encoded))
 }
@@ -173,4 +177,18 @@ pub(super) fn encode_block_trace(
     block_hash: block.block_hash,
     transaction_traces,
   }))
+}
+
+pub(super) fn encode_epoch_trace(
+  (result, network): (Result<Option<CoreEpochTrace>, RuntimeTraceError>, Network),
+) -> RpcResult {
+  let Some(epoch) = result.map_err(error::trace_error)? else {
+    return Ok(Value::Null);
+  };
+  let core_traces = epoch
+    .core_traces
+    .into_iter()
+    .map(|trace| to_rpc_trace(trace, network))
+    .collect::<Result<_, _>>()?;
+  Ok(json!(EpochTrace::new(core_traces, epoch.espace_traces)))
 }

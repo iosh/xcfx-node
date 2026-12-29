@@ -66,7 +66,7 @@ use std::{
   },
 };
 use thiserror::Error;
-pub use trace::{CoreBlockTrace, RuntimeTraceError};
+pub use trace::{CoreBlockTrace, CoreEpochTrace, RuntimeTraceError};
 pub use transactions::RuntimeTransactionError;
 use xcfx_execution::{
   chain_spec::ChainSpec, runtime_transaction::RuntimeTransaction,

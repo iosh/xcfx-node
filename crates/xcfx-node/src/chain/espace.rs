@@ -218,6 +218,13 @@ impl EspaceProjection {
     Ok(projection)
   }
 
+  fn first_per_source(&self) -> impl Iterator<Item = &ProjectedTransaction> {
+    self
+      .transactions
+      .chunk_by(|left, right| left.source == right.source)
+      .map(|group| &group[0])
+  }
+
   pub(super) fn transactions<'a>(
     &'a self,
     artifacts: &'a EpochArtifacts,
@@ -234,11 +241,7 @@ impl EpochArtifacts {
   pub(crate) fn espace_projection_sources(
     &self,
   ) -> impl Iterator<Item = EpochTransactionIndex> + '_ {
-    self
-      .espace
-      .transactions
-      .chunk_by(|left, right| left.source == right.source)
-      .map(|group| group[0].source)
+    self.espace.first_per_source().map(|entry| entry.source)
   }
 }
 
@@ -312,6 +315,16 @@ impl EspaceBlockView {
         transaction_index,
       }
     })
+  }
+
+  pub(crate) fn phantom_sources(&self) -> impl Iterator<Item = EpochTransactionIndex> + '_ {
+    self
+      .artifacts()
+      .espace
+      .first_per_source()
+      .filter_map(|entry| {
+        matches!(entry.execution, ProjectedExecution::Phantom(_)).then_some(entry.source)
+      })
   }
 
   /// All entries produced by one execution are contiguous in the eSpace block.
