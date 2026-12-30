@@ -11,6 +11,7 @@
 Fix RPC, tracing, and fork reset issues, and improve speed and memory usage:
 
 - Return errors instead of crashing on invalid RPC inputs (such as block hashes in `debug_traceBlockByNumber` or oversized gas limits), and list `debug` and `trace` in `rpc_modules`.
+- Fix false insufficient funds errors in eSpace `eth_call` when the sender can afford the specified gas limit but not the higher gas estimate.
 - Keep CIP-37 address prefixes, log filters, and subscriptions in sync after `xcfx_reset` / `anvil_reset` changes the fork network or epoch.
 - Include gas charges, refunds, and other internal transfers in Core Space action lists, but exclude eSpace calls. Mark reverted actions with `valid: false` and report self-destructs as `"suicide"`.
 - Return a block object instead of a flat array for Core Space `trace_block`. Group actions by Core transaction, keep empty groups for skipped transactions, and return `null` for genesis and skipped blocks.
@@ -18,4 +19,5 @@ Fix RPC, tracing, and fork reset issues, and improve speed and memory usage:
 - Trace eSpace transactions where they executed even if an earlier block in the same epoch skipped them, and exclude skipped transactions from block-level `noopTracer` results.
 - Include cross-space (phantom) transactions in eSpace `trace_transaction` and `trace_block`. Keep the result and gas used on failed calls and creations, and use Conflux errors such as `Reverted`.
 - Limit Geth history traces to visible epochs and let `debug_traceBlockByHash` trace the entire epoch from any block in it. `debug_traceTransaction` with `noopTracer` returns `{}` without looking up the transaction.
+- Match Conflux `callTracer` gas, errors, and logs in both replays and simulations. Trace `gasUsed` can differ from the receipt. `debug_traceCall` rejects gas above `0xffffffffffffffff` for `callTracer` and `4byteTracer`.
 - Improve startup speed, block production, fork caching, and state file memory usage.

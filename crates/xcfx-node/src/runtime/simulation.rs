@@ -1,3 +1,4 @@
+use alloy_rpc_types_trace::geth::{GethTrace, NoopFrame};
 use cfx_executor::machine::Machine;
 use thiserror::Error;
 
@@ -9,14 +10,11 @@ use xcfx_execution::{
     AccessListResult, Simulation, SimulationEnv, SimulationError, SimulationOverrides,
     SimulationRequest, TransactionEstimate,
   },
-  trace::{
-    geth::{GethTraceOutput, GethTracer},
-    parity::{EspaceTraceCallResults, espace_trace_call},
-  },
+  trace::parity::{EspaceTraceCallResults, ParityCallTracer},
   transaction_request::TransactionRequest,
 };
 
-use super::{NodeRuntime, StateSelectionError, StateSelector};
+use super::{GethTracer, NodeRuntime, StateSelectionError, StateSelector};
 
 pub(super) fn simulation_env(
   machine: &Machine,
@@ -132,13 +130,12 @@ impl NodeRuntime {
     selector: StateSelector,
     overrides: SimulationOverrides,
     tracer: GethTracer,
-  ) -> Result<GethTraceOutput, RuntimeSimulationError> {
+  ) -> Result<GethTrace, RuntimeSimulationError> {
     let simulation = self.simulation(request, selector, overrides)?;
-    if matches!(tracer, GethTracer::Noop) {
-      return Ok(GethTraceOutput::Noop);
-    }
-    let (trace, tx_gas_used) = simulation.trace_execution()?;
-    Ok(GethTraceOutput::from_execution(&trace, tx_gas_used, tracer))
+    let Some(tracer) = tracer.prepare(self.chain_spec.machine()) else {
+      return Ok(GethTrace::NoopTracer(NoopFrame::default()));
+    };
+    Ok(simulation.trace_execution(tracer)?)
   }
 
   pub(crate) fn espace_trace_call(
@@ -147,9 +144,10 @@ impl NodeRuntime {
     selector: StateSelector,
     overrides: SimulationOverrides,
   ) -> Result<EspaceTraceCallResults, RuntimeSimulationError> {
-    let (trace, _) = self
-      .simulation(request, selector, overrides)?
-      .trace_execution()?;
-    Ok(espace_trace_call(&trace))
+    Ok(
+      self
+        .simulation(request, selector, overrides)?
+        .trace_execution(ParityCallTracer)?,
+    )
   }
 }

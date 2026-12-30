@@ -66,7 +66,9 @@ use std::{
   },
 };
 use thiserror::Error;
-pub use trace::{CoreBlockTrace, CoreEpochTrace, RuntimeTraceError};
+pub use trace::{
+  CoreBlockTrace, CoreEpochTrace, GethBlockTraceEntry, GethTracer, RuntimeTraceError,
+};
 pub use transactions::RuntimeTransactionError;
 use xcfx_execution::{
   chain_spec::ChainSpec, runtime_transaction::RuntimeTransaction,
@@ -970,8 +972,8 @@ mod tests {
 
   #[test]
   fn espace_traces_use_the_executed_occurrence_of_a_repeated_transaction() {
+    use crate::query::GethTracer;
     use cfx_types::Space;
-    use xcfx_execution::trace::geth::GethTracer;
 
     let (mut runtime, sender, recipient) = test_runtime();
     for _ in 0..4 {

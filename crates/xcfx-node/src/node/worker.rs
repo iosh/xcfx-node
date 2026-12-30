@@ -14,6 +14,7 @@ use std::{
 };
 
 use alloy_dyn_abi::TypedData;
+use alloy_rpc_types_trace::geth::GethTrace;
 use cfx_addr::Network;
 use cfx_parity_trace_types::LocalizedTrace as CoreLocalizedTrace;
 use cfx_rpc_eth_types::trace::LocalizedTrace as EspaceLocalizedTrace;
@@ -33,9 +34,10 @@ use crate::{
   runtime::{
     AccountPoolTransactions, ChainChange, CheckpointId, CoreBlockTrace, CoreEpochQueryError,
     CoreEpochTrace, EpochSelector, EspaceBlock, EspaceBlockReceipts, EspaceBlockSelector,
-    EspaceReceipt, EspaceTransaction, FeeQueryError, NodeRuntime, PoolContent, PoolQueryScope,
-    PoolTransactionCounts, RuntimeCommitOutcome, RuntimeSimulationError, RuntimeTraceError,
-    RuntimeTransactionError, StateQueryError, StateSelector,
+    EspaceReceipt, EspaceTransaction, FeeQueryError, GethBlockTraceEntry, GethTracer, NodeRuntime,
+    PoolContent, PoolQueryScope, PoolTransactionCounts, RuntimeCommitOutcome,
+    RuntimeSimulationError, RuntimeTraceError, RuntimeTransactionError, StateQueryError,
+    StateSelector,
   },
   signing::MessageSigningError,
   state::StateResult,
@@ -43,10 +45,7 @@ use crate::{
 use xcfx_execution::{
   runtime_transaction::RuntimeTransaction,
   simulation::{AccessListResult, SimulationOverrides, TransactionEstimate},
-  trace::{
-    geth::{BlockTraceResult, GethTraceOutput, GethTracer},
-    parity::EspaceTraceCallResults,
-  },
+  trace::parity::EspaceTraceCallResults,
   transaction_request::TransactionRequest,
 };
 use xcfx_fork::{
@@ -899,33 +898,36 @@ impl NodeCall<'_, '_> {
       .espace_create_access_list(request, selector, overrides)
   }
 
+  /// Traces an isolated eSpace call. Executing tracers require gas to fit in `u64`.
   pub fn espace_debug_trace_call(
     &self,
     request: TransactionRequest,
     selector: StateSelector,
     overrides: SimulationOverrides,
     tracer: GethTracer,
-  ) -> Result<GethTraceOutput, RuntimeSimulationError> {
+  ) -> Result<GethTrace, RuntimeSimulationError> {
     self
       .runtime()
       .espace_debug_trace_call(request, selector, overrides, tracer)
   }
 
+  /// Traces an original eSpace transaction, or skips lookup for `noopTracer`.
   pub fn espace_debug_trace_transaction(
     &self,
     tx_hash: H256,
     tracer: GethTracer,
-  ) -> Result<GethTraceOutput, RuntimeTraceError> {
+  ) -> Result<GethTrace, RuntimeTraceError> {
     self
       .runtime()
       .espace_debug_trace_transaction(tx_hash, tracer)
   }
 
+  /// Traces original eSpace transactions in execution order across a visible epoch.
   pub fn espace_debug_trace_block(
     &self,
     selector: EspaceBlockSelector,
     tracer: GethTracer,
-  ) -> Result<Vec<BlockTraceResult>, RuntimeTraceError> {
+  ) -> Result<Vec<GethBlockTraceEntry>, RuntimeTraceError> {
     self.runtime().espace_debug_trace_block(selector, tracer)
   }
 

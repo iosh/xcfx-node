@@ -36,6 +36,7 @@ try {
 - **Historical traces:** Replay requires local history and the parent epoch's state. Parity (`trace_transaction` and `trace_block`) can replay executed epochs above `latest_state`. Geth replay stops at `latest_state`.
 - **Cross-space transfers:** A successful Core Space `transferEVM` produces two eSpace **phantom transactions**: a credit and a call. Use their eSpace hashes with `trace_transaction`, not the Core Space hash.
 - **Geth options:** For `debug_trace*`, pass a `tracer` in the options: `"callTracer"`, `"4byteTracer"`, or `"noopTracer"`. The default `structLogs` tracer is not supported.
+- **Call traces:** The top-level `gasUsed` from `callTracer` can differ from the receipt. With `tracerConfig.withLog` enabled, a reverted top-level call can still show logs. Use `eth_getTransactionReceipt` for final gas usage and committed logs.
 - **Unsupported methods:** Unlisted methods (such as `eth_sign`, `trace_filter`, or `cfx_*`) return JSON-RPC error `-32601` (`Method not found`).
 
 ---
@@ -119,7 +120,7 @@ All state queries accept an optional block number, tag, or `{ blockHash, require
 | `debug_traceTransaction` | Traces an original eSpace transaction, not a phantom transaction. `noopTracer` returns `{}` without looking up the hash. |
 | `debug_traceBlockByNumber` | Traces the original eSpace transactions in an epoch by number or tag. Excludes skipped and phantom transactions. |
 | `debug_traceBlockByHash` | Same as `debug_traceBlockByNumber`, but any block hash in the selected epoch identifies the whole epoch. |
-| `debug_traceCall` | Simulates a call with a Geth tracer. The options also accept `stateOverrides` and `blockOverrides`. |
+| `debug_traceCall` | Simulates a call with a Geth tracer. The options also accept `stateOverrides` and `blockOverrides`. With `callTracer` or `4byteTracer`, a transaction `gas` limit above `0xffffffffffffffff` returns error `-32602`. |
 | `eth_gasPrice` | Returns the current eSpace base gas price from the execution parent header (or the default gas price before any base fee is set). |
 | `eth_maxPriorityFeePerGas` | Estimates the suggested priority fee per gas from recent fee history. |
 | `eth_feeHistory` | Returns `oldestBlock`, `baseFeePerGas`, `gasUsedRatio`, and `reward` percentiles. Returns an empty history when `blockCount` is `0` or `newestBlock` is `"pending"`. |

@@ -15,9 +15,9 @@ use xcfx_execution::{
     AccountOverride, EnvironmentOverrides, SimulationOverrides,
     StateOverrides as SimulationStateOverrides, StorageOverride,
   },
-  trace::geth::{CallTracerConfig, GethTracer},
   transaction_request::{RequestSpace, TransactionRequest},
 };
+use xcfx_node::query::GethTracer;
 
 /// The endpoint fixes the Space; omitted fields remain for the operation to resolve.
 #[derive(Deserialize)]
@@ -261,10 +261,10 @@ fn parse_geth_tracer(
           .map_err(|error| format!("invalid callTracer config: {error}"))?,
         None => RawCallTracerConfig::default(),
       };
-      Ok(GethTracer::Call(CallTracerConfig {
+      Ok(GethTracer::Call {
         only_top_call: config.only_top_call,
         with_log: config.with_log,
-      }))
+      })
     }
     "4byteTracer" => Ok(GethTracer::FourByte),
     "noopTracer" => Ok(GethTracer::Noop),

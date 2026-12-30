@@ -1,18 +1,30 @@
-//! Call trees and formatters for eSpace Geth tracing and Parity `trace_call`.
+//! Per-transaction observation and eSpace Parity call tracing.
 
 mod collector;
-pub mod geth;
 pub mod parity;
-#[cfg(test)]
-mod tests;
 
-use cfx_types::{Address, H256, Space, U256};
+use cfx_executor::{executive::Executed, observer::ExecutiveObserver};
+use cfx_types::{Address, U256};
+use cfx_vm_types::Env;
+use primitives::Transaction;
 
-pub use collector::{CallTreeCollector, ExecutionTrace};
+/// Pairs a fresh observer for one prepared transaction with its trace output.
+pub trait TransactionTracer {
+  /// The observer installed for a single execution.
+  type Observer: ExecutiveObserver;
+  /// The result returned to the caller for that transaction.
+  type Trace;
+
+  /// Uses the resolved transaction and environment, rejecting unsupported inputs.
+  fn observer(&self, transaction: &Transaction, env: &Env) -> Result<Self::Observer, String>;
+
+  /// Extracts the result of this tracer's observer, including on VM failure.
+  fn take_trace(executed: &mut Executed) -> Self::Trace;
+}
 
 /// Kind of EVM execution frame captured during transaction execution.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FrameKind {
+enum FrameKind {
   Call,
   CallCode,
   DelegateCall,
@@ -22,99 +34,46 @@ pub enum FrameKind {
   SelfDestruct,
 }
 
-impl FrameKind {
-  pub const fn is_create(self) -> bool {
-    matches!(self, Self::Create | Self::Create2)
-  }
-
-  pub const fn as_geth_str(self) -> &'static str {
-    match self {
-      Self::Call => "CALL",
-      Self::CallCode => "CALLCODE",
-      Self::DelegateCall => "DELEGATECALL",
-      Self::StaticCall => "STATICCALL",
-      Self::Create => "CREATE",
-      Self::Create2 => "CREATE2",
-      Self::SelfDestruct => "SELFDESTRUCT",
-    }
-  }
-}
-
 /// Terminal outcome of a single execution frame.
-#[derive(Clone, Debug)]
-pub enum FrameOutcome {
-  Success {
-    gas_used: U256,
-    output: Vec<u8>,
-  },
-  Reverted {
-    gas_used: U256,
-    output: Vec<u8>,
-    reason: Option<String>,
-  },
-  Failed {
-    gas_used: U256,
-    error: String,
-  },
+#[derive(Debug)]
+enum FrameOutcome {
+  Success { gas_used: U256, output: Vec<u8> },
+  Reverted(Vec<u8>),
+  Failed(String),
 }
 
 impl FrameOutcome {
-  pub const fn is_reverted(&self) -> bool {
-    !matches!(self, Self::Success { .. })
-  }
-
-  pub fn gas_used(&self) -> U256 {
+  fn success(&self) -> Option<(U256, &[u8])> {
     match self {
-      Self::Success { gas_used, .. }
-      | Self::Reverted { gas_used, .. }
-      | Self::Failed { gas_used, .. } => *gas_used,
+      Self::Success { gas_used, output } => Some((*gas_used, output)),
+      Self::Reverted(_) | Self::Failed(_) => None,
     }
   }
 
-  pub fn output(&self) -> &[u8] {
+  fn output(&self) -> &[u8] {
     match self {
-      Self::Success { output, .. } | Self::Reverted { output, .. } => output,
-      Self::Failed { .. } => &[],
+      Self::Success { output, .. } | Self::Reverted(output) => output,
+      Self::Failed(_) => &[],
     }
   }
 
-  pub fn error(&self) -> Option<&str> {
+  fn error(&self) -> Option<&str> {
     match self {
       Self::Success { .. } => None,
-      Self::Reverted { .. } => Some("execution reverted"),
-      Self::Failed { error, .. } => Some(error.as_str()),
-    }
-  }
-
-  pub fn revert_reason(&self) -> Option<&str> {
-    match self {
-      Self::Reverted { reason, .. } => reason.as_deref(),
-      Self::Success { .. } | Self::Failed { .. } => None,
+      Self::Reverted(_) => Some("execution reverted"),
+      Self::Failed(error) => Some(error),
     }
   }
 }
 
-/// Log emitted inside an execution frame before revert filtering.
-#[derive(Clone, Debug)]
-pub struct FrameLog {
-  pub address: Address,
-  pub topics: Vec<H256>,
-  pub data: Vec<u8>,
-  /// Ordinal position among logs and child frames inside the owning frame.
-  pub position: u64,
-}
-
-/// One node in an `ExecutionTrace`.
-#[derive(Clone, Debug)]
-pub struct TraceFrame {
-  pub space: Space,
-  pub kind: FrameKind,
-  pub from: Address,
-  pub to: Option<Address>,
-  pub value: Option<U256>,
-  pub gas: U256,
-  pub input: Vec<u8>,
-  pub outcome: FrameOutcome,
-  pub logs: Vec<FrameLog>,
-  pub children: Vec<usize>,
+#[derive(Debug)]
+struct TraceFrame {
+  kind: FrameKind,
+  from: Address,
+  to: Option<Address>,
+  value: Option<U256>,
+  gas: U256,
+  input: Vec<u8>,
+  outcome: FrameOutcome,
+  children: Vec<usize>,
 }

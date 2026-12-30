@@ -16,13 +16,13 @@ pub use prepare::{SimulationEnv, SimulationRequest};
 
 use cfx_executor::{
   executive::{
-    ChargeCollateral, ExecutionError, ExecutionOutcome, ExecutiveContext, ToRepackError,
+    ChargeCollateral, Executed, ExecutionError, ExecutionOutcome, ExecutiveContext, ToRepackError,
     TransactOptions, TransactSettings, TxDropError,
   },
   machine::Machine,
   observer::ExecutiveObserver,
 };
-use cfx_types::{Address, U256};
+use cfx_types::{Address, Space, U256};
 use cfx_vm_types::{Env, Spec};
 use primitives::{
   AccessList, SignedTransaction, block::BlockHeight, transaction::TransactionError,
@@ -30,9 +30,9 @@ use primitives::{
 use thiserror::Error;
 use xcfx_state::{State, balance::BalanceChangeError};
 
-use crate::trace::{CallTreeCollector, ExecutionTrace};
+use crate::trace::TransactionTracer;
 
-use estimation::EvaluationOutcome;
+use estimation::{EvaluatedExecution, EvaluationOutcome};
 use observer::{AccessListObserver, ExecutionObserver, ObservedExecution};
 use prepare::SimulationOptions;
 
@@ -121,32 +121,57 @@ struct SimulationContext<'a> {
 
 impl Simulation<'_> {
   /// Executes the call and returns raw EVM return data.
-  pub fn call(mut self) -> Result<Vec<u8>, SimulationError> {
-    match self.context.evaluate(&self.transaction)? {
-      EvaluationOutcome::Finished(result) => Ok(result.output),
-      EvaluationOutcome::NotExecuted(failure) | EvaluationOutcome::Failed { failure, .. } => {
-        Err(failure.into())
-      }
+  /// For eSpace calls with a sender, gas limit and price, the executor already
+  /// checks the supplied budget. Estimation headroom is not part of that budget.
+  pub fn call(self) -> Result<Vec<u8>, SimulationError> {
+    if self.transaction.space() == Space::Ethereum && self.context.options.charge_gas() {
+      let (executed, error) = self.execute_without_estimation(())?;
+      return match error {
+        None => Ok(executed.output),
+        Some(error) => Err(SimulationError::from(SimulationFailure::Execution {
+          error,
+          output: executed.output,
+          errors: None,
+        })),
+      };
     }
+    Ok(self.execute_with_estimation()?.output)
   }
 
   /// Estimates required gas limit and Core storage collateral limit.
-  pub fn estimate(mut self) -> Result<TransactionEstimate, SimulationError> {
+  pub fn estimate(self) -> Result<TransactionEstimate, SimulationError> {
+    Ok(self.execute_with_estimation()?.estimate)
+  }
+
+  /// Traces one execution using the prepared transaction and its effective environment.
+  pub fn trace_execution<Tracer: TransactionTracer>(
+    self,
+    tracer: Tracer,
+  ) -> Result<Tracer::Trace, SimulationError> {
+    let observer = tracer
+      .observer(&self.transaction.unsigned, &self.context.env)
+      .map_err(SimulationError::InvalidInput)?;
+    let (mut executed, _) = self.execute_without_estimation(observer)?;
+    Ok(Tracer::take_trace(&mut executed))
+  }
+
+  fn execute_with_estimation(mut self) -> Result<EvaluatedExecution, SimulationError> {
     match self.context.evaluate(&self.transaction)? {
-      EvaluationOutcome::Finished(result) => Ok(result.estimate),
+      EvaluationOutcome::Finished(result) => Ok(result),
       EvaluationOutcome::NotExecuted(failure) | EvaluationOutcome::Failed { failure, .. } => {
         Err(failure.into())
       }
     }
   }
 
-  /// Executes the transaction once under [`CallTreeCollector`] and returns the neutral
-  /// frame tree together with total transaction gas used.
-  pub fn trace_execution(mut self) -> Result<(ExecutionTrace, U256), SimulationError> {
+  fn execute_without_estimation(
+    mut self,
+    observer: impl ExecutiveObserver,
+  ) -> Result<(Executed, Option<ExecutionError>), SimulationError> {
     let outcome = self.context.execute_with_observer(
       &self.transaction,
       ChargeCollateral::EstimateSender,
-      CallTreeCollector::new(),
+      observer,
     )?;
 
     match outcome {
@@ -154,12 +179,8 @@ impl Simulation<'_> {
       ExecutionOutcome::NotExecutedToReconsiderPacking(error) => {
         Err(SimulationFailure::Repack(error).into())
       }
-      ExecutionOutcome::Finished(mut executed)
-      | ExecutionOutcome::ExecutionErrorBumpNonce(_, mut executed) => {
-        let tx_gas_used = executed.gas_used;
-        let trace = ExecutionTrace::take_from_executed(&mut executed);
-        Ok((trace, tx_gas_used))
-      }
+      ExecutionOutcome::Finished(executed) => Ok((executed, None)),
+      ExecutionOutcome::ExecutionErrorBumpNonce(error, executed) => Ok((executed, Some(error))),
     }
   }
 }

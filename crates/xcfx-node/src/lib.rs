@@ -32,7 +32,7 @@ pub mod query {
     CheckpointInfo, CoreBlock, CoreBlockQueryError, CoreBlockRewards, CoreBlockRewardsError,
     CoreBlockSelector, CoreBlockTrace, CoreDebugTransactions, CoreEpochReceipts, CoreEpochTrace,
     CoreReceipt, CoreTransaction, EspaceBlock, EspaceBlockReceipts, EspaceReceipt,
-    EspaceTransaction, RuntimeTraceError,
+    EspaceTransaction, GethBlockTraceEntry, GethTracer, RuntimeTraceError,
   };
 }
 

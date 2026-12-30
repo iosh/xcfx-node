@@ -1,71 +1,41 @@
-//! Neutral execution-trace collector implementing `cfx_executor::observer` traits.
+//! Call tree for Parity `trace_call` simulations.
 
 use cfx_executor::{
-  executive::Executed,
   observer::{
     AsTracer, CallTracer, CheckpointTracer, DrainTrace, InternalTransferTracer, OpcodeTracer,
     SetAuthTracer, StorageTracer, TracerTrait,
   },
   stack::{FrameResult, FrameReturn},
 };
-use cfx_types::{Address, H256, Space, U256};
+use cfx_types::{Address, Space, U256};
 use cfx_vm_types::{ActionParams, ActionValue, CallType, CreateType, Error as VmError};
 use typemap::ShareDebugMap;
 
-use super::{FrameKind, FrameLog, FrameOutcome, TraceFrame};
+use super::{FrameKind, FrameOutcome, TraceFrame};
 
-struct ExecutionTraceKey;
+pub(super) struct CallTreeKey;
 
-impl typemap::Key for ExecutionTraceKey {
-  type Value = ExecutionTrace;
+impl typemap::Key for CallTreeKey {
+  type Value = Vec<TraceFrame>;
 }
 
-/// Completed neutral frame tree produced by one transaction execution.
-#[derive(Clone, Debug, Default)]
-pub struct ExecutionTrace {
-  pub frames: Vec<TraceFrame>,
-}
-
-impl ExecutionTrace {
-  /// Extracts the trace drained into an `Executed` result.
-  pub fn take_from_executed(executed: &mut Executed) -> Self {
-    executed
-      .ext_result
-      .remove::<ExecutionTraceKey>()
-      .unwrap_or_default()
-  }
-}
-
-struct ActiveFrame {
-  index: usize,
-  next_position: u64,
-}
-
-/// Collects a neutral `ExecutionTrace` during `cfx-executor` transaction execution.
+/// Records the frames and child order of a simulated call.
 #[derive(Default)]
 pub struct CallTreeCollector {
   frames: Vec<TraceFrame>,
-  stack: Vec<ActiveFrame>,
+  stack: Vec<usize>,
 }
 
 impl CallTreeCollector {
-  pub fn new() -> Self {
-    Self::default()
-  }
-
   fn push_frame(&mut self, frame: TraceFrame) {
     let index = self.frames.len();
     self.frames.push(frame);
 
-    if let Some(parent) = self.stack.last_mut() {
-      self.frames[parent.index].children.push(index);
-      parent.next_position += 1;
+    if let Some(&parent) = self.stack.last() {
+      self.frames[parent].children.push(index);
     }
 
-    self.stack.push(ActiveFrame {
-      index,
-      next_position: 0,
-    });
+    self.stack.push(index);
   }
 
   fn finish_frame(&mut self, result: &FrameResult, is_create: bool) {
@@ -73,7 +43,7 @@ impl CallTreeCollector {
       return;
     };
 
-    let frame = &mut self.frames[active.index];
+    let frame = &mut self.frames[active];
 
     match result {
       Ok(FrameReturn {
@@ -92,27 +62,17 @@ impl CallTreeCollector {
         }
       }
       Ok(FrameReturn {
-        gas_left,
         apply_state: false,
         return_data,
         ..
       }) => {
-        let output = return_data.to_vec();
-        let reason = decode_revert_reason(&output);
-        frame.outcome = FrameOutcome::Reverted {
-          gas_used: frame.gas.saturating_sub(*gas_left),
-          output,
-          reason,
-        };
+        frame.outcome = FrameOutcome::Reverted(return_data.to_vec());
         if is_create {
           frame.to = None;
         }
       }
       Err(error) => {
-        frame.outcome = FrameOutcome::Failed {
-          gas_used: frame.gas,
-          error: vm_error_message(error),
-        };
+        frame.outcome = FrameOutcome::Failed(vm_error_message(error));
         if is_create {
           frame.to = None;
         }
@@ -129,9 +89,7 @@ impl AsTracer for CallTreeCollector {
 
 impl DrainTrace for CallTreeCollector {
   fn drain_trace(self, map: &mut ShareDebugMap) {
-    map.insert::<ExecutionTraceKey>(ExecutionTrace {
-      frames: self.frames,
-    });
+    map.insert::<CallTreeKey>(self.frames);
   }
 }
 
@@ -155,7 +113,6 @@ impl CallTracer for CallTreeCollector {
     };
 
     self.push_frame(TraceFrame {
-      space: params.space,
       kind,
       from: params.sender,
       to,
@@ -166,7 +123,6 @@ impl CallTracer for CallTreeCollector {
         gas_used: U256::zero(),
         output: Vec::new(),
       },
-      logs: Vec::new(),
       children: Vec::new(),
     });
   }
@@ -187,7 +143,6 @@ impl CallTracer for CallTreeCollector {
     };
 
     self.push_frame(TraceFrame {
-      space: params.space,
       kind,
       from: params.sender,
       to: Some(params.address),
@@ -198,7 +153,6 @@ impl CallTracer for CallTreeCollector {
         gas_used: U256::zero(),
         output: Vec::new(),
       },
-      logs: Vec::new(),
       children: Vec::new(),
     });
   }
@@ -209,31 +163,13 @@ impl CallTracer for CallTreeCollector {
 }
 
 impl OpcodeTracer for CallTreeCollector {
-  // Executor invokes `log` and `selfdestruct` unconditionally, without needing
-  // per-instruction `do_trace_opcode` stepping enabled.
-  fn log(&mut self, address: &Address, topics: &Vec<H256>, data: &[u8]) {
-    let Some(current) = self.stack.last_mut() else {
-      return;
-    };
-
-    let position = current.next_position;
-    current.next_position += 1;
-    self.frames[current.index].logs.push(FrameLog {
-      address: *address,
-      topics: topics.clone(),
-      data: data.to_vec(),
-      position,
-    });
-  }
-
-  fn selfdestruct(&mut self, space: Space, contract: &Address, target: &Address, value: U256) {
-    let Some(parent) = self.stack.last_mut() else {
+  fn selfdestruct(&mut self, _space: Space, contract: &Address, target: &Address, value: U256) {
+    let Some(&parent) = self.stack.last() else {
       return;
     };
 
     let index = self.frames.len();
     self.frames.push(TraceFrame {
-      space,
       kind: FrameKind::SelfDestruct,
       from: *contract,
       to: Some(*target),
@@ -244,12 +180,10 @@ impl OpcodeTracer for CallTreeCollector {
         gas_used: U256::zero(),
         output: Vec::new(),
       },
-      logs: Vec::new(),
       children: Vec::new(),
     });
 
-    self.frames[parent.index].children.push(index);
-    parent.next_position += 1;
+    self.frames[parent].children.push(index);
   }
 }
 
@@ -270,72 +204,4 @@ fn vm_error_message(error: &VmError) -> String {
     VmError::Reverted => "execution reverted".to_string(),
     other => other.to_string(),
   }
-}
-
-/// Decodes standard Solidity `Error(string)` and `Panic(uint256)` revert payloads
-/// for Geth `callTracer`'s `revertReason` field (unlike Core's estimate unwind
-/// string helper, which only formats `Error(string)` via `solidity_abi`).
-pub(super) fn decode_revert_reason(output: &[u8]) -> Option<String> {
-  const ERROR_SELECTOR: [u8; 4] = [0x08, 0xc3, 0x79, 0xa0];
-  const PANIC_SELECTOR: [u8; 4] = [0x4e, 0x48, 0x7b, 0x71];
-
-  if output.len() < 4 {
-    return None;
-  }
-
-  let selector = &output[..4];
-  let payload = &output[4..];
-
-  if selector == ERROR_SELECTOR {
-    return decode_abi_string(payload);
-  }
-
-  if selector == PANIC_SELECTOR && payload.len() >= 32 {
-    let code = U256::from_big_endian(&payload[..32]);
-    return Some(panic_reason(code));
-  }
-
-  None
-}
-
-fn decode_abi_string(payload: &[u8]) -> Option<String> {
-  if payload.len() < 64 {
-    return None;
-  }
-
-  let offset = usize::try_from(U256::from_big_endian(&payload[..32])).ok()?;
-  let len_end = offset.checked_add(32)?;
-  if len_end > payload.len() {
-    return None;
-  }
-
-  let len = usize::try_from(U256::from_big_endian(&payload[offset..len_end])).ok()?;
-  let data_end = len_end.checked_add(len)?;
-  if data_end > payload.len() {
-    return None;
-  }
-
-  String::from_utf8(payload[len_end..data_end].to_vec()).ok()
-}
-
-fn panic_reason(code: U256) -> String {
-  if code > U256::from(u64::MAX) {
-    return format!("panic: {code:#x}");
-  }
-
-  let description = match code.as_u64() {
-    0x00 => "generic panic",
-    0x01 => "assertion failed",
-    0x11 => "arithmetic underflow or overflow",
-    0x12 => "division or modulo by zero",
-    0x21 => "enum conversion out of bounds",
-    0x22 => "incorrectly encoded storage byte array",
-    0x31 => "pop on empty array",
-    0x32 => "array index out of bounds",
-    0x41 => "out of memory",
-    0x51 => "zero-initialized variable of internal function type",
-    other => return format!("panic: 0x{other:x}"),
-  };
-
-  format!("panic: {description} (0x{:02x})", code.as_u64())
 }

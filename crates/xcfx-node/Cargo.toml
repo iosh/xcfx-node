@@ -32,11 +32,13 @@ cfxcore-pow.workspace = true
 cfxkey.workspace = true
 diem-crypto.workspace = true
 diem-types.workspace = true
+geth-tracer.workspace = true
 pow-types.workspace = true
 primitives.workspace = true
 solidity-abi.workspace = true
 
 alloy-dyn-abi.workspace = true
+alloy-rpc-types-trace.workspace = true
 coins-bip32.workspace = true
 coins-bip39.workspace = true
 flate2.workspace = true

@@ -1,29 +1,130 @@
-//! On-demand transaction, block, and epoch tracing over retained local history.
+//! Transaction observers and on-demand tracing over retained local history.
 
-use cfx_execute_helper::exec_tracer::recover_phantom_traces;
+use std::sync::Arc;
+
+use alloy_rpc_types_trace::geth::{CallConfig, GethDebugTracingOptions, GethTrace, NoopFrame};
+use cfx_execute_helper::{
+  exec_tracer::{ExecTraceKey, recover_phantom_traces},
+  observer::Observer,
+};
+use cfx_executor::{executive::Executed, machine::Machine};
 use cfx_parity_trace_types::{
   ExecTrace, LocalizedTrace as CoreLocalizedTrace, TraceFilter, TransactionExecTraces,
 };
 use cfx_rpc_common_impl::trace::into_eth_localized_traces;
 use cfx_rpc_eth_types::trace::LocalizedTrace as EspaceLocalizedTrace;
 use cfx_types::{H256, Space};
-use primitives::block::BlockHeight;
+use cfx_vm_types::Env;
+use geth_tracer::{GethTraceKey, TxExecContext};
+use primitives::{Transaction, block::BlockHeight};
+use serde::Serialize;
 use thiserror::Error;
+use xcfx_execution::trace::TransactionTracer;
 
 use crate::{
   chain::{
     AppliedStateControls, EpochRecord, EspaceBlockView, EspaceTransactionRef, EspaceTransactionView,
   },
   execution::{
-    EpochExecutionContext, GethTransactionTrace, ReplayTarget, ReplayedTransaction,
-    TransactionTrace, replay_epoch_traces,
+    EpochExecutionContext, ReplayError, ReplayTarget, ReplayedTransaction, replay_epoch_traces,
   },
   state::StateError,
   state_overlay::StateControlPreparationError,
 };
-use xcfx_execution::trace::geth::{BlockTraceResult, GethTraceOutput, GethTracer};
 
 use super::{EpochSelector, EspaceBlockSelector, NodeRuntime, query::EspaceBlockTarget};
+
+/// Built-in tracers supported by the eSpace `debug_trace*` methods.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GethTracer {
+  /// Collect a call tree with Conflux's `onlyTopCall` and `withLog` options.
+  Call { only_top_call: bool, with_log: bool },
+  /// Count four-byte selectors by trailing input length.
+  FourByte,
+  /// Return an empty object without executing the transaction.
+  Noop,
+}
+
+/// One original eSpace transaction in a Geth block trace.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GethBlockTraceEntry {
+  /// Hash of the original eSpace transaction.
+  pub tx_hash: H256,
+  /// Trace produced for this transaction, including VM failures.
+  pub result: GethTrace,
+}
+
+pub(super) struct PreparedGethTracer<'a> {
+  machine: &'a Arc<Machine>,
+  options: GethDebugTracingOptions,
+}
+
+impl GethTracer {
+  pub(super) fn prepare(self, machine: &Arc<Machine>) -> Option<PreparedGethTracer<'_>> {
+    let options = match self {
+      Self::Call {
+        only_top_call,
+        with_log,
+      } => GethDebugTracingOptions::call_tracer(CallConfig {
+        only_top_call: Some(only_top_call),
+        with_log: Some(with_log),
+      }),
+      Self::FourByte => GethDebugTracingOptions::four_byte_tracer(),
+      Self::Noop => return None,
+    };
+    Some(PreparedGethTracer { machine, options })
+  }
+}
+
+impl TransactionTracer for PreparedGethTracer<'_> {
+  type Observer = Observer;
+  type Trace = GethTrace;
+
+  fn observer(&self, transaction: &Transaction, env: &Env) -> Result<Self::Observer, String> {
+    let tx_gas_limit = u64::try_from(*transaction.gas()).map_err(|_| {
+      format!(
+        "transaction gas exceeds the Geth tracer limit of {}",
+        u64::MAX
+      )
+    })?;
+    Ok(Observer::geth_tracer(
+      TxExecContext {
+        tx_gas_limit,
+        block_height: env.epoch_height,
+        block_number: env.number,
+      },
+      Arc::clone(self.machine),
+      self.options.clone(),
+    ))
+  }
+
+  fn take_trace(executed: &mut Executed) -> Self::Trace {
+    executed
+      .ext_result
+      .remove::<GethTraceKey>()
+      .expect("the Geth observer must store its trace")
+  }
+}
+
+struct ActionTracer;
+
+impl TransactionTracer for ActionTracer {
+  type Observer = Observer;
+  type Trace = TransactionExecTraces;
+
+  fn observer(&self, _: &Transaction, _: &Env) -> Result<Self::Observer, String> {
+    Ok(Observer::with_tracing())
+  }
+
+  fn take_trace(executed: &mut Executed) -> Self::Trace {
+    executed
+      .ext_result
+      .remove::<ExecTraceKey>()
+      .expect("the action observer must store its trace")
+      .into()
+  }
+}
 
 /// Core actions grouped by transaction in one block of the selected history.
 pub struct CoreBlockTrace {
@@ -153,10 +254,10 @@ impl NodeRuntime {
     &self,
     tx_hash: H256,
     tracer: GethTracer,
-  ) -> Result<GethTraceOutput, RuntimeTraceError> {
-    if matches!(tracer, GethTracer::Noop) {
-      return Ok(GethTraceOutput::Noop);
-    }
+  ) -> Result<GethTrace, RuntimeTraceError> {
+    let Some(tracer) = tracer.prepare(self.chain_spec.machine()) else {
+      return Ok(GethTrace::NoopTracer(NoopFrame::default()));
+    };
 
     let view = self
       .local_espace_transaction_for_trace(tx_hash)?
@@ -169,18 +270,15 @@ impl NodeRuntime {
     let epoch = view.block().epoch_record();
     self.check_geth_trace_height(epoch.epoch_height())?;
     let entry = self
-      .replay_local_epoch::<GethTransactionTrace>(
+      .replay_local_epoch(
         epoch,
         ReplayTarget::Transaction(view.source_position()),
+        tracer,
       )?
       .pop()
       .ok_or(RuntimeTraceError::TransactionNotFound)?;
 
-    Ok(GethTraceOutput::from_execution(
-      &entry.trace.call_tree,
-      entry.trace.tx_gas_used,
-      tracer,
-    ))
+    Ok(entry.trace)
   }
 
   /// Traces the original eSpace transactions in a visible epoch. Any block in
@@ -189,7 +287,7 @@ impl NodeRuntime {
     &self,
     selector: EspaceBlockSelector,
     tracer: GethTracer,
-  ) -> Result<Vec<BlockTraceResult>, RuntimeTraceError> {
+  ) -> Result<Vec<GethBlockTraceEntry>, RuntimeTraceError> {
     let height = self.geth_trace_block_height(selector)?;
     if height == 0 {
       return Ok(Vec::new());
@@ -200,7 +298,7 @@ impl NodeRuntime {
       .history
       .epoch_at_height(height)
       .ok_or(RuntimeTraceError::BlockNotFound)?;
-    if matches!(tracer, GethTracer::Noop) {
+    let Some(tracer) = tracer.prepare(self.chain_spec.machine()) else {
       let artifacts = epoch
         .artifacts()
         .expect("a visible local trace epoch must retain its execution artifacts");
@@ -209,29 +307,24 @@ impl NodeRuntime {
         artifacts
           .espace_transactions()
           .filter_map(|transaction| match transaction {
-            EspaceTransactionRef::Original(original) => Some(BlockTraceResult {
+            EspaceTransactionRef::Original(original) => Some(GethBlockTraceEntry {
               tx_hash: original.hash(),
-              result: GethTraceOutput::Noop,
+              result: GethTrace::NoopTracer(NoopFrame::default()),
             }),
             EspaceTransactionRef::Phantom(_) => None,
           })
           .collect(),
       );
-    }
+    };
 
-    let replayed =
-      self.replay_local_epoch::<GethTransactionTrace>(epoch, ReplayTarget::EspaceOriginals)?;
+    let replayed = self.replay_local_epoch(epoch, ReplayTarget::EspaceOriginals, tracer)?;
 
     Ok(
       replayed
         .into_iter()
-        .map(|entry| BlockTraceResult {
+        .map(|entry| GethBlockTraceEntry {
           tx_hash: entry.transaction().hash(),
-          result: GethTraceOutput::from_execution(
-            &entry.trace.call_tree,
-            entry.trace.tx_gas_used,
-            tracer,
-          ),
+          result: entry.trace,
         })
         .collect(),
     )
@@ -248,8 +341,11 @@ impl NodeRuntime {
 
     let block = view.block();
     let source = view.source_position();
-    let replayed =
-      self.replay_local_epoch(block.epoch_record(), ReplayTarget::Transaction(source))?;
+    let replayed = self.replay_local_epoch(
+      block.epoch_record(),
+      ReplayTarget::Transaction(source),
+      ActionTracer,
+    )?;
     localize_espace_parity_traces(
       replayed,
       block.transactions_for_source(source),
@@ -269,8 +365,11 @@ impl NodeRuntime {
     if block.epoch_height() == 0 {
       return Ok(Some(Vec::new()));
     }
-    let replayed =
-      self.replay_local_epoch(block.epoch_record(), ReplayTarget::EspaceProjectionSources)?;
+    let replayed = self.replay_local_epoch(
+      block.epoch_record(),
+      ReplayTarget::EspaceProjectionSources,
+      ActionTracer,
+    )?;
     localize_espace_parity_traces(replayed, block.transactions(), None).map(Some)
   }
 
@@ -298,7 +397,7 @@ impl NodeRuntime {
     };
     let epoch = mined.block().epoch_record();
     let Some(entry) = self
-      .replay_local_epoch(epoch, ReplayTarget::Transaction(position))?
+      .replay_local_epoch(epoch, ReplayTarget::Transaction(position), ActionTracer)?
       .pop()
     else {
       return Ok(None);
@@ -332,9 +431,10 @@ impl NodeRuntime {
       .map(|hash| (hash, TransactionExecTraces(Vec::new())))
       .collect::<Vec<_>>();
     if !transaction_traces.is_empty() {
-      let replayed = self.replay_local_epoch::<TransactionExecTraces>(
+      let replayed = self.replay_local_epoch(
         block.epoch_record(),
         ReplayTarget::CoreBlock(block_index),
+        ActionTracer,
       )?;
       for entry in replayed {
         let (_, actions) = &mut transaction_traces[entry.core_transaction_index()];
@@ -360,7 +460,7 @@ impl NodeRuntime {
       return Ok(None);
     };
     let epoch = block.epoch_record();
-    let replayed = self.replay_local_epoch(epoch, ReplayTarget::AllTransactions)?;
+    let replayed = self.replay_local_epoch(epoch, ReplayTarget::AllTransactions, ActionTracer)?;
     let mut phantom_sources = block.phantom_sources().peekable();
     let mut core_traces = Vec::new();
     let mut espace_sources = Vec::new();
@@ -453,11 +553,12 @@ impl NodeRuntime {
     Ok(())
   }
 
-  fn replay_local_epoch<'a, Trace: TransactionTrace>(
+  fn replay_local_epoch<'a, Tracer: TransactionTracer>(
     &self,
     epoch: &'a EpochRecord,
     target: ReplayTarget,
-  ) -> Result<Vec<ReplayedTransaction<'a, Trace>>, RuntimeTraceError> {
+    tracer: Tracer,
+  ) -> Result<Vec<ReplayedTransaction<'a, Tracer::Trace>>, RuntimeTraceError> {
     let height = epoch.epoch_height();
     let artifacts = epoch.artifacts().ok_or_else(|| {
       RuntimeTraceError::Unavailable(format!("epoch {height} has no local execution artifacts"))
@@ -520,7 +621,11 @@ impl NodeRuntime {
       },
       artifacts,
       target,
+      tracer,
     )
-    .map_err(RuntimeTraceError::State)
+    .map_err(|error| match error {
+      ReplayError::State(error) => RuntimeTraceError::State(error),
+      ReplayError::Unavailable(reason) => RuntimeTraceError::Unavailable(reason),
+    })
   }
 }

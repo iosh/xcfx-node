@@ -1,10 +1,16 @@
 //! eSpace Parity `trace_call` results built from a simulated call tree.
 
+use cfx_executor::executive::Executed;
 use cfx_rpc_eth_types::Bytes;
 use cfx_types::{Address, U256};
+use cfx_vm_types::Env;
+use primitives::Transaction;
 use serde::Serialize;
 
-use super::{ExecutionTrace, FrameKind, TraceFrame};
+use super::{
+  FrameKind, TraceFrame, TransactionTracer,
+  collector::{CallTreeCollector, CallTreeKey},
+};
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,23 +93,30 @@ pub struct EspaceTraceCallResults {
   pub trace: Vec<EspaceTrace>,
 }
 
-/// Formats a neutral `ExecutionTrace` into eSpace `trace_call` output.
-pub fn espace_trace_call(trace: &ExecutionTrace) -> EspaceTraceCallResults {
-  let output = trace
-    .frames
-    .first()
-    .map(|root| Bytes::new(root.outcome.output().to_vec()))
-    .unwrap_or_default();
+/// Traces one simulated eSpace call for `trace_call`.
+pub struct ParityCallTracer;
 
-  let mut entries = Vec::new();
-  if !trace.frames.is_empty() {
-    let mut path = Vec::new();
-    collect_trace_call_frames(&trace.frames, 0, &mut path, &mut entries);
+impl TransactionTracer for ParityCallTracer {
+  type Observer = CallTreeCollector;
+  type Trace = EspaceTraceCallResults;
+
+  fn observer(&self, _: &Transaction, _: &Env) -> Result<Self::Observer, String> {
+    Ok(CallTreeCollector::default())
   }
 
-  EspaceTraceCallResults {
-    output,
-    trace: entries,
+  fn take_trace(executed: &mut Executed) -> Self::Trace {
+    let frames = executed
+      .ext_result
+      .remove::<CallTreeKey>()
+      .expect("the call tree observer must store its frames");
+    let mut trace = Vec::with_capacity(frames.len());
+    let output = if let Some(root) = frames.first() {
+      collect_trace_call_frames(&frames, 0, &mut Vec::new(), &mut trace);
+      Bytes::new(root.outcome.output().to_vec())
+    } else {
+      Bytes::default()
+    };
+    EspaceTraceCallResults { output, trace }
   }
 }
 
@@ -163,10 +176,10 @@ fn espace_action_and_result(
         input: Bytes::new(frame.input.clone()),
         call_type,
       });
-      let result = (!frame.outcome.is_reverted()).then(|| {
+      let result = frame.outcome.success().map(|(gas_used, output)| {
         EspaceTraceResult::Call(EspaceCallResult {
-          gas_used: frame.outcome.gas_used(),
-          output: Bytes::new(frame.outcome.output().to_vec()),
+          gas_used,
+          output: Bytes::new(output.to_vec()),
         })
       });
       ("call", action, result)
@@ -179,10 +192,10 @@ fn espace_action_and_result(
         init: Bytes::new(frame.input.clone()),
         create_type,
       });
-      let result = (!frame.outcome.is_reverted()).then(|| {
+      let result = frame.outcome.success().map(|(gas_used, output)| {
         EspaceTraceResult::Create(EspaceCreateResult {
-          gas_used: frame.outcome.gas_used(),
-          code: Bytes::new(frame.outcome.output().to_vec()),
+          gas_used,
+          code: Bytes::new(output.to_vec()),
           address: frame.to.unwrap_or_default(),
         })
       });

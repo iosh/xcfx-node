@@ -7687,6 +7687,7 @@ name = "xcfx-node"
 version = "0.0.0"
 dependencies = [
  "alloy-dyn-abi",
+ "alloy-rpc-types-trace",
  "cfx-addr",
  "cfx-execute-helper",
  "cfx-executor",
@@ -7708,6 +7709,7 @@ dependencies = [
  "diem-crypto",
  "diem-types",
  "flate2",
+ "geth-tracer",
  "hex-literal",
  "imbl",
  "keccak-hash",

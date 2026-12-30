@@ -5,10 +5,9 @@ use xcfx_state::AccountNonce;
 
 use primitives::{Block, BlockHeaderBuilder, BlockNumber, BlockReceipts};
 
-use cfx_execute_helper::{exec_tracer::ExecTraceKey, observer::Observer as ParityObserver};
 use cfx_executor::{
   epoch_execution::{before_block_execution, before_epoch_execution},
-  executive::{Executed, ExecutionOutcome, ExecutiveContext, TransactOptions, TransactSettings},
+  executive::{ExecutionOutcome, ExecutiveContext, TransactOptions, TransactSettings},
   internal_contract::{block_hash_slot, epoch_hash_slot},
   machine::Machine,
   observer::ExecutiveObserver,
@@ -16,7 +15,6 @@ use cfx_executor::{
 use xcfx_state::State;
 
 use cfx_parameters::consensus::TRANSACTION_DEFAULT_EPOCH_BOUND;
-use cfx_parity_trace_types::TransactionExecTraces;
 use cfx_types::{H256, Space, SpaceMap, U256};
 use cfx_vm_types::{Env, Spec};
 use primitives::block::BlockHeight;
@@ -31,10 +29,7 @@ use crate::{
   rewards::{PendingRewardSettlement, RewardSettlementError, SettledEpochReward},
   state::{CommittedStateVersion, StateCandidate, StateError, StateResult, StateVersion},
 };
-use xcfx_execution::{
-  runtime_transaction::RuntimeTransaction,
-  trace::{CallTreeCollector, ExecutionTrace},
-};
+use xcfx_execution::{runtime_transaction::RuntimeTransaction, trace::TransactionTracer};
 use xcfx_fork::base::ExecutionCommitment;
 
 /// State-vote validity within the controlled, blame-zero local graph.
@@ -483,12 +478,12 @@ pub(crate) enum ReplayTarget {
   AllTransactions,
 }
 
-/// Pairs an observer with the result it stores in `Executed`.
-pub(crate) trait TransactionTrace {
-  type Observer: ExecutiveObserver;
-
-  fn observer() -> Self::Observer;
-  fn take_from_executed(executed: &mut Executed) -> Self;
+#[derive(Debug, Error)]
+pub(crate) enum ReplayError {
+  #[error(transparent)]
+  State(#[from] StateError),
+  #[error("{0}")]
+  Unavailable(String),
 }
 
 #[derive(Clone)]
@@ -511,49 +506,13 @@ impl<'a, Trace> ReplayedTransaction<'a, Trace> {
   }
 }
 
-impl TransactionTrace for TransactionExecTraces {
-  type Observer = ParityObserver;
-
-  fn observer() -> Self::Observer {
-    ParityObserver::with_tracing()
-  }
-
-  fn take_from_executed(executed: &mut Executed) -> Self {
-    executed
-      .ext_result
-      .remove::<ExecTraceKey>()
-      .unwrap_or_default()
-      .into()
-  }
-}
-
-pub(crate) struct GethTransactionTrace {
-  /// Total transaction gas used (including intrinsic gas) for Geth `callTracer`.
-  pub(crate) tx_gas_used: U256,
-  pub(crate) call_tree: ExecutionTrace,
-}
-
-impl TransactionTrace for GethTransactionTrace {
-  type Observer = CallTreeCollector;
-
-  fn observer() -> Self::Observer {
-    CallTreeCollector::new()
-  }
-
-  fn take_from_executed(executed: &mut Executed) -> Self {
-    Self {
-      tx_gas_used: executed.gas_used,
-      call_tree: ExecutionTrace::take_from_executed(executed),
-    }
-  }
-}
-
 /// Both Spaces must run in the original order even when only one is observed.
-pub(crate) fn replay_epoch_traces<'a, Trace: TransactionTrace>(
+pub(crate) fn replay_epoch_traces<'a, Tracer: TransactionTracer>(
   ctx: EpochExecutionContext<'_>,
   artifacts: &'a EpochArtifacts,
   target: ReplayTarget,
-) -> StateResult<Vec<ReplayedTransaction<'a, Trace>>> {
+  tracer: Tracer,
+) -> Result<Vec<ReplayedTransaction<'a, Tracer::Trace>>, ReplayError> {
   let ordered_blocks = artifacts.ordered_blocks();
   let mut projection_sources = artifacts.espace_projection_sources().peekable();
   let pivot = ordered_blocks
@@ -583,7 +542,8 @@ pub(crate) fn replay_epoch_traces<'a, Trace: TransactionTrace>(
       ctx.machine,
       block_number,
       protocol_block(runtime_block).as_ref(),
-    )?;
+    )
+    .map_err(StateError::from)?;
 
     let mut env =
       epoch_params.block_env(ctx.machine, block_number, runtime_block.header(), last_hash);
@@ -606,13 +566,16 @@ pub(crate) fn replay_epoch_traces<'a, Trace: TransactionTrace>(
         ReplayTarget::AllTransactions => true,
       };
       let outcome = if should_trace {
+        let observer = tracer
+          .observer(transaction.transaction(), &env)
+          .map_err(ReplayError::Unavailable)?;
         execute_runtime_transaction_with_observer(
           &mut state,
           &env,
           ctx.machine,
           &spec,
           transaction,
-          Trace::observer(),
+          observer,
         )?
       } else {
         execute_runtime_transaction(&mut state, &env, ctx.machine, &spec, transaction)?
@@ -622,13 +585,11 @@ pub(crate) fn replay_epoch_traces<'a, Trace: TransactionTrace>(
       env.accumulated_gas_used += outcome.gas_used();
 
       if should_trace {
-        if let ExecutionOutcome::Finished(mut executed)
-        | ExecutionOutcome::ExecutionErrorBumpNonce(_, mut executed) = outcome
-        {
+        if let Some(mut executed) = outcome.try_into_executed() {
           results.push(ReplayedTransaction {
             position,
             block: epoch_block,
-            trace: Trace::take_from_executed(&mut executed),
+            trace: Tracer::take_trace(&mut executed),
           });
         }
 
