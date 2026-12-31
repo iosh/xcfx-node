@@ -246,6 +246,11 @@ async fn core_epoch_trace_preserves_block_local_and_projected_positions() {
   core("xcfx_mine", json!([4])).await;
   let parent = &core("cfx_getBestBlockHash", json!([])).await["result"];
   let recipient = "0x1111111111111111111111111111111111111111";
+  let child = "0x2222222222222222222222222222222222222222";
+  let call_child = format!("0x6020600060006000600073{}5af15060206000f3", &child[2..]);
+  espace("xcfx_setCode", json!([child, "0x602a60005260206000f3"])).await;
+  espace("xcfx_setCode", json!([recipient, call_child])).await;
+  let account = &core("cfx_accounts", json!([])).await["result"][0];
   let transfer_evm = |nonce| {
     json!({
       "to": CROSS_SPACE_CALL, "nonce": nonce,
@@ -260,12 +265,17 @@ async fn core_epoch_trace_preserves_block_local_and_projected_positions() {
   .await;
   let side = &core(
     "xcfx_createBlock",
-    json!([{ "parent": parent, "transactions": [transfer_evm("0x0"), reverted_creation["result"]] }]),
+    json!([{
+      "parent": parent,
+      "transactions": [
+        transfer_evm("0x0"), reverted_creation["result"], {"to": account, "nonce": "0x1"}
+      ]
+    }]),
   )
   .await["result"];
   let pivot = &core(
     "xcfx_createBlock",
-    json!([{ "parent": parent, "referees": [side], "transactions": [transfer_evm("0x1")] }]),
+    json!([{ "parent": parent, "referees": [side], "transactions": [transfer_evm("0x2")] }]),
   )
   .await["result"];
   core("xcfx_setPivot", json!([pivot])).await;
@@ -276,34 +286,48 @@ async fn core_epoch_trace_preserves_block_local_and_projected_positions() {
     .expect("eSpace transaction hashes");
   let response = espace("trace_block", json!([pivot])).await;
   let traces = response["result"].as_array().expect("eSpace block traces");
+  let groups = traces
+    .chunk_by(|left, right| left["transactionPosition"] == right["transactionPosition"])
+    .collect::<Vec<_>>();
   let [
-    side_funding,
-    side_transfer,
-    creation,
-    pivot_funding,
-    pivot_transfer,
-  ] = traces.as_slice()
+    [side_funding],
+    [side_transfer, side_child],
+    [creation],
+    [pivot_funding],
+    [pivot_transfer, pivot_child],
+  ] = groups.as_slice()
   else {
-    panic!("expected a creation between two pairs of phantom calls: {traces:?}");
+    panic!("expected a creation between two nested cross-space calls: {traces:?}");
   };
   assert_eq!(creation["error"], "Reverted");
   assert_eq!(creation["result"]["code"], "0x2a");
-  for (index, trace) in traces.iter().enumerate() {
-    assert_eq!(trace["transactionPosition"], index);
-    assert_eq!(trace["transactionHash"], hashes[index]);
+  assert_eq!(hashes.len(), groups.len());
+  for (index, &frames) in groups.iter().enumerate() {
+    for trace in frames {
+      assert_eq!(trace["transactionPosition"], index);
+      assert_eq!(trace["transactionHash"], hashes[index]);
+    }
     let single = espace("trace_transaction", json!([hashes[index]])).await;
-    assert_eq!(single["result"], json!([trace]));
+    assert_eq!(single["result"], json!(frames));
   }
 
   let epoch = &core("trace_epoch", json!(["latest_mined"])).await["result"];
   assert_eq!(epoch["ethTraces"], response["result"]);
   let mut core_traces = Vec::new();
-  for (block_hash, funding, transfer) in [
-    (side, side_funding, side_transfer),
-    (pivot, pivot_funding, pivot_transfer),
+  for (block_hash, funding, transfer, nested_call) in [
+    (side, side_funding, side_transfer, side_child),
+    (pivot, pivot_funding, pivot_transfer, pivot_child),
   ] {
     assert_eq!(funding["action"]["from"], json!(cfx_types::Address::zero()));
     assert_eq!(transfer["action"]["to"], recipient);
+    assert_eq!(transfer["traceAddress"], json!([]));
+    assert_eq!(nested_call["action"]["to"], child);
+    assert_eq!(nested_call["traceAddress"], json!([0]));
+    assert_eq!(nested_call["result"]["output"], format!("0x{:064x}", 42));
+    assert_eq!(
+      transfer["result"]["output"],
+      nested_call["result"]["output"]
+    );
     let mirror = transfer["action"]["from"].as_str().expect("mapped caller");
     let block = core("cfx_getBlockByHash", json!([block_hash, false])).await;
     let hash = &block["result"]["transactions"][0];
@@ -322,6 +346,13 @@ async fn core_epoch_trace_preserves_block_local_and_projected_positions() {
       json!({ (mirror): call["action"]["from"] })
     );
     core_traces.extend_from_slice(actions);
+    if block_hash == side {
+      let ordinary = &block["result"]["transactions"][1];
+      let source = core("trace_transaction", json!([ordinary])).await;
+      let actions = source["result"].as_array().expect("ordinary transfer");
+      assert_eq!(actions[0]["transactionPosition"], "0x1");
+      core_traces.extend_from_slice(actions);
+    }
   }
   assert_eq!(epoch["cfxTraces"], Value::Array(core_traces));
   close_service(service).await;

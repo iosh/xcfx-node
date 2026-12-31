@@ -486,7 +486,6 @@ pub(crate) enum ReplayError {
   Unavailable(String),
 }
 
-#[derive(Clone)]
 pub(crate) struct ReplayedTransaction<'a, Trace> {
   pub(crate) position: EpochTransactionIndex,
   pub(crate) block: &'a EpochBlock,

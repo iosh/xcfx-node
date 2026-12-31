@@ -2,7 +2,7 @@
 
 mod phantom;
 
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use cfx_executor::machine::Machine;
 use cfx_types::{AddressSpaceUtil, Bloom, H256, Space, U256};
@@ -218,13 +218,6 @@ impl EspaceProjection {
     Ok(projection)
   }
 
-  fn first_per_source(&self) -> impl Iterator<Item = &ProjectedTransaction> {
-    self
-      .transactions
-      .chunk_by(|left, right| left.source == right.source)
-      .map(|group| &group[0])
-  }
-
   pub(super) fn transactions<'a>(
     &'a self,
     artifacts: &'a EpochArtifacts,
@@ -241,7 +234,11 @@ impl EpochArtifacts {
   pub(crate) fn espace_projection_sources(
     &self,
   ) -> impl Iterator<Item = EpochTransactionIndex> + '_ {
-    self.espace.first_per_source().map(|entry| entry.source)
+    self
+      .espace
+      .transactions
+      .chunk_by(|left, right| left.source == right.source)
+      .map(|group| group[0].source)
   }
 }
 
@@ -315,27 +312,6 @@ impl EspaceBlockView {
         transaction_index,
       }
     })
-  }
-
-  pub(crate) fn phantom_sources(&self) -> impl Iterator<Item = EpochTransactionIndex> + '_ {
-    self
-      .artifacts()
-      .espace
-      .first_per_source()
-      .filter_map(|entry| {
-        matches!(entry.execution, ProjectedExecution::Phantom(_)).then_some(entry.source)
-      })
-  }
-
-  /// All entries produced by one execution are contiguous in the eSpace block.
-  pub(crate) fn transactions_for_source(
-    &self,
-    source: EpochTransactionIndex,
-  ) -> impl ExactSizeIterator<Item = EspaceTransactionView> + '_ {
-    let transactions = &self.artifacts().espace.transactions;
-    let start = transactions.partition_point(|entry| entry.source < source);
-    let end = transactions.partition_point(|entry| entry.source <= source);
-    self.transactions().skip(start).take(end - start)
   }
 }
 
@@ -431,6 +407,16 @@ impl EspaceTransactionView {
   /// Position of the original eSpace transaction or the Core transaction behind a phantom.
   pub(crate) fn source_position(&self) -> EpochTransactionIndex {
     self.projected().source
+  }
+
+  /// All entries produced by one execution are contiguous in the eSpace block.
+  pub(crate) fn source_range(&self) -> Range<usize> {
+    let entries = &self.block.artifacts().espace.transactions;
+    let source = self.source_position();
+    let (before, from_here) = entries.split_at(self.transaction_index);
+    let start = before.partition_point(|entry| entry.source < source);
+    let end = self.transaction_index + from_here.partition_point(|entry| entry.source == source);
+    start..end
   }
 
   pub fn hash(&self) -> H256 {

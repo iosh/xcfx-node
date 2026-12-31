@@ -198,53 +198,30 @@ fn localize_core_actions(
   }))
 }
 
-/// Match the entire source group even when only one phantom transaction was requested.
-fn localize_espace_parity_traces(
-  replayed: Vec<ReplayedTransaction<'_, TransactionExecTraces>>,
-  mut projected: impl Iterator<Item = EspaceTransactionView>,
-  requested_index: Option<usize>,
-) -> Result<Vec<EspaceLocalizedTrace>, RuntimeTraceError> {
-  let mismatch = || {
-    RuntimeTraceError::Unavailable("eSpace traces do not match the projected transactions".into())
-  };
-  let mut traces = Vec::new();
-  for entry in replayed {
-    let source = entry.transaction();
-    let phantom_traces;
-    let traces_by_transaction = match source.space() {
-      Space::Ethereum => std::slice::from_ref(&entry.trace),
-      Space::Native => {
-        phantom_traces = recover_phantom_traces(entry.trace, source.hash())
-          .map_err(RuntimeTraceError::Unavailable)?;
-        phantom_traces.as_slice()
-      }
-    };
-    for actions in traces_by_transaction {
-      let transaction = projected
-        .next()
-        .filter(|view| view.source_position() == entry.position)
-        .ok_or_else(mismatch)?;
-      let index = transaction.transaction_index();
-      if requested_index.is_some_and(|requested| requested != index) {
-        continue;
-      }
-      let block = transaction.block();
-      traces.extend(
-        into_eth_localized_traces(
-          &actions.0,
-          block.epoch_height(),
-          block.hash(),
-          transaction.hash(),
-          index,
-        )
-        .map_err(RuntimeTraceError::Unavailable)?,
-      );
+enum ProjectedTraceRequest<'a> {
+  Transaction(&'a EspaceTransactionView),
+  Block(&'a EspaceBlockView),
+  CoreEpoch {
+    block: &'a EspaceBlockView,
+    core_traces: &'a mut Vec<CoreLocalizedTrace>,
+  },
+}
+
+impl<'a> ProjectedTraceRequest<'a> {
+  fn replay_target(&self) -> (&'a EspaceBlockView, ReplayTarget) {
+    match self {
+      Self::Transaction(view) => (
+        view.block(),
+        ReplayTarget::Transaction(view.source_position()),
+      ),
+      Self::Block(block) => (block, ReplayTarget::EspaceProjectionSources),
+      Self::CoreEpoch { block, .. } => (block, ReplayTarget::AllTransactions),
     }
   }
-  if projected.next().is_some() {
-    return Err(mismatch());
-  }
-  Ok(traces)
+}
+
+fn projection_mismatch() -> RuntimeTraceError {
+  RuntimeTraceError::Unavailable("eSpace traces do not match the projected transactions".into())
 }
 
 impl NodeRuntime {
@@ -339,19 +316,9 @@ impl NodeRuntime {
       return Ok(None);
     };
 
-    let block = view.block();
-    let source = view.source_position();
-    let replayed = self.replay_local_epoch(
-      block.epoch_record(),
-      ReplayTarget::Transaction(source),
-      ActionTracer,
-    )?;
-    localize_espace_parity_traces(
-      replayed,
-      block.transactions_for_source(source),
-      Some(view.transaction_index()),
-    )
-    .map(Some)
+    self
+      .replay_projected_traces(ProjectedTraceRequest::Transaction(&view))
+      .map(Some)
   }
 
   /// Returns Parity traces in the same order as the eSpace block's transactions.
@@ -365,12 +332,9 @@ impl NodeRuntime {
     if block.epoch_height() == 0 {
       return Ok(Some(Vec::new()));
     }
-    let replayed = self.replay_local_epoch(
-      block.epoch_record(),
-      ReplayTarget::EspaceProjectionSources,
-      ActionTracer,
-    )?;
-    localize_espace_parity_traces(replayed, block.transactions(), None).map(Some)
+    self
+      .replay_projected_traces(ProjectedTraceRequest::Block(&block))
+      .map(Some)
   }
 
   /// Replays through the original execution position, not the Native-only RPC position.
@@ -459,28 +423,91 @@ impl NodeRuntime {
     else {
       return Ok(None);
     };
-    let epoch = block.epoch_record();
-    let replayed = self.replay_local_epoch(epoch, ReplayTarget::AllTransactions, ActionTracer)?;
-    let mut phantom_sources = block.phantom_sources().peekable();
     let mut core_traces = Vec::new();
-    let mut espace_sources = Vec::new();
-    for entry in replayed {
-      match entry.transaction().space() {
-        Space::Native => {
-          if phantom_sources.next_if_eq(&entry.position).is_some() {
-            espace_sources.push(entry.clone());
-          }
-          core_traces.extend(localize_core_actions(epoch, entry)?);
-        }
-        Space::Ethereum => espace_sources.push(entry),
-      }
-    }
-
-    let espace_traces = localize_espace_parity_traces(espace_sources, block.transactions(), None)?;
+    let espace_traces = self.replay_projected_traces(ProjectedTraceRequest::CoreEpoch {
+      block: &block,
+      core_traces: &mut core_traces,
+    })?;
     Ok(Some(CoreEpochTrace {
       core_traces,
       espace_traces,
     }))
+  }
+
+  /// Match the entire source group even when only one phantom transaction was requested.
+  fn replay_projected_traces(
+    &self,
+    mut request: ProjectedTraceRequest<'_>,
+  ) -> Result<Vec<EspaceLocalizedTrace>, RuntimeTraceError> {
+    let (block, target) = request.replay_target();
+    let epoch = block.epoch_record();
+    let replayed = self.replay_local_epoch(epoch, target, ActionTracer)?;
+    let range = match &request {
+      ProjectedTraceRequest::Transaction(view) => view.source_range(),
+      _ => 0..block.transactions().len(),
+    };
+    let mut projected = block
+      .transactions()
+      .skip(range.start)
+      .take(range.len())
+      .peekable();
+    let mut espace_result: Result<_, RuntimeTraceError> = Ok(Vec::new());
+    for entry in replayed {
+      let position = entry.position;
+      let source = entry.transaction();
+      let unfiltered = if let ProjectedTraceRequest::CoreEpoch { core_traces, .. } = &mut request
+        && source.space() == Space::Native
+      {
+        let shared = (espace_result.is_ok()
+          && projected
+            .peek()
+            .is_some_and(|view| view.source_position() == position))
+        .then(|| entry.trace.clone());
+        core_traces.extend(localize_core_actions(epoch, entry)?);
+        let Some(shared) = shared else { continue };
+        shared
+      } else {
+        entry.trace
+      };
+
+      espace_result = espace_result.and_then(|mut traces| {
+        let recovered;
+        let traces_by_transaction = match source.space() {
+          Space::Ethereum => std::slice::from_ref(&unfiltered),
+          Space::Native => {
+            recovered = recover_phantom_traces(unfiltered, source.hash())
+              .map_err(RuntimeTraceError::Unavailable)?;
+            recovered.as_slice()
+          }
+        };
+        for actions in traces_by_transaction {
+          let view = projected
+            .next_if(|view| view.source_position() == position)
+            .ok_or_else(projection_mismatch)?;
+          if let ProjectedTraceRequest::Transaction(selected) = &request
+            && selected.transaction_index() != view.transaction_index()
+          {
+            continue;
+          }
+          traces.extend(
+            into_eth_localized_traces(
+              &actions.0,
+              block.epoch_height(),
+              block.hash(),
+              view.hash(),
+              view.transaction_index(),
+            )
+            .map_err(RuntimeTraceError::Unavailable)?,
+          );
+        }
+        Ok(traces)
+      });
+    }
+    let traces = espace_result?;
+    if projected.next().is_some() {
+      return Err(projection_mismatch());
+    }
+    Ok(traces)
   }
 
   fn local_espace_block_for_trace(

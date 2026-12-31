@@ -990,13 +990,14 @@ mod tests {
         .expect("sign transfer")
     });
     let hashes = transfers.each_ref().map(keccak_hash::keccak);
-    let mut register = |nonces: [usize; 2], referees| {
+    let mut register = |nonces: &[usize], referees| {
       let request = BranchBlockRequest {
         parent,
         referees,
         transactions: nonces
-          .map(|nonce| BlockTransactionInput::Raw(transfers[nonce].clone()))
-          .into(),
+          .iter()
+          .map(|&nonce| BlockTransactionInput::Raw(transfers[nonce].clone()))
+          .collect(),
         timestamp: None,
       };
       let registration = runtime
@@ -1007,19 +1008,22 @@ mod tests {
         BlockRegistration::Existing(hash) => hash,
       }
     };
-    let side = register([0, 2], vec![]);
-    let pivot = register([1, 2], vec![side]);
+    let side = register(&[0, 2], vec![]);
+    let pivot = register(&[1, 2, 0], vec![side]);
     runtime.switch_pivot(pivot).expect("execute both blocks");
     for step in runtime.auto_mine() {
       step.expect("advance until the epoch is visible");
     }
 
-    let traces = runtime
-      .espace_trace_transaction(hashes[2])
-      .expect("trace transfer")
-      .expect("nonce 2 executes in the pivot after nonce 1");
-    assert_eq!(traces[0].transaction_hash, hashes[2]);
-    assert_eq!(traces[0].transaction_position, 2);
+    for index in [0, 2] {
+      let traces = runtime
+        .espace_trace_transaction(hashes[index])
+        .expect("trace transfer")
+        .expect("nonce 0 executes in the side block and nonce 2 in the pivot");
+      assert_eq!(traces.len(), 1);
+      assert_eq!(traces[0].transaction_hash, hashes[index]);
+      assert_eq!(traces[0].transaction_position, index);
+    }
 
     let side_selector = EspaceBlockSelector::Hash(side);
     let block = runtime
