@@ -14,6 +14,8 @@ pub use client::ForkClient;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use client::ReadRequest;
 #[cfg(any(test, feature = "test-support"))]
+pub(crate) use rpc::history::{HistoryQuery, HistoryResult};
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn cache_for_test(config: ForkCacheConfig) -> cache::ForkCache {
   cache::ForkCache::new(config)
 }

@@ -12,7 +12,7 @@ use thiserror::Error;
 
 use crate::{
   chain::EpochRecord,
-  runtime::{ChainChange, ChainChangeReason},
+  runtime::{ChainChange, HistoryBoundary},
 };
 use xcfx_execution::runtime_transaction::RuntimeTransaction;
 use xcfx_fork::service::ForkReadError;
@@ -142,8 +142,8 @@ pub fn visit_local_logs(
 }
 
 /// A reporting position maintained by the Runtime's ordered chain changes.
-/// The installation position prevents replay after a visibility-only retreat;
-/// `first_reported` limits retractions to results observed by this consumer.
+/// Report epochs in order, including those with no matching logs. The cursor
+/// tracks a contiguous range, not individual matches or delivery acknowledgements.
 #[derive(Clone)]
 pub struct EpochCursor {
   last_epoch: u64,
@@ -174,37 +174,31 @@ impl EpochCursor {
   /// Returns only previously reported epochs, newest first, while the change
   /// still pins their old execution results.
   pub fn retract(&mut self, change: &ChainChange) -> Vec<Arc<EpochRecord>> {
-    let removed = change
-      .history()
+    let history = change.history();
+    if history.removed().is_empty() {
+      return Vec::new();
+    }
+    let reported = self.first_reported.map(|first| first..=self.last_epoch);
+    match history.boundary() {
+      HistoryBoundary::CommonAncestor(ancestor) => {
+        self.last_epoch = self.last_epoch.min(ancestor.epoch_height());
+        self.first_reported = self
+          .first_reported
+          .filter(|&first| first <= self.last_epoch);
+      }
+      HistoryBoundary::NewOrigin(origin) => *self = Self::new(origin.epoch_height()),
+    }
+
+    let Some(reported) = reported else {
+      return Vec::new();
+    };
+    history
       .removed()
       .iter()
       .rev()
-      .filter(|view| {
-        self
-          .first_reported
-          .is_some_and(|first| view.epoch_height() >= first)
-          && view.epoch_height() <= self.last_epoch
-      })
+      .filter(|view| reported.contains(&view.epoch_height()))
       .cloned()
-      .collect::<Vec<_>>();
-    if change.reason() == ChainChangeReason::Reset {
-      self.last_epoch = change.history().common_ancestor().epoch_height();
-      self.first_reported = None;
-    } else if change
-      .history()
-      .removed()
-      .first()
-      .is_some_and(|view| view.epoch_height() <= self.last_epoch)
-    {
-      self.last_epoch = change.history().common_ancestor().epoch_height();
-      if self
-        .first_reported
-        .is_some_and(|first| first > self.last_epoch)
-      {
-        self.first_reported = None;
-      }
-    }
-    removed
+      .collect()
   }
 }
 

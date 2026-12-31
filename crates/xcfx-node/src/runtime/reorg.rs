@@ -38,13 +38,18 @@ pub struct PoolDrop {
   pub reason: PoolDropReason,
 }
 
-/// Changed suffixes of two epoch histories sharing the same initial view.
+pub(crate) enum HistoryBoundary {
+  CommonAncestor(Arc<EpochRecord>),
+  NewOrigin(Arc<EpochRecord>),
+}
+
+/// Changed suffixes of two epoch histories.
 ///
 /// Both suffixes are ordered by increasing epoch height. When applied to
 /// visible prefixes, removal describes visibility loss, not necessarily
-/// removal from the active chain.
+/// removal from the active chain. A replacement origin is not an added epoch.
 pub struct EpochHistoryChange {
-  common_ancestor: Arc<EpochRecord>,
+  boundary: HistoryBoundary,
   removed: Vec<Arc<EpochRecord>>,
   added: Vec<Arc<EpochRecord>>,
 }
@@ -67,14 +72,14 @@ impl EpochHistoryChange {
         "non-reset epoch history changes must retain their shared initial view",
       );
       return Self {
-        common_ancestor: Arc::clone(&new[0]),
+        boundary: HistoryBoundary::NewOrigin(Arc::clone(&new[0])),
         removed: old.to_vec(),
         added: new[1..].to_vec(),
       };
     }
 
     Self {
-      common_ancestor: Arc::clone(&old[shared - 1]),
+      boundary: HistoryBoundary::CommonAncestor(Arc::clone(&old[shared - 1])),
       removed: old[shared..].to_vec(),
       added: new[shared..].to_vec(),
     }
@@ -88,22 +93,32 @@ impl EpochHistoryChange {
     let added_from = current.partition_point(|view| view.epoch_height() <= previous_height);
 
     Self {
-      common_ancestor: previous_head,
+      boundary: HistoryBoundary::CommonAncestor(previous_head),
       removed: Vec::new(),
       added: current[added_from..].to_vec(),
     }
   }
 
+  pub(crate) fn boundary(&self) -> &HistoryBoundary {
+    &self.boundary
+  }
+
+  /// The last shared epoch, or the new origin if a reset replaced the entire history.
   pub fn common_ancestor(&self) -> &Arc<EpochRecord> {
-    &self.common_ancestor
+    match self.boundary() {
+      HistoryBoundary::CommonAncestor(epoch) | HistoryBoundary::NewOrigin(epoch) => epoch,
+    }
   }
 
   pub fn old_head(&self) -> &Arc<EpochRecord> {
-    self.removed.last().unwrap_or(&self.common_ancestor)
+    self
+      .removed
+      .last()
+      .unwrap_or_else(|| self.common_ancestor())
   }
 
   pub fn new_head(&self) -> &Arc<EpochRecord> {
-    self.added.last().unwrap_or(&self.common_ancestor)
+    self.added.last().unwrap_or_else(|| self.common_ancestor())
   }
 
   pub fn removed(&self) -> &[Arc<EpochRecord>] {

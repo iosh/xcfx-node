@@ -13,6 +13,7 @@ Fix RPC, tracing, and fork reset issues, and improve speed and memory usage:
 - Return errors instead of crashing on invalid RPC inputs (such as block hashes in `debug_traceBlockByNumber` or oversized gas limits), and list `debug` and `trace` in `rpc_modules`.
 - Fix false insufficient funds errors in eSpace `eth_call` when the sender can afford the specified gas limit but not the higher gas estimate.
 - Keep CIP-37 address prefixes, log filters, and subscriptions in sync after `xcfx_reset` / `anvil_reset` changes the fork network or epoch.
+- Prevent filters and subscriptions from skipping newly visible epochs and logs after a reset to a saved state. When switching forks, `eth_getFilterChanges` reports previously polled logs from the old fork origin with `removed: true`.
 - Include gas charges, refunds, and other internal transfers in Core Space action lists, but exclude eSpace calls. Mark reverted actions with `valid: false` and report self-destructs as `"suicide"`.
 - Return a block object instead of a flat array for Core Space `trace_block`. Group actions by Core transaction, keep empty groups for skipped transactions, and return `null` for genesis and skipped blocks.
 - Return `cfxTraces`, `ethTraces`, and `mirrorAddressMap` instead of a flat array for Core Space `trace_epoch`. For genesis, `trace_epoch` returns error `-32016` and `trace_transaction` returns `null`.

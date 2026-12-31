@@ -51,7 +51,7 @@ pub use query::{
   EspaceBlock, EspaceBlockReceipts, EspaceBlockSelector, EspaceReceipt, EspaceTransaction,
   NodeLimits, StateQueryError, StateSelectionError, StateSelector, StateUnavailable,
 };
-pub(crate) use reorg::{BlockRegistration, BranchBlockRequest};
+pub(crate) use reorg::{BlockRegistration, BranchBlockRequest, HistoryBoundary};
 pub use reorg::{
   BlockTransactionInput, ChainChange, ChainChangeReason, EpochHistoryChange, PoolDrop,
   PoolDropReason, ReorgError,
@@ -1111,6 +1111,46 @@ mod tests {
         available: 0
       })
     ));
+  }
+
+  #[test]
+  fn epoch_cursors_retract_only_their_own_reports_across_resets() {
+    use crate::logs::EpochCursor;
+
+    let (mut runtime, ..) = test_runtime();
+    for step in 1..=10 {
+      runtime
+        .produce_and_commit_block(BlockTimestamp::Exact(1_700_000_000 + step))
+        .expect("mine block");
+    }
+    let epochs = runtime.runtime_state.history.epochs();
+    let reset = ChainChange::reset_between(epochs, &epochs[..=5]);
+    let next_reset = ChainChange::reset_between(&epochs[..=5], &epochs[..=4]);
+    let mut unpolled = EpochCursor::new(1);
+    assert!(unpolled.retract(&reset).is_empty());
+    assert_eq!(unpolled.next_epoch(), Some(2));
+
+    let retract = |cursor: &mut EpochCursor, change: &ChainChange| {
+      cursor
+        .retract(change)
+        .iter()
+        .map(|epoch| epoch.epoch_height())
+        .collect::<Vec<_>>()
+    };
+    for (installed_at, first, second) in [
+      (4, vec![10, 9, 8, 7, 6], vec![5]),
+      (9, vec![10], vec![]),
+      (10, vec![], vec![]),
+    ] {
+      let mut cursor = EpochCursor::new(installed_at);
+      for height in installed_at + 1..=10 {
+        assert!(cursor.report(height));
+      }
+      assert_eq!(retract(&mut cursor, &reset), first);
+      assert_eq!(cursor.next_epoch(), Some(6));
+      assert_eq!(retract(&mut cursor, &next_reset), second);
+      assert_eq!(cursor.next_epoch(), Some(5));
+    }
   }
 
   #[test]

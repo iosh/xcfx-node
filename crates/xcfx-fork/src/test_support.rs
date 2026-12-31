@@ -10,14 +10,15 @@ use std::{
   thread::JoinHandle,
 };
 
-use cfx_types::{Address, H256, U256};
+use cfx_rpc_eth_types::Log as EspaceLog;
+use cfx_types::{Address, H256, Space, U256};
 use diem_types::block_info::PivotBlockDecision;
 use primitives::{SkipInputCheck, StorageKeyWithSpace};
 use tokio::sync::{mpsc, watch};
 
 use crate::{
   base::{ForkAnchor, ForkBase, NetworkIdentity, SourceStatus},
-  service::{ForkCacheConfig, ForkClient, ForkReadError, ReadRequest},
+  service::{ForkCacheConfig, ForkClient, ForkReadError, HistoryQuery, HistoryResult, ReadRequest},
   state::{StateKey, StateValue},
 };
 
@@ -75,6 +76,20 @@ impl MockFork {
     values: Vec<(Vec<u8>, Option<StateValue>)>,
     initialization: Option<(Address, Result<bool, ForkReadError>)>,
   ) -> Self {
+    Self::spawn(base(), values, initialization, None)
+  }
+
+  /// Serves the eSpace logs of a fixed fork origin without a live RPC endpoint.
+  pub fn with_espace_logs(origin: ForkBase, logs: Vec<EspaceLog>) -> Self {
+    Self::spawn(origin, Vec::new(), None, Some(logs.into()))
+  }
+
+  fn spawn(
+    origin: ForkBase,
+    values: Vec<(Vec<u8>, Option<StateValue>)>,
+    initialization: Option<(Address, Result<bool, ForkReadError>)>,
+    espace_logs: Option<Arc<[EspaceLog]>>,
+  ) -> Self {
     let values = values
       .into_iter()
       .map(|(key, value)| {
@@ -89,7 +104,8 @@ impl MockFork {
     let shared_cache = Arc::new(Mutex::new(crate::service::cache_for_test(
       ForkCacheConfig::new(0, 0),
     )));
-    let client = ForkClient::new(Arc::new(base()), shared_cache, requests, stopping.clone());
+    let origin_height = origin.anchor.epoch_height;
+    let client = ForkClient::new(Arc::new(origin), shared_cache, requests, stopping.clone());
     let initialization_reads = Arc::new(AtomicUsize::new(0));
     let counts = Arc::clone(&initialization_reads);
     let reads = Arc::new(Mutex::new(HashMap::new()));
@@ -106,6 +122,14 @@ impl MockFork {
             request = receiver.recv() => {
               let Some(request) = request else { break };
               match request {
+                ReadRequest::History {
+                  query: HistoryQuery::Logs { space: Space::Ethereum, epoch_height },
+                  reply,
+                } => {
+                  assert_eq!(epoch_height, origin_height);
+                  let logs = espace_logs.as_ref().expect("unexpected eSpace log request");
+                  let _ = reply.send(Ok(HistoryResult::EspaceLogs(Arc::clone(logs))));
+                }
                 ReadRequest::StateValue { key, reply } => {
                   *seen.lock().unwrap().entry(key).or_default() += 1;
                   let _ = reply.send(Ok(values.get(&key).cloned().unwrap_or(None)));

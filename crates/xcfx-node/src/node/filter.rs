@@ -36,6 +36,7 @@ enum FilterKind {
     filter: LogFilter,
     cursor: EpochCursor,
     removed: Vec<Arc<EpochRecord>>,
+    reported_fork_logs: Vec<LocalizedLogEntry>,
   },
   Blocks {
     space: Space,
@@ -127,6 +128,7 @@ impl Filters {
       filter,
       cursor,
       removed: Vec::new(),
+      reported_fork_logs: Vec::new(),
     }))
   }
 
@@ -206,6 +208,7 @@ impl Filters {
         filter,
         cursor,
         removed,
+        reported_fork_logs,
       } => {
         let latest = runtime.epoch_height(EpochSelector::LatestState);
         let mut next = cursor.clone();
@@ -231,16 +234,29 @@ impl Filters {
                 .next_epoch()
                 .map_or(min_removed, |next| next.min(min_removed))
             });
+        // Nothing is consumed until all state/remote reads have succeeded.
         let mut removed_logs = Vec::new();
         if filter.space == Space::Ethereum {
           for view in removed.iter() {
+            if view.fork_base().is_some() {
+              removed_logs.extend(std::mem::take(reported_fork_logs));
+              continue;
+            }
             let _ = visit_local_logs(view, filter, LogIndexScope::Epoch, |log| {
               removed_logs.push(log);
               ControlFlow::Continue(())
             });
           }
+          if let Some(base) = runtime.fork_base()
+            && cursor.next_epoch() == Some(base.anchor.epoch_height)
+          {
+            *reported_fork_logs = added
+              .iter()
+              .take_while(|log| log.epoch_number == base.anchor.epoch_height)
+              .cloned()
+              .collect();
+          }
         }
-        // Nothing is consumed until all state/remote reads have succeeded.
         *cursor = next;
         removed.clear();
         Ok(FilterChanges::Logs(LogChanges {
@@ -286,5 +302,104 @@ impl Filters {
         _ => {}
       }
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::{
+    node::source_chain_ids, runtime::RuntimeConfig, transaction_pool::TransactionPoolPolicy,
+  };
+  use cfx_rpc_eth_types::{Log, LogData};
+  use cfx_statedb::global_params::TOTAL_GLOBAL_PARAMS;
+  use cfx_types::{Address, U256};
+  use primitives::{EpochNumber, filter::LogFilterParams};
+  use xcfx_execution::chain_spec::ChainSpec;
+  use xcfx_fork::test_support::{MockFork, base};
+
+  #[test]
+  fn espace_filter_retracts_only_polled_logs_after_replacing_a_fork() {
+    let mut origin = base();
+    origin.anchor.epoch_height += 1;
+    origin.anchor.pivot_hash = H256::from_low_u64_be(0xdef);
+    let ids = source_chain_ids(origin.anchor.network);
+    let spec = Arc::new(ChainSpec::for_fork(ids, ids));
+    let globals = [U256::zero(); TOTAL_GLOBAL_PARAMS];
+    let address = Address::from([0x11; 20]);
+    let log = |address, index: u64| Log {
+      inner: LogData {
+        address,
+        topics: vec![H256::from_low_u64_be(42)],
+        data: vec![1, 2, 3].into(),
+      },
+      block_hash: origin.anchor.pivot_hash,
+      block_number: origin.anchor.epoch_height.into(),
+      block_timestamp: Some(origin.anchor.timestamp.into()),
+      transaction_hash: H256::from_low_u64_be(1),
+      transaction_index: U256::zero(),
+      log_index: Some(index.into()),
+      transaction_log_index: Some(index.into()),
+      removed: false,
+    };
+    let logs = vec![log(Address::zero(), 0), log(address, 1)];
+    let remote = MockFork::with_espace_logs(origin, logs);
+    let config = RuntimeConfig {
+      chain_spec: Arc::clone(&spec),
+      signing_keys: Default::default(),
+      production_defaults: Default::default(),
+      transaction_pool_policy: TransactionPoolPolicy::new(16),
+      max_state_controls: 0,
+      state_history_limit: None,
+      confirmed_depth: 10,
+      finalized_depth: 20,
+    };
+    let mut runtime =
+      NodeRuntime::from_fork(config, remote.client.clone(), globals, Default::default())
+        .expect("start fork");
+    let mut filters = Filters::new(Duration::from_secs(60));
+    let filter = LogFilter::EpochLogFilter {
+      from_epoch: EpochNumber::LatestState,
+      to_epoch: EpochNumber::LatestState,
+      params: LogFilterParams {
+        space: Space::Ethereum,
+        address: Some(vec![address]),
+        ..Default::default()
+      },
+    };
+    let polled = filters
+      .new_logs(&runtime, filter.clone().into())
+      .expect("install");
+    let queried = filters.new_logs(&runtime, filter.into()).expect("install");
+    let poll = |filters: &mut Filters, runtime: &NodeRuntime, id| {
+      let FilterChanges::Logs(changes) =
+        filters.changes(runtime, Space::Ethereum, id).expect("poll")
+      else {
+        panic!("expected log changes");
+      };
+      changes
+    };
+    let added = poll(&mut filters, &runtime, polled).added;
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0].log_index, 1);
+    assert_eq!(
+      filters
+        .logs(&runtime, Space::Ethereum, queried)
+        .expect("query"),
+      added
+    );
+    assert!(poll(&mut filters, &runtime, polled).added.is_empty());
+
+    let replacement = MockFork::new(Vec::new(), None);
+    let change = runtime
+      .reset_to_fork(spec, replacement.client.clone(), globals, U256::zero())
+      .expect("replace fork");
+    drop(remote);
+    filters.chain_changed(&change);
+    let reverted = poll(&mut filters, &runtime, polled);
+    assert_eq!(reverted.removed, added);
+    assert!(reverted.added.is_empty());
+    assert!(poll(&mut filters, &runtime, polled).removed.is_empty());
+    assert!(poll(&mut filters, &runtime, queried).removed.is_empty());
   }
 }
