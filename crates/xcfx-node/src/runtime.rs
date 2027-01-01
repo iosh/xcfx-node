@@ -1124,11 +1124,15 @@ mod tests {
         .expect("mine block");
     }
     let epochs = runtime.runtime_state.history.epochs();
-    let reset = ChainChange::reset_between(epochs, &epochs[..=5]);
-    let next_reset = ChainChange::reset_between(&epochs[..=5], &epochs[..=4]);
+    let retained = &epochs[..=5];
+    let reset = ChainChange::reset_between(epochs, retained);
+    let unchanged = ChainChange::reset_between(retained, retained);
+    let next_reset = ChainChange::reset_between(retained, &epochs[..=4]);
     let mut unpolled = EpochCursor::new(1);
-    assert!(unpolled.retract(&reset).is_empty());
-    assert_eq!(unpolled.next_epoch(), Some(2));
+    for change in [&reset, &unchanged] {
+      assert!(unpolled.retract(change).is_empty());
+      assert_eq!(unpolled.next_epoch(), Some(2));
+    }
 
     let retract = |cursor: &mut EpochCursor, change: &ChainChange| {
       cursor
@@ -1148,6 +1152,7 @@ mod tests {
       }
       assert_eq!(retract(&mut cursor, &reset), first);
       assert_eq!(cursor.next_epoch(), Some(6));
+      assert!(cursor.retract(&unchanged).is_empty());
       assert_eq!(retract(&mut cursor, &next_reset), second);
       assert_eq!(cursor.next_epoch(), Some(5));
     }

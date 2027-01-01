@@ -304,6 +304,8 @@ async fn core_epoch_trace_preserves_block_local_and_projected_positions() {
   assert_eq!(hashes.len(), groups.len());
   for (index, &frames) in groups.iter().enumerate() {
     for trace in frames {
+      assert_eq!(&trace["blockHash"], pivot);
+      assert_eq!(trace["blockNumber"], 5);
       assert_eq!(trace["transactionPosition"], index);
       assert_eq!(trace["transactionHash"], hashes[index]);
     }
@@ -723,12 +725,22 @@ async fn subscriptions_gate_responses_and_project_log_retractions() {
     added_log["params"]["subscription"],
     json!(espace_log_sub_id)
   );
-  assert_eq!(added_log["params"]["result"]["removed"], json!(false));
+  let mut expected_log = added_log["params"]["result"].clone();
+  assert_eq!(expected_log["removed"], json!(false));
 
-  // Roll back past epoch 5; eSpace emits removed:true, Core emits revertTo.
+  let core = |method, params| call(&service, Space::Native, method, params);
+  let espace = |method, params| call(&service, Space::Ethereum, method, params);
+  let core_filter = &core("cfx_newFilter", json!([{}])).await["result"];
+  let espace_filter = &espace("eth_newFilter", json!([{}])).await["result"];
+  let poll_core = || core("cfx_getFilterChanges", json!([core_filter]));
+  let poll_espace = || espace("eth_getFilterChanges", json!([espace_filter]));
+  assert_eq!(poll_core().await["result"], json!([]));
+  assert_eq!(poll_espace().await["result"], json!([expected_log]));
+
+  // The filters scanned only epoch 5. Rolling back from 9 to 3 makes them resume at 4.
   send_json(
     &espace_handle,
-    json!({"jsonrpc":"2.0","id":13,"method":"xcfx_rollback","params":[5]}),
+    json!({"jsonrpc":"2.0","id":13,"method":"xcfx_rollback","params":[6]}),
   )
   .await;
   let rollback_reply = recv_json(&mut espace_conn).await;
@@ -740,17 +752,23 @@ async fn subscriptions_gate_responses_and_project_log_retractions() {
     removed_log["params"]["subscription"],
     json!(espace_log_sub_id)
   );
-  assert_eq!(removed_log["params"]["result"]["removed"], json!(true));
+  expected_log["removed"] = json!(true);
+  assert_eq!(removed_log["params"]["result"], expected_log);
 
-  // Core logs subscription reported through epoch 5; rolling back epochs 5..=9
-  // emits revertTo pointing to the common ancestor (epoch 4).
+  // Core subscriptions report the common ancestor.
   let core_revert = recv_json(&mut core_conn).await;
   assert_eq!(core_revert["method"], json!("cfx_subscription"));
   assert_eq!(
     core_revert["params"]["subscription"],
     json!(core_log_sub_id)
   );
-  assert_eq!(core_revert["params"]["result"]["revertTo"], json!("0x4"));
+  assert_eq!(core_revert["params"]["result"]["revertTo"], json!("0x3"));
+
+  // Polling reports the first replaced epoch, even when no Core logs matched.
+  assert_eq!(poll_core().await["result"], json!([{ "revertTo": "0x4" }]));
+  assert_eq!(poll_espace().await["result"], json!([expected_log]));
+  assert_eq!(poll_core().await["result"], json!([]));
+  assert_eq!(poll_espace().await["result"], json!([]));
 
   drop(espace_conn);
   drop(core_conn);

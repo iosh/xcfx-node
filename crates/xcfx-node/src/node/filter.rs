@@ -31,12 +31,25 @@ struct Filter {
   expires: Option<Instant>,
 }
 
+#[derive(Default)]
+struct LogRetractions {
+  oldest_epoch: Option<u64>,
+  // Keep the two buffers out of every filter until eSpace needs them.
+  espace: Option<Box<EspaceLogRetractions>>,
+}
+
+#[derive(Default)]
+struct EspaceLogRetractions {
+  local_epochs: Vec<Arc<EpochRecord>>,
+  fork_logs: Vec<LocalizedLogEntry>,
+}
+
 enum FilterKind {
   Logs {
     filter: LogFilter,
     cursor: EpochCursor,
-    removed: Vec<Arc<EpochRecord>>,
     reported_fork_logs: Vec<LocalizedLogEntry>,
+    retractions: LogRetractions,
   },
   Blocks {
     space: Space,
@@ -127,8 +140,8 @@ impl Filters {
     Ok(self.insert(FilterKind::Logs {
       filter,
       cursor,
-      removed: Vec::new(),
       reported_fork_logs: Vec::new(),
+      retractions: LogRetractions::default(),
     }))
   }
 
@@ -207,61 +220,50 @@ impl Filters {
       FilterKind::Logs {
         filter,
         cursor,
-        removed,
         reported_fork_logs,
+        retractions,
       } => {
         let latest = runtime.epoch_height(EpochSelector::LatestState);
+        let start = cursor.next_epoch();
         let mut next = cursor.clone();
         let mut added = Vec::new();
-        if let Some(start) = cursor.next_epoch() {
+        if let Some(start) = start {
           for epoch in start..=latest {
             if next.report(epoch) {
               added.extend(runtime.poll_logs_in_epoch(epoch, filter)?);
             }
           }
         }
-        // The rewind can cross the installation position, happen repeatedly
-        // before a poll, or reset onto a higher baseline. Core needs the first
-        // retracted epoch so clients discard every previously observed result
-        // that is no longer on the active chain.
-        let reverted_from =
-          removed
-            .iter()
-            .map(|view| view.epoch_height())
-            .min()
-            .map(|min_removed| {
-              cursor
-                .next_epoch()
-                .map_or(min_removed, |next| next.min(min_removed))
-            });
-        // Nothing is consumed until all state/remote reads have succeeded.
-        let mut removed_logs = Vec::new();
-        if filter.space == Space::Ethereum {
-          for view in removed.iter() {
-            if view.fork_base().is_some() {
-              removed_logs.extend(std::mem::take(reported_fork_logs));
-              continue;
-            }
-            let _ = visit_local_logs(view, filter, LogIndexScope::Epoch, |log| {
-              removed_logs.push(log);
+        // Consume retractions only after all reads succeed. A reset can move
+        // the scan start below the oldest retracted epoch before the next poll.
+        let retractions = std::mem::take(retractions);
+        let reverted_from = retractions
+          .oldest_epoch
+          .map(|oldest| start.map_or(oldest, |next| next.min(oldest)));
+        let mut removed = Vec::new();
+        if let Some(espace) = retractions.espace {
+          for view in espace.local_epochs {
+            let _ = visit_local_logs(&view, filter, LogIndexScope::Epoch, |log| {
+              removed.push(log);
               ControlFlow::Continue(())
             });
           }
-          if let Some(base) = runtime.fork_base()
-            && cursor.next_epoch() == Some(base.anchor.epoch_height)
-          {
-            *reported_fork_logs = added
-              .iter()
-              .take_while(|log| log.epoch_number == base.anchor.epoch_height)
-              .cloned()
-              .collect();
-          }
+          removed.extend(espace.fork_logs);
+        }
+        if filter.space == Space::Ethereum
+          && let Some(base) = runtime.fork_base()
+          && start == Some(base.anchor.epoch_height)
+        {
+          *reported_fork_logs = added
+            .iter()
+            .take_while(|log| log.epoch_number == base.anchor.epoch_height)
+            .cloned()
+            .collect();
         }
         *cursor = next;
-        removed.clear();
         Ok(FilterChanges::Logs(LogChanges {
           reverted_from,
-          removed: removed_logs,
+          removed,
           added,
         }))
       }
@@ -276,8 +278,29 @@ impl Filters {
     for filter in self.entries.values_mut() {
       match &mut filter.kind {
         FilterKind::Logs {
-          cursor, removed, ..
-        } => removed.extend(cursor.retract(change)),
+          filter,
+          cursor,
+          reported_fork_logs,
+          retractions,
+        } => {
+          let mut removed = cursor.retract(change);
+          let Some(oldest) = removed.last() else {
+            continue;
+          };
+          // Until a poll commits new reports, each retraction can only
+          // remove an older part of the same reported range.
+          retractions.oldest_epoch = Some(oldest.epoch_height());
+          if filter.space == Space::Ethereum {
+            let espace = retractions.espace.get_or_insert_default();
+            // Retractions are newest first. Replacing the origin clears the
+            // reported range, so its logs stay last until the next poll.
+            if oldest.fork_base().is_some() {
+              removed.pop();
+              espace.fork_logs = std::mem::take(reported_fork_logs);
+            }
+            espace.local_epochs.extend(removed);
+          }
+        }
         FilterKind::Blocks { cursor, .. } => {
           cursor.retract(change);
         }
@@ -321,7 +344,7 @@ mod tests {
   #[test]
   fn espace_filter_retracts_only_polled_logs_after_replacing_a_fork() {
     let mut origin = base();
-    origin.anchor.epoch_height += 1;
+    // The replacement has the same height but a different pivot.
     origin.anchor.pivot_hash = H256::from_low_u64_be(0xdef);
     let ids = source_chain_ids(origin.anchor.network);
     let spec = Arc::new(ChainSpec::for_fork(ids, ids));
@@ -390,13 +413,21 @@ mod tests {
     );
     assert!(poll(&mut filters, &runtime, polled).added.is_empty());
 
+    let old_origin = Arc::downgrade(&runtime.latest_state_epoch());
     let replacement = MockFork::new(Vec::new(), None);
     let change = runtime
       .reset_to_fork(spec, replacement.client.clone(), globals, U256::zero())
       .expect("replace fork");
     drop(remote);
     filters.chain_changed(&change);
+    drop(change);
+    assert!(
+      old_origin.upgrade().is_none(),
+      "pending log retractions must release the old fork origin"
+    );
+
     let reverted = poll(&mut filters, &runtime, polled);
+    assert_eq!(reverted.reverted_from, Some(added[0].epoch_number));
     assert_eq!(reverted.removed, added);
     assert!(reverted.added.is_empty());
     assert!(poll(&mut filters, &runtime, polled).removed.is_empty());
