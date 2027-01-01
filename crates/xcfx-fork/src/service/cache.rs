@@ -52,9 +52,17 @@ struct CacheEntry<T> {
   node: usize,
 }
 
+// A zero balance alone says nothing about an account's nonce or code.
+#[derive(Clone)]
+enum CachedAccount {
+  BalanceOnly(U256),
+  Absent,
+  Present(Arc<Account>),
+}
+
 // Only eviction order combines the different kinds of cached data.
 enum CacheKey {
-  Balance(AddressWithSpace),
+  Account(AddressWithSpace),
   StateValue(StateKey),
   StoragePointsInitialization(Address),
   Commitment(u64),
@@ -183,6 +191,7 @@ impl LruList {
 /// Persisted cache entries exported from or preloaded into one immutable Fork origin.
 #[derive(Clone, Debug, Default)]
 pub struct ForkCacheData {
+  /// Balance-only reads. An account record, including a known absence, takes precedence.
   pub balances: BTreeMap<AddressWithSpace, U256>,
   pub state_values: BTreeMap<StateKey, Option<StateValue>>,
   pub storage_points_initializations: BTreeMap<Address, bool>,
@@ -195,7 +204,7 @@ pub struct ForkCacheData {
 /// entries are immutable and may be much larger than the dynamic cache limit.
 pub struct ForkCacheSnapshot {
   seeded: Arc<ForkCacheData>,
-  balances: Vec<(AddressWithSpace, U256)>,
+  accounts: Vec<(AddressWithSpace, CachedAccount)>,
   state_values: Vec<(StateKey, Option<StateValue>)>,
   storage_points_initializations: Vec<(Address, bool)>,
   commitments: Vec<(u64, ExecutionCommitment)>,
@@ -205,7 +214,19 @@ impl ForkCacheSnapshot {
   /// Merges both layers into ordered maps without locking the live cache.
   pub fn into_data(self) -> ForkCacheData {
     let mut data = Arc::unwrap_or_clone(self.seeded);
-    data.balances.extend(self.balances);
+    for (address, account) in self.accounts {
+      let record = match account {
+        CachedAccount::BalanceOnly(balance) => {
+          data.balances.insert(address, balance);
+          continue;
+        }
+        CachedAccount::Absent => None,
+        CachedAccount::Present(account) => Some(StateValue::Account(account)),
+      };
+      // The live seed remains a fallback if the dynamic account is evicted.
+      data.balances.remove(&address);
+      data.state_values.insert(StateKey::Account(address), record);
+    }
     data.state_values.extend(self.state_values);
     data
       .storage_points_initializations
@@ -220,7 +241,7 @@ pub(crate) type SharedForkCache = Arc<Mutex<ForkCache>>;
 
 pub(crate) struct ForkCache {
   seeded: Arc<ForkCacheData>,
-  balances: HashMap<AddressWithSpace, CacheEntry<U256>>,
+  accounts: HashMap<AddressWithSpace, CacheEntry<CachedAccount>>,
   state_values: HashMap<StateKey, CacheEntry<Option<StateValue>>>,
   storage_points_initializations: HashMap<Address, CacheEntry<bool>>,
   commitments: HashMap<u64, CacheEntry<ExecutionCommitment>>,
@@ -236,10 +257,15 @@ impl ForkCache {
     Self::with_seeded(config, ForkCacheData::default())
   }
 
-  pub(crate) fn with_seeded(config: ForkCacheConfig, seeded: ForkCacheData) -> Self {
+  pub(crate) fn with_seeded(config: ForkCacheConfig, mut seeded: ForkCacheData) -> Self {
+    seeded.balances.retain(|address, _| {
+      !seeded
+        .state_values
+        .contains_key(&StateKey::Account(*address))
+    });
     Self {
       seeded: Arc::new(seeded),
-      balances: HashMap::new(),
+      accounts: HashMap::new(),
       state_values: HashMap::new(),
       storage_points_initializations: HashMap::new(),
       commitments: HashMap::new(),
@@ -251,24 +277,38 @@ impl ForkCache {
   }
 
   pub(crate) fn balance(&mut self, address: &AddressWithSpace) -> Option<U256> {
-    if let Some(value) = self.seeded.balances.get(address) {
-      return Some(*value);
+    if let Some(entry) = self.accounts.get(address) {
+      self.lru.touch(entry.node);
+      return Some(match &entry.value {
+        CachedAccount::BalanceOnly(balance) => *balance,
+        CachedAccount::Absent => U256::zero(),
+        CachedAccount::Present(account) => account.balance,
+      });
     }
-    if let Some(entry) = self.balances.get(address) {
-      let (value, node) = (entry.value, entry.node);
-      self.lru.touch(node);
-      return Some(value);
+    if let Some(balance) = self.seeded.balances.get(address) {
+      return Some(*balance);
     }
-    // Reuse a cached full account record to avoid redundant balance RPCs and fix offline misses.
-    match self.state_value(&StateKey::Account(*address))? {
-      Some(value) => Some(value.account().balance),
-      None => Some(U256::zero()),
-    }
+    let record = self.seeded.state_values.get(&StateKey::Account(*address))?;
+    Some(
+      record
+        .as_ref()
+        .map_or(U256::zero(), |value| value.account().balance),
+    )
   }
 
   pub(crate) fn state_value(&mut self, key: &StateKey) -> Option<Option<StateValue>> {
     if let Some(value) = self.seeded.state_values.get(key) {
       return Some(value.clone());
+    }
+    if let StateKey::Account(address) = key {
+      let entry = self.accounts.get(address)?;
+      let record = match &entry.value {
+        CachedAccount::BalanceOnly(_) => return None,
+        CachedAccount::Absent => None,
+        CachedAccount::Present(account) => Some(StateValue::Account(Arc::clone(account))),
+      };
+      self.lru.touch(entry.node);
+      return Some(record);
     }
     let entry = self.state_values.get(key)?;
     let (value, node) = (entry.value.clone(), entry.node);
@@ -341,7 +381,7 @@ impl ForkCache {
 
     ForkCacheSnapshot {
       seeded: Arc::clone(&self.seeded),
-      balances: entries(&self.balances),
+      accounts: entries(&self.accounts),
       state_values: entries(&self.state_values),
       storage_points_initializations: entries(&self.storage_points_initializations),
       commitments: entries(&self.commitments),
@@ -349,30 +389,26 @@ impl ForkCache {
   }
 
   pub(super) fn insert_balance(&mut self, address: AddressWithSpace, value: U256) {
-    if self.seeded.balances.contains_key(&address)
-      || self
-        .seeded
-        .state_values
-        .contains_key(&StateKey::Account(address))
-    {
-      return;
+    if !self.seeded.balances.contains_key(&address) {
+      self.insert_account(
+        address,
+        CachedAccount::BalanceOnly(value),
+        size_of::<U256>(),
+      );
     }
-    if let Some(entry) = self.balances.get(&address) {
-      self.lru.touch(entry.node);
-      return;
-    }
-    let bytes = 32;
-    if !self.make_room(bytes) {
-      return;
-    }
-    let node = self.lru.push_front(CacheKey::Balance(address));
-    self
-      .balances
-      .insert(address, CacheEntry { value, bytes, node });
-    self.bytes += bytes;
   }
 
   pub(super) fn insert_state_value(&mut self, key: StateKey, value: Option<StateValue>) {
+    let bytes = value.as_ref().map_or(0, StateValue::data_bytes);
+    if let StateKey::Account(address) = key {
+      let account = match value {
+        None => CachedAccount::Absent,
+        Some(StateValue::Account(account)) => CachedAccount::Present(account),
+        Some(_) => unreachable!("an account key must contain account data"),
+      };
+      self.insert_account(address, account, bytes);
+      return;
+    }
     if self.seeded.state_values.contains_key(&key) {
       return;
     }
@@ -380,7 +416,6 @@ impl ForkCache {
       self.lru.touch(entry.node);
       return;
     }
-    let bytes = value.as_ref().map_or(0, StateValue::data_bytes);
     if !self.make_room(bytes) {
       return;
     }
@@ -388,6 +423,37 @@ impl ForkCache {
     self
       .state_values
       .insert(key, CacheEntry { value, bytes, node });
+    self.bytes += bytes;
+  }
+
+  fn insert_account(&mut self, address: AddressWithSpace, value: CachedAccount, bytes: usize) {
+    let key = StateKey::Account(address);
+    if self.seeded.state_values.contains_key(&key) {
+      return;
+    }
+    if let Some(entry) = self.accounts.get_mut(&address) {
+      self.lru.touch(entry.node);
+      // A late balance response must not displace a more informative account read.
+      if matches!(value, CachedAccount::BalanceOnly(_))
+        || !matches!(entry.value, CachedAccount::BalanceOnly(_))
+        || bytes > self.config.max_data_bytes
+      {
+        return;
+      }
+      // Reuse the most recent slot. Only the other entries compete for the remaining bytes.
+      self.bytes -= entry.bytes;
+      entry.value = value;
+      entry.bytes = bytes;
+      self.trim(self.config.max_entries, self.config.max_data_bytes - bytes);
+    } else {
+      if !self.make_room(bytes) {
+        return;
+      }
+      let node = self.lru.push_front(CacheKey::Account(address));
+      self
+        .accounts
+        .insert(address, CacheEntry { value, bytes, node });
+    }
     self.bytes += bytes;
   }
 
@@ -458,19 +524,25 @@ impl ForkCache {
     {
       return false;
     }
-    while self.lru.len() >= self.config.max_entries
-      || self.bytes > self.config.max_data_bytes - bytes
-    {
+    self.trim(
+      self.config.max_entries - 1,
+      self.config.max_data_bytes - bytes,
+    );
+    true
+  }
+
+  fn trim(&mut self, max_entries: usize, max_bytes: usize) {
+    while self.lru.len() > max_entries || self.bytes > max_bytes {
       let oldest = self
         .lru
         .pop_back()
         .expect("a full fork cache must contain an eviction entry");
       let removed_bytes = match oldest {
-        CacheKey::Balance(address) => {
+        CacheKey::Account(address) => {
           self
-            .balances
+            .accounts
             .remove(&address)
-            .expect("balance eviction must reference a cached balance")
+            .expect("account eviction must reference a cached account")
             .bytes
         }
         CacheKey::StateValue(key) => {
@@ -504,7 +576,6 @@ impl ForkCache {
       };
       self.bytes -= removed_bytes;
     }
-    true
   }
 }
 
@@ -512,6 +583,12 @@ impl ForkCache {
 mod tests {
   use super::*;
   use cfx_types::AddressSpaceUtil;
+
+  fn account(address: AddressWithSpace, balance: u64) -> StateValue {
+    let mut account = Account::new_empty(&address);
+    account.balance = balance.into();
+    StateValue::Account(Arc::new(account))
+  }
 
   #[test]
   fn hits_refresh_lru_order_across_cached_kinds() {
@@ -539,38 +616,65 @@ mod tests {
   }
 
   #[test]
-  fn seeded_and_cached_accounts_keep_their_balances_across_export() {
-    let addr = Address::from([0x33; 20]).with_native_space();
-    let mut account = Account::new_empty(&addr);
-    account.balance = U256::from(777);
+  fn account_records_take_precedence_in_either_order() {
+    let mut cache = ForkCache::new(ForkCacheConfig::new(2, 1024));
+    let address = Address::from([0x11; 20]);
+    let native = address.with_native_space();
+    let espace = address.with_evm_space();
+    let key = StateKey::Account(espace);
+    let record = Some(account(espace, 7));
 
-    let mut seeded = ForkCacheData::default();
-    seeded.state_values.insert(
-      StateKey::Account(addr),
-      Some(StateValue::Account(Arc::new(account))),
-    );
+    cache.insert_balance(espace, 7.into());
+    assert_eq!(cache.state_value(&key), None);
+    cache.insert_state_value(key, record.clone());
+    assert_eq!(cache.balance(&espace), Some(7.into()));
 
-    let mut cache = ForkCache::with_seeded(ForkCacheConfig::new(1, 1024), seeded);
-    assert_eq!(cache.balance(&addr), Some(U256::from(777)));
-    // Inserting a balance already covered by a seeded account must not consume LRU capacity.
-    cache.insert_balance(addr, U256::from(777));
-    assert_eq!(cache.lru.len(), 0);
+    cache.insert_state_value(StateKey::Account(native), None);
+    cache.insert_balance(native, U256::zero());
+    assert_eq!(cache.state_value(&key), Some(record));
+    assert_eq!(cache.state_value(&StateKey::Account(native)), Some(None));
+  }
 
-    let other = Address::from([0x44; 20]).with_evm_space();
-    let mut other_account = Account::new_empty(&other);
-    other_account.balance = U256::from(999);
-    cache.insert_state_value(
-      StateKey::Account(other),
-      Some(StateValue::Account(Arc::new(other_account))),
-    );
-    assert_eq!(cache.balance(&other), Some(U256::from(999)));
+  #[test]
+  fn account_replacement_respects_byte_limit() {
+    let address = Address::from([0x22; 20]).with_evm_space();
+    let other = Address::from([0x11; 20]).with_native_space();
+    let account_bytes = size_of::<Account>();
+    for (limit, other_balance) in [(account_bytes - 1, Some(17.into())), (account_bytes, None)] {
+      let mut cache = ForkCache::new(ForkCacheConfig::new(2, limit));
+      cache.insert_balance(address, 42.into());
+      cache.insert_balance(other, 17.into());
+      cache.insert_state_value(StateKey::Account(address), Some(account(address, 42)));
+      assert_eq!(cache.balance(&address), Some(42.into()));
+      assert_eq!(cache.balance(&other), other_balance);
+    }
+  }
 
-    let captured = cache.snapshot();
+  #[test]
+  fn snapshot_retains_evicted_account() {
+    let native = Address::from([0x11; 20]).with_native_space();
+    let espace = Address::from([0x44; 20]).with_evm_space();
+    let mut seed = ForkCacheData::default();
+    seed.balances.insert(native, U256::one());
+    seed.balances.insert(espace, 999.into());
+    seed
+      .state_values
+      .insert(StateKey::Account(native), Some(account(native, 777)));
+
+    let mut cache = ForkCache::with_seeded(ForkCacheConfig::new(1, 1024), seed);
+    assert_eq!(cache.balance(&native), Some(777.into()));
+    let key = StateKey::Account(espace);
+    cache.insert_state_value(key, Some(account(espace, 999)));
+    let snapshot = cache.snapshot();
+
     cache.insert_balance(Address::zero().with_evm_space(), U256::one());
-    assert_eq!(cache.balance(&other), None);
+    assert_eq!(cache.state_value(&key), None);
+    assert_eq!(cache.balance(&espace), Some(999.into()));
 
-    let mut restored = ForkCache::with_seeded(ForkCacheConfig::new(0, 0), captured.into_data());
-    assert_eq!(restored.balance(&addr), Some(U256::from(777)));
-    assert_eq!(restored.balance(&other), Some(U256::from(999)));
+    let data = snapshot.into_data();
+    assert!(data.balances.is_empty());
+    let mut restored = ForkCache::with_seeded(ForkCacheConfig::new(0, 0), data);
+    assert_eq!(restored.balance(&native), Some(777.into()));
+    assert_eq!(restored.balance(&espace), Some(999.into()));
   }
 }
