@@ -23,7 +23,6 @@ use primitives::log_entry::LocalizedLogEntry;
 use tokio::{
   runtime::Handle,
   sync::{OwnedMutexGuard, mpsc, oneshot, watch},
-  task::JoinHandle,
 };
 
 use crate::{
@@ -64,6 +63,7 @@ use super::{
     Tick, TimerSchedule,
   },
   request::{CallId, Cancellation, Message, MessageId, RequestError, Work},
+  service::StateWriter,
 };
 
 pub(super) struct WorkerChannels {
@@ -78,7 +78,7 @@ pub(super) fn run(
   config: NodeConfig,
   channels: WorkerChannels,
   lifecycle: Arc<Lifecycle>,
-  state_writer: Arc<super::service::StateWriter>,
+  state_writer: Arc<StateWriter>,
 ) -> Result<(), NodeError> {
   let WorkerChannels {
     mut requests,
@@ -120,6 +120,7 @@ pub(super) fn run(
     };
     let mut worker = Worker {
       node: &mut node,
+      state_writer: &state_writer,
       scheduler,
       requests: &mut requests,
       events: &events,
@@ -154,18 +155,8 @@ pub(super) fn run(
     if !did_start || lifecycle.status() != NodeStatus::Stopping {
       return Ok(());
     }
-    let Some(path) = state_writer.path.clone() else {
-      return Ok(());
-    };
-    io.block_on(async {
-      let guard = Arc::clone(&state_writer.gate).lock_owned().await;
-      node
-        .spawn_state_save(path, guard, state_writer.preserve_historical_states)
-        .await
-        .map_err(StateDumpError::WriterStopped)?
-    })
-    .map(|_| ())
-    .map_err(|error| NodeError::StateSave(Arc::new(error)))
+    io.block_on(state_writer.finish(&node))
+      .map_err(|error| NodeError::StateSave(Arc::new(error)))
   }))
   .unwrap_or(Err(NodeError::CleanupPanicked));
   let cleanup =
@@ -190,6 +181,7 @@ fn reject_queued(requests: &mut mpsc::Receiver<Work>, lifecycle: &Lifecycle) {
 
 pub(super) struct Worker<'a> {
   node: &'a mut Node,
+  state_writer: &'a StateWriter,
   scheduler: MiningScheduler,
   requests: &'a mut mpsc::Receiver<Work>,
   events: &'a mpsc::UnboundedSender<NodeEvent>,
@@ -495,12 +487,14 @@ impl NodeCall<'_, '_> {
   }
 
   pub(super) fn spawn_state_save(
-    &mut self,
+    &self,
     path: PathBuf,
     guard: OwnedMutexGuard<()>,
-    preserve: bool,
-  ) -> JoinHandle<Result<PathBuf, StateDumpError>> {
-    self.worker.node.spawn_state_save(path, guard, preserve)
+  ) -> impl Future<Output = Result<PathBuf, StateDumpError>> + Send + 'static + use<> {
+    self
+      .worker
+      .state_writer
+      .spawn(self.worker.node, path, guard)
   }
 
   /// Active Conflux network ID of this node at the current operation boundary.

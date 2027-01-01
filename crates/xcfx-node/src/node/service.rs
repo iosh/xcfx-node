@@ -19,14 +19,15 @@ use tokio::{
   sync::{Mutex, OwnedMutexGuard, mpsc, oneshot, watch},
   task::{JoinError, JoinHandle, JoinSet},
 };
+use tokio_util::task::TaskTracker;
 
 use crate::{
-  StateDumpError,
   config::{MiningMode, NodeConfig},
+  state_file::{StateDump, StateDumpError, StateFileConfig},
 };
 
 use super::{
-  NodeError, NodeEvent, NodeInfo, NodeStartError,
+  Node, NodeError, NodeEvent, NodeInfo, NodeStartError,
   lifecycle::{Lifecycle, NodeStatus},
   mining::{interval_deadline, run_timer},
   request::{BatchResult, Call, Cancellation, Message, MessageId, NodeTask, RequestError, Work},
@@ -43,9 +44,60 @@ pub type NodeEvents = mpsc::UnboundedReceiver<NodeEvent>;
 type IoTask = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
 pub(super) struct StateWriter {
-  pub(super) path: Option<PathBuf>,
-  pub(super) gate: Arc<Mutex<()>>,
-  pub(super) preserve_historical_states: bool,
+  default_path: Option<PathBuf>,
+  preserve_historical_states: bool,
+  // Admission may be held by a suspended caller. Only the worker can start a write.
+  gate: Arc<Mutex<()>>,
+  writes: TaskTracker,
+}
+
+impl StateWriter {
+  fn new(config: Option<&StateFileConfig>) -> Self {
+    Self {
+      default_path: config.and_then(|file| file.dump_path.clone()),
+      preserve_historical_states: config.is_some_and(|file| file.preserve_historical_states),
+      gate: Arc::default(),
+      writes: TaskTracker::new(),
+    }
+  }
+
+  pub(super) fn spawn(
+    &self,
+    node: &Node,
+    path: PathBuf,
+    guard: OwnedMutexGuard<()>,
+  ) -> impl Future<Output = Result<PathBuf, StateDumpError>> + Send + 'static + use<> {
+    let preserve = self.preserve_historical_states;
+    // Register the write before it enters the blocking queue. The caller only
+    // owns the wait, so dropping it cannot cancel a captured save.
+    let task = StateDump::capture(node.runtime()).map(|dump| {
+      self.writes.spawn_blocking_on(
+        move || {
+          let _guard = guard;
+          dump.write(&path, preserve)
+        },
+        &node.io,
+      )
+    });
+    async move { task?.await.map_err(StateDumpError::WriterStopped)? }
+  }
+
+  pub(super) async fn finish(&self, node: &Node) -> Result<(), StateDumpError> {
+    // The command loop has exited. No new capture can race the final write,
+    // even if a caller still has a reservation on the admission gate.
+    self.writes.close();
+    self.writes.wait().await;
+    if let Some(path) = self.default_path.clone() {
+      let dump = StateDump::capture(node.runtime())?;
+      let preserve = self.preserve_historical_states;
+      node
+        .io
+        .spawn_blocking(move || dump.write(&path, preserve))
+        .await
+        .map_err(StateDumpError::WriterStopped)??;
+    }
+    Ok(())
+  }
 }
 
 /// The unique instance owner. Dropping it starts the same cleanup as `close`.
@@ -108,19 +160,13 @@ impl NodeService {
     let (events, event_receiver) = mpsc::unbounded_channel();
     let (io_tasks, task_receiver) = mpsc::unbounded_channel();
     let (ready, started) = oneshot::channel();
-    let state_file = config.state_file.as_ref();
     let service = Self {
       handle: NodeHandle {
         requests,
         lifecycle: Arc::clone(&lifecycle),
         next_message: Arc::new(AtomicU64::new(1)),
         io_tasks,
-        state_writer: Arc::new(StateWriter {
-          path: state_file.and_then(|state| state.dump_path.clone()),
-          gate: Arc::default(),
-          preserve_historical_states: state_file
-            .is_some_and(|state| state.preserve_historical_states),
-        }),
+        state_writer: Arc::new(StateWriter::new(config.state_file.as_ref())),
       },
     };
 
@@ -175,7 +221,9 @@ impl NodeService {
 
   /// Atomically saves the current state and returns the actual output path.
   ///
-  /// With no path this uses the configured dump target.
+  /// With no path this uses the configured dump target. The execution thread
+  /// captures the state when it processes the request. Dropping the future
+  /// after capture leaves the write running.
   pub fn dump_state(
     &self,
     path: Option<PathBuf>,
@@ -190,6 +238,9 @@ impl NodeService {
   }
 
   /// Waits for the execution thread and IO runtime to be reclaimed.
+  /// Normal shutdown waits for captured state writes, then performs any
+  /// configured final save. Requests still waiting for capture are rejected.
+  ///
   /// Calling this closes admission even if the returned future is never polled.
   /// The returned future owns the lifecycle and can outlive the service owner.
   /// Cancelling the wait does not cancel cleanup; all waiters receive the same result.
@@ -226,18 +277,20 @@ impl NodeHandle {
     self.call(|node| node.info()).await
   }
 
-  /// Atomically saves the current state and returns the actual output path.
-  ///
-  /// With no path this uses the configured dump target.
+  /// Saves the current state with the same semantics as [`NodeService::dump_state`].
   pub async fn dump_state(&self, path: Option<PathBuf>) -> Result<PathBuf, StateDumpError> {
     self.check_ready().map_err(RequestError::from)?;
     let path = path
-      .or_else(|| self.state_writer.path.clone())
+      .or_else(|| self.state_writer.default_path.clone())
       .ok_or(StateDumpError::NotConfigured)?;
     if path.as_os_str().is_empty() {
       return Err(StateDumpError::EmptyPath);
     }
-    let guard = Arc::clone(&self.state_writer.gate).lock_owned().await;
+    let guard = tokio::select! {
+      biased;
+      _ = self.stopped() => return Err(RequestError::from(self.lifecycle.unavailable()).into()),
+      guard = Arc::clone(&self.state_writer.gate).lock_owned() => guard,
+    };
     self.write_state(path, guard).await
   }
 
@@ -246,12 +299,10 @@ impl NodeHandle {
     path: PathBuf,
     guard: OwnedMutexGuard<()>,
   ) -> Result<PathBuf, StateDumpError> {
-    let preserve = self.state_writer.preserve_historical_states;
     self
-      .call(move |call| call.spawn_state_save(path, guard, preserve))
+      .call(move |call| call.spawn_state_save(path, guard))
       .await?
       .await
-      .map_err(StateDumpError::WriterStopped)?
   }
 
   /// Executes one typed operation through the same queue as batched messages.
@@ -670,7 +721,7 @@ async fn run_state_timer(
   events: mpsc::UnboundedSender<NodeEvent>,
   period: Duration,
 ) {
-  let Some(path) = node.state_writer.path.clone() else {
+  let Some(path) = node.state_writer.default_path.clone() else {
     return;
   };
   if !node.lifecycle.wait_for_start().await {
@@ -713,9 +764,18 @@ fn dispose_io(runtime: &mut Option<Runtime>, lifecycle: &Lifecycle) {
 
 #[cfg(test)]
 mod tests {
+  use std::{
+    task::{Context, Waker},
+    time::Duration,
+  };
+
   use cfx_types::{Address, AddressSpaceUtil, U256};
 
-  use crate::{EpochSelector, NodeConfig, NodeError, NodeService, RequestError, StateSelector};
+  use super::{Node, StateWriter};
+  use crate::{
+    EpochSelector, NodeConfig, NodeError, NodeService, RequestError, StateDumpError,
+    StateFileConfig, StateSelector,
+  };
 
   #[tokio::test(flavor = "current_thread")]
   async fn start_runs_node_calls_and_closes_cleanly() {
@@ -749,6 +809,63 @@ mod tests {
     assert!(matches!(
       handle.info().await,
       Err(RequestError::Node(NodeError::Closed))
+    ));
+  }
+
+  #[test]
+  fn shutdown_waits_for_a_queued_dump_after_the_caller_leaves() {
+    let io = tokio::runtime::Builder::new_current_thread()
+      .max_blocking_threads(1)
+      .build()
+      .expect("IO runtime");
+    let (events, _) = tokio::sync::mpsc::unbounded_channel();
+    let node = Node::start(io.handle().clone(), NodeConfig::default(), &events).expect("start");
+    let writer = StateWriter::new(None);
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let path = dir.path().join("state.json");
+
+    // Keep the captured dump queued behind the only blocking thread.
+    let (release, blocked) = tokio::sync::oneshot::channel();
+    io.spawn_blocking(move || blocked.blocking_recv());
+    let guard = writer.gate.clone().try_lock_owned().expect("first save");
+    drop(writer.spawn(&node, path.clone(), guard));
+
+    let mut finish = Box::pin(writer.finish(&node));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(finish.as_mut().poll(&mut cx).is_pending());
+    release.send(()).expect("release blocking thread");
+    io.block_on(finish).expect("finish queued write");
+    assert!(path.is_file());
+    node.close().expect("close");
+  }
+
+  #[tokio::test(flavor = "current_thread")]
+  async fn final_save_bypasses_suspended_dump_requests() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let path = dir.path().join("final.json");
+    let node = NodeService::start(NodeConfig {
+      state_file: Some(StateFileConfig {
+        dump_path: Some(path.clone()),
+        dump_interval: Some(Duration::ZERO),
+        ..Default::default()
+      }),
+      ..Default::default()
+    })
+    .await
+    .expect("start");
+
+    // A suspended caller can hold the gate before reaching the worker.
+    let _reservation = node.handle.state_writer.gate.lock().await;
+    let (pending, closed) = tokio::time::timeout(Duration::from_secs(5), async {
+      tokio::join!(biased; node.dump_state(None), async { node.close().await })
+    })
+    .await
+    .expect("neither shutdown nor a waiting dump should need the gate");
+    closed.expect("final save");
+    assert!(path.is_file());
+    assert!(matches!(
+      pending,
+      Err(StateDumpError::Node(RequestError::Node(NodeError::Closed)))
     ));
   }
 

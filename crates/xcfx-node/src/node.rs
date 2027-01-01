@@ -24,7 +24,6 @@ use std::{
   fmt,
   num::NonZeroU64,
   panic::{AssertUnwindSafe, catch_unwind},
-  path::PathBuf,
   sync::Arc,
 };
 
@@ -33,11 +32,7 @@ use cfx_statedb::global_params::TOTAL_GLOBAL_PARAMS;
 use cfx_types::{AddressWithSpace, H256, U256};
 use reqwest::Url;
 use thiserror::Error;
-use tokio::{
-  runtime::Handle,
-  sync::{OwnedMutexGuard, mpsc},
-  task::{JoinError, JoinHandle},
-};
+use tokio::{runtime::Handle, sync::mpsc, task::JoinError};
 
 use crate::{
   config::{ConfigError, ForkOptions, NodeConfig, validate_fork_endpoints},
@@ -48,7 +43,7 @@ use crate::{
   },
   runtime::{ChainChange, NodeRuntime, RuntimeConfig},
   signing::AccountConfigError,
-  state_file::{LoadedStateFile, StateDumpError, StateLoadError, write_snapshot},
+  state_file::{LoadedStateFile, StateDumpError, StateLoadError},
   transaction_pool::TransactionPoolPolicy,
 };
 use xcfx_execution::chain_spec::{ChainIds, ChainSpec};
@@ -610,20 +605,6 @@ impl Node {
 
   fn runtime_mut(&mut self) -> &mut NodeRuntime {
     &mut self.runtime
-  }
-
-  fn spawn_state_save(
-    &self,
-    path: PathBuf,
-    guard: OwnedMutexGuard<()>,
-    preserve_historical_states: bool,
-  ) -> JoinHandle<Result<PathBuf, StateDumpError>> {
-    let (spec, snapshot) = self.runtime.capture_dump_snapshot();
-    self.io.spawn_blocking(move || {
-      // Cancelling a caller's wait leaves the blocking write running.
-      let _guard = guard;
-      write_snapshot(&path, &spec, snapshot, preserve_historical_states)
-    })
   }
 
   fn reset(&mut self) -> ChainChange {

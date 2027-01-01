@@ -9,7 +9,7 @@ mod task;
 #[cfg(test)]
 mod tests;
 
-pub use cache::{ForkCacheConfig, ForkCacheData};
+pub use cache::{ForkCacheConfig, ForkCacheData, ForkCacheSnapshot};
 pub use client::ForkClient;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use client::ReadRequest;

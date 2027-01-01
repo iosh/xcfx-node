@@ -189,11 +189,37 @@ pub struct ForkCacheData {
   pub commitments: BTreeMap<u64, ExecutionCommitment>,
 }
 
+/// Persistable entries captured together from a single fork origin.
+///
+/// Only the dynamic entries need copying under the cache lock. The preloaded
+/// entries are immutable and may be much larger than the dynamic cache limit.
+pub struct ForkCacheSnapshot {
+  seeded: Arc<ForkCacheData>,
+  balances: Vec<(AddressWithSpace, U256)>,
+  state_values: Vec<(StateKey, Option<StateValue>)>,
+  storage_points_initializations: Vec<(Address, bool)>,
+  commitments: Vec<(u64, ExecutionCommitment)>,
+}
+
+impl ForkCacheSnapshot {
+  /// Merges both layers into ordered maps without locking the live cache.
+  pub fn into_data(self) -> ForkCacheData {
+    let mut data = Arc::unwrap_or_clone(self.seeded);
+    data.balances.extend(self.balances);
+    data.state_values.extend(self.state_values);
+    data
+      .storage_points_initializations
+      .extend(self.storage_points_initializations);
+    data.commitments.extend(self.commitments);
+    data
+  }
+}
+
 /// Shared handle to the in-memory fork cache for lock-short client fast-path reads.
 pub(crate) type SharedForkCache = Arc<Mutex<ForkCache>>;
 
 pub(crate) struct ForkCache {
-  seeded: ForkCacheData,
+  seeded: Arc<ForkCacheData>,
   balances: HashMap<AddressWithSpace, CacheEntry<U256>>,
   state_values: HashMap<StateKey, CacheEntry<Option<StateValue>>>,
   storage_points_initializations: HashMap<Address, CacheEntry<bool>>,
@@ -212,7 +238,7 @@ impl ForkCache {
 
   pub(crate) fn with_seeded(config: ForkCacheConfig, seeded: ForkCacheData) -> Self {
     Self {
-      seeded,
+      seeded: Arc::new(seeded),
       balances: HashMap::new(),
       state_values: HashMap::new(),
       storage_points_initializations: HashMap::new(),
@@ -305,30 +331,21 @@ impl ForkCache {
     Some(value)
   }
 
-  pub(crate) fn export(&self) -> ForkCacheData {
-    let mut exported = self.seeded.clone();
-    exported
-      .balances
-      .extend(self.balances.iter().map(|(key, entry)| (*key, entry.value)));
-    exported.state_values.extend(
-      self
-        .state_values
+  pub(super) fn snapshot(&self) -> ForkCacheSnapshot {
+    fn entries<K: Copy, V: Clone>(map: &HashMap<K, CacheEntry<V>>) -> Vec<(K, V)> {
+      map
         .iter()
-        .map(|(key, entry)| (*key, entry.value.clone())),
-    );
-    exported.storage_points_initializations.extend(
-      self
-        .storage_points_initializations
-        .iter()
-        .map(|(key, entry)| (*key, entry.value)),
-    );
-    exported.commitments.extend(
-      self
-        .commitments
-        .iter()
-        .map(|(key, entry)| (*key, entry.value.clone())),
-    );
-    exported
+        .map(|(key, entry)| (*key, entry.value.clone()))
+        .collect()
+    }
+
+    ForkCacheSnapshot {
+      seeded: Arc::clone(&self.seeded),
+      balances: entries(&self.balances),
+      state_values: entries(&self.state_values),
+      storage_points_initializations: entries(&self.storage_points_initializations),
+      commitments: entries(&self.commitments),
+    }
   }
 
   pub(super) fn insert_balance(&mut self, address: AddressWithSpace, value: U256) {
@@ -522,7 +539,7 @@ mod tests {
   }
 
   #[test]
-  fn balance_reuses_cached_account_and_seed_is_not_duplicated_into_lru() {
+  fn seeded_and_cached_accounts_keep_their_balances_across_export() {
     let addr = Address::from([0x33; 20]).with_native_space();
     let mut account = Account::new_empty(&addr);
     account.balance = U256::from(777);
@@ -547,5 +564,13 @@ mod tests {
       Some(StateValue::Account(Arc::new(other_account))),
     );
     assert_eq!(cache.balance(&other), Some(U256::from(999)));
+
+    let captured = cache.snapshot();
+    cache.insert_balance(Address::zero().with_evm_space(), U256::one());
+    assert_eq!(cache.balance(&other), None);
+
+    let mut restored = ForkCache::with_seeded(ForkCacheConfig::new(0, 0), captured.into_data());
+    assert_eq!(restored.balance(&addr), Some(U256::from(777)));
+    assert_eq!(restored.balance(&other), Some(U256::from(999)));
   }
 }

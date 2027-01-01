@@ -7725,6 +7725,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
+ "tokio-util",
  "xcfx-execution",
  "xcfx-fork",
  "xcfx-rpc-client",

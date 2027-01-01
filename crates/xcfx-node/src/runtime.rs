@@ -189,8 +189,8 @@ impl RuntimeState {
   }
 }
 
-/// Immutable constituents shared with the state-file writer and a loaded reset point.
-#[derive(Clone)]
+/// Chain and execution state shared by file export and a loaded reset point.
+/// A fork client still refers to the live cache, which file export captures separately.
 pub(crate) struct RuntimeSnapshot {
   pub(crate) epochs: Vec<Arc<EpochRecord>>,
   pub(crate) states: OrdMap<BlockHeight, Arc<EpochExecutionView>>,
@@ -446,7 +446,7 @@ impl NodeRuntime {
     Ok(())
   }
 
-  pub(crate) fn capture_dump_snapshot(&self) -> (Arc<ChainSpec>, RuntimeSnapshot) {
+  pub(crate) fn capture_snapshot(&self) -> (Arc<ChainSpec>, RuntimeSnapshot) {
     let state = &self.runtime_state;
     (
       Arc::clone(&self.chain_spec),

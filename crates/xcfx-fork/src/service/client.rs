@@ -15,7 +15,7 @@ use crate::{
 
 use super::{
   ForkEpochReceipts, ForkReadError,
-  cache::{ForkCacheData, SharedForkCache},
+  cache::{ForkCacheSnapshot, SharedForkCache},
   rpc::{
     history::{HistoryQuery, HistoryResult},
     lock_cache,
@@ -128,9 +128,13 @@ impl ForkClient {
     self.receive(response)
   }
 
-  pub fn export_cache(&self) -> Result<ForkCacheData, ForkReadError> {
+  /// Captures the entries available for persistence without issuing RPCs.
+  ///
+  /// The service must be running at capture. [`ForkCacheSnapshot::into_data`]
+  /// can run after shutdown, independently of subsequent reads and evictions.
+  pub fn export_cache(&self) -> Result<ForkCacheSnapshot, ForkReadError> {
     self.check_running()?;
-    Ok(lock_cache(&self.cache).export())
+    Ok(lock_cache(&self.cache).snapshot())
   }
 
   pub fn commitment(&self, epoch: BlockHeight) -> Result<ExecutionCommitment, ForkReadError> {

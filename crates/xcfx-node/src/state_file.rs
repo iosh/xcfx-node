@@ -27,10 +27,10 @@ use crate::{
 use xcfx_execution::chain_spec::ChainSpec;
 use xcfx_fork::{
   base::ForkBase,
-  service::{ForkCacheData, ForkClient},
+  service::{ForkCacheData, ForkCacheSnapshot, ForkClient},
 };
 
-use fork_codec::StoredForkEpoch;
+use fork_codec::{StoredForkBase, StoredForkCache, StoredForkEpoch};
 use mpt_codec::StoredMptEntry;
 use restore::RestorableStates;
 use schema::{
@@ -352,20 +352,66 @@ impl LoadedStateFile {
   }
 }
 
-pub(crate) fn write_snapshot(
-  path: &Path,
-  spec: &ChainSpec,
+/// Everything the writer needs from one worker operation.
+pub(crate) struct StateDump {
+  spec: Arc<ChainSpec>,
   snapshot: RuntimeSnapshot,
+  window: StateRetentionWindow,
+  fork: Option<(StoredForkBase, ForkCacheSnapshot)>,
+}
+
+impl StateDump {
+  pub(crate) fn capture(runtime: &NodeRuntime) -> Result<Self, StateDumpError> {
+    let (spec, snapshot) = runtime.capture_snapshot();
+    let (origin, rest) = snapshot
+      .epochs
+      .split_first()
+      .expect("committed history must have an origin");
+    let head = rest.last().unwrap_or(origin);
+    let window = StateRetentionWindow::new(
+      origin.epoch_height(),
+      head.epoch_height(),
+      snapshot.epoch_positions,
+    );
+    // The origin pins the client, but later reads can evict entries and a reset
+    // can stop the service before the writer runs.
+    let fork = if let Some(client) = origin.fork_client() {
+      let cache = client
+        .export_cache()
+        .map_err(|_| StateDumpError::Capture("Fork read cache is unavailable"))?;
+      Some((client.base().into(), cache))
+    } else {
+      None
+    };
+    Ok(Self {
+      spec,
+      snapshot,
+      window,
+      fork,
+    })
+  }
+
+  pub(crate) fn write(
+    self,
+    path: &Path,
+    preserve_historical_states: bool,
+  ) -> Result<PathBuf, StateDumpError> {
+    // Release the history and its fork client before compression and disk I/O.
+    let file = build_state_file(self, preserve_historical_states)?;
+    io::write_file(path, &file)
+  }
+}
+
+fn build_state_file(
+  dump: StateDump,
   preserve_historical_states: bool,
-) -> Result<PathBuf, StateDumpError> {
-  let origin = snapshot
-    .epochs
-    .first()
-    .ok_or(StateDumpError::Capture("chain history has no origin"))?;
-  let head = snapshot.epochs.last().unwrap_or(origin);
-  let positions = snapshot.epoch_positions;
-  let fork = origin.fork_client();
-  let window = StateRetentionWindow::new(origin.epoch_height(), head.epoch_height(), positions);
+) -> Result<StateFile, StateDumpError> {
+  let StateDump {
+    spec,
+    snapshot,
+    window,
+    fork,
+  } = dump;
   let versions = snapshot.states.iter().filter_map(|(height, view)| {
     let height = *height;
     window
@@ -403,15 +449,10 @@ pub(crate) fn write_snapshot(
   }
   .into();
   let (mode, fork_base, fork_read_cache, states) = match fork {
-    Some(client) => (
+    Some((base, cache)) => (
       StateMode::Fork,
-      Some(client.base().into()),
-      Some(
-        client
-          .export_cache()
-          .map_err(|_| StateDumpError::Capture("Fork read cache is unavailable"))?
-          .into(),
-      ),
+      Some(base),
+      Some(StoredForkCache::from(cache.into_data())),
       StoredStates::Fork {
         entries: fork_codec::capture(versions)?,
       },
@@ -425,13 +466,13 @@ pub(crate) fn write_snapshot(
       },
     ),
   };
-  let file = StateFile {
+  Ok(StateFile {
     format_version: FORMAT_VERSION,
-    spec_fingerprint: schema::fingerprint(spec),
+    spec_fingerprint: schema::fingerprint(&spec),
     mode,
     chain_identity,
     fork_base,
-    epoch_positions: positions.into(),
+    epoch_positions: snapshot.epoch_positions.into(),
     production_environment: snapshot.production_environment.into(),
     epochs,
     detached_blocks,
@@ -444,8 +485,7 @@ pub(crate) fn write_snapshot(
       .collect(),
     transaction_pool: StoredPool::capture(&snapshot.transaction_pool)?,
     fork_read_cache,
-  };
-  io::write_file(path, &file)
+  })
 }
 
 #[cfg(test)]
@@ -516,6 +556,58 @@ mod tests {
     (runtime, sender, recipient)
   }
 
+  #[tokio::test]
+  async fn fork_dumps_keep_their_origin_and_cached_balance_across_reset() {
+    use crate::node::source_chain_ids;
+    use cfx_statedb::global_params::TOTAL_GLOBAL_PARAMS;
+    use xcfx_fork::{service::ForkReadTask, test_support::base};
+
+    let address = Address::from([0x11; 20]).with_evm_space();
+    let ids = source_chain_ids(base().anchor.network);
+    let spec = Arc::new(ChainSpec::for_fork(ids, ids));
+    let start_fork = |pivot: u64, balance: u64| {
+      let mut origin = base();
+      origin.anchor.pivot_hash = H256::from_low_u64_be(pivot);
+      origin.anchor.base_price = Some(spec.machine().params().init_base_price());
+      let mut seed = ForkCacheData::default();
+      seed.balances.insert(address, balance.into());
+      ForkReadTask::spawn_offline(
+        Arc::new(origin),
+        &tokio::runtime::Handle::current(),
+        Default::default(),
+        seed,
+      )
+    };
+
+    let (client, mut old) = start_fork(1, 11);
+    let config = RuntimeConfig {
+      chain_spec: Arc::clone(&spec),
+      ..test_runtime_config(SigningKeys::default())
+    };
+    let globals = [U256::zero(); TOTAL_GLOBAL_PARAMS];
+    let mut runtime =
+      NodeRuntime::from_fork(config, client, globals, BTreeMap::new()).expect("start");
+    let before = StateDump::capture(&runtime).expect("capture old fork");
+
+    let (client, mut current) = start_fork(2, 22);
+    runtime
+      .reset_to_fork(spec, client, globals, U256::zero())
+      .expect("reset");
+    old.shutdown().await.expect("stop old reader");
+    let after = StateDump::capture(&runtime).expect("capture new fork");
+    current.shutdown().await.expect("stop new reader");
+
+    // Both writers can run after their respective read services have stopped.
+    for (dump, pivot, balance) in [(before, 1, 11), (after, 2, 22)] {
+      let file = build_state_file(dump, false).expect("encode captured fork");
+      let LoadedStateFile::Fork(fork) = LoadedStateFile::from_file(file).expect("decode") else {
+        panic!("expected a fork state file");
+      };
+      assert_eq!(fork.base.anchor.pivot_hash, H256::from_low_u64_be(pivot));
+      assert_eq!(fork.seed.balances[&address], U256::from(balance));
+    }
+  }
+
   #[test]
   fn reloads_applied_state_controls_for_trace_and_guards_legacy_files() {
     let (mut runtime, sender, recipient) = funded_runtime_without_initial_sender_balance();
@@ -574,8 +666,10 @@ mod tests {
 
     let dir = tempfile::tempdir().expect("tempdir");
     let gz_path = dir.path().join("state.json.gz");
-    let (spec, snapshot) = runtime.capture_dump_snapshot();
-    write_snapshot(&gz_path, &spec, snapshot.clone(), true).expect("write gzip state file");
+    StateDump::capture(&runtime)
+      .expect("capture")
+      .write(&gz_path, true)
+      .expect("write gzip state file");
 
     let load_config = StateFileConfig {
       load_path: Some(gz_path),
@@ -598,7 +692,10 @@ mod tests {
 
     // Simulate a legacy v1 file that only recorded `hasStateControls: true`.
     let json_path = dir.path().join("legacy.json");
-    write_snapshot(&json_path, &spec, snapshot, true).expect("write json state file");
+    StateDump::capture(&runtime)
+      .expect("capture")
+      .write(&json_path, true)
+      .expect("write json state file");
     let mut raw: serde_json::Value =
       serde_json::from_slice(&fs::read(&json_path).expect("read json")).expect("valid json");
     let removed = raw["epochs"][5]
@@ -727,7 +824,7 @@ mod tests {
     ));
 
     let (runtime, _, _) = funded_runtime_without_initial_sender_balance();
-    let (_, snapshot) = runtime.capture_dump_snapshot();
+    let (_, snapshot) = runtime.capture_snapshot();
     let view = Arc::clone(snapshot.states.get(&0).expect("genesis view"));
     let fork_states: OrdMap<u64, Arc<EpochExecutionView>> = (100u64..=105)
       .map(|height| (height, Arc::clone(&view)))
